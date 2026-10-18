@@ -1,5 +1,5 @@
-SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-SPDX-License-Identifier: MIT
+<!-- SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar -->
+<!-- SPDX-License-Identifier: MIT -->
 <!--
 -->
 
@@ -20,7 +20,7 @@ SPDX-License-Identifier: MIT
 
 > *Conservation laws are absolute in physics: every unit of energy and momentum is accounted for. Standard simulations approximate this balance and introduce drift at the boundaries. UMST Manifold writes the balance directly into the structure of the model, so conservation cannot leak at the discrete level.*
 
-### Manifold in plain words
+## Unified material-state tensor
 
 UMST — the **Unified Material-State Tensor** — is one structured mathematical object that can represent and evolve the state of *any* material: what it's made of, the processes acting on it, its surroundings, and how it changes through time. Geometry rides along too, written as signed-distance and function-representation fields, so two shapes that look nearly identical can still be told apart by how their boundaries and holes actually connect.
 
@@ -33,7 +33,9 @@ The carrier lives on a smooth, differentiable manifold, implemented in **Rust on
 
 **The gate idea.** Every proposed state change is subject to the thermodynamic admissibility gate (reduced Clausius–Duhem + Landauer cost bounds): conserve mass, never produce negative dissipation, or be **rejected** — a structural accept/reject, not a soft penalty.
 
-### Shared stack (matter · knowing · acting · time)
+## Shared stack
+
+Matter, knowing, acting and time.
 
 These public repos share **one** thermodynamic admissibility gate, applied across domains:
 
@@ -48,7 +50,9 @@ Sibling links only — no paper-series arc naming in this README. Already-public
 
 **Matter substrate** (ports + gate + catalog lock). Domain chemistry and cold-edge MCP live in ``umst-concrete-cartridge``.
 
-### Ports (categorical — this repo owns them)
+## Ports
+
+Categorical ports that this repo owns.
 
 Objects: material composition / UMST carrier tensors · geometries · gate summaries.  
 Morphisms: cartridge evaluation, design decode, gate accept/reject.  
@@ -63,7 +67,9 @@ Functors: domain cartridges as `IScienceCartridge` instances over the shared DEC
 
 Port contract detail: [`docs/CARTRIDGE_PORT.md`](docs/CARTRIDGE_PORT.md).
 
-### Quick verify (commands we ran)
+## Verification commands
+
+Commands that were run.
 
 ```bash
 # Catalog lock (this repo's SSOT — do not hardcode elsewhere)
@@ -79,7 +85,7 @@ cargo test -p umst-manifold --test ci_quality_profile
 # UMST_REQUIRE_FORMAL_EXPORT=1 bash scripts/verify_umst_stack.sh
 ```
 
-**Pastes (2026-07-12, HEAD `80a5cef`):**
+**Pastes** (2026-07-12, HEAD `80a5cef`):
 
 ```text
 # catalog.lock.json
@@ -116,59 +122,59 @@ If you want applied cementitious chemistry, Python, CLI, or MCP tools, see the `
 
 | Block | Jump |
 |:---|:---|
-| Foundations | [§1](#1-the-core-approach) · [§2](#2-unified-material-state-pipeline-umst-carrier) · [§3](#3-cross-domain-integration-specifications) |
-| Architecture & surfaces | [§4](#4-exhaustive-architecture-topology) · [§5](#5-surfaces--entrypoints) |
-| Solvers & ops | [§6](#6-advanced-continuous-solver-specifications) · [§7](#7-technical-deployment--agentic-instructions) · [§8](#8-formal-foundations-and-citation) |
-| Agents & wrap-up | [§9](#9-special-protocol-note-to-autonomous-ai-agents--systems) · [§11](#11-conclusion-inferences--forward-path) · [Related](#related-repositories) · [Authors](#authors) · [Acknowledgments](#acknowledgments) · [Contributing](#contributing) · [Citation](#citation) · [License](#license) |
+| Foundations | [§1](#1-core-approach) · [§2](#2-unified-material-state-pipeline) · [§3](#3-cross-domain-integration-specifications) |
+| Architecture & surfaces | [§4](#4-architecture-topology) · [§5](#5-surfaces--entrypoints) |
+| Solvers & ops | [§6](#6-continuous-solver-specifications) · [§7](#7-deployment-and-agent-instructions) · [§8](#8-formal-foundations-and-citation) |
+| Agents & wrap-up | [§9](#9-agent-protocol) · [§11](#11-conclusion) · [Related](#related-repositories) · [Authors](#authors) · [Acknowledgments](#acknowledgments) · [Contributions](#contributions) · [Citation](#citation) · [License](#license) |
 
-**Detailed outline** — every entry links to a stable anchor (`README.md#…`); collapsible sections use `<details>` but share the same deep-link fragments.
+**Section index** — every entry links to a stable anchor (`README.md#…`); collapsible sections use `<details>` but share the same deep-link fragments.
 
-- [§1 The Core Approach](#1-the-core-approach)
-  - [1.1 The Mathematical Topology of Conservation](#11-the-mathematical-topology-of-conservation)
-  - [1.2 The Thermodynamic Gate](#12-the-thermodynamic-gate)
-  - [1.3 The Policy Gateway: Mutual Information & Thermodynamic PPO Rewards](#13-the-policy-gateway-mutual-information--thermodynamic-ppo-rewards)
-  - [1.4 Grounding contract: constants, proofs, and second-law composition](#14-grounding-contract-constants-proofs-and-second-law-composition)
-- [§2 Unified material state pipeline (UMST carrier)](#2-unified-material-state-pipeline-umst-carrier)
-  - [2.1 Lane map (64 scalars today)](#21-lane-map-64-scalars-today)
-  - [2.2 Composition, DEC, and gradients](#22-composition-dec-and-gradients)
-  - [2.3 Extensibility (carriers, lanes, and versions)](#23-extensibility-carriers-lanes-and-versions)
-  - [End-to-flow diagram (mermaid)](#2-unified-material-state-pipeline-umst-carrier) at end of §2
-- [§3 Cross-Domain Integration Specifications](#3-cross-domain-integration-specifications)
+- [§1 Core approach](#1-core-approach)
+  - [1.1 Mathematical topology of conservation](#11-mathematical-topology-of-conservation)
+  - [1.2 Thermodynamic gate](#12-thermodynamic-gate)
+  - [1.3 Policy gateway](#13-policy-gateway)
+  - [1.4 Grounding contract](#14-grounding-contract)
+- [§2 Unified material state pipeline](#2-unified-material-state-pipeline)
+  - [2.1 Lane map](#21-lane-map)
+  - [2.2 DEC composition and gradients](#22-dec-composition-and-gradients)
+  - [2.3 Extensibility](#23-extensibility)
+  - [End-to-flow diagram (mermaid)](#2-unified-material-state-pipeline) at end of §2
+- [§3 Cross-domain integration specifications](#3-cross-domain-integration-specifications)
   - [3.1 Mathematical Foundations & Formal Grounding](#31-mathematical-foundations--formal-grounding)
   - [3.2 Autonomous Control & Embodied AI](#32-autonomous-control--embodied-ai)
   - [3.3 Structural Dynamics & Topology Optimization](#33-structural-dynamics--topology-optimization)
   - [3.4 Constitutive Materials Chemistry](#34-constitutive-materials-chemistry)
-- [§4 Exhaustive Architecture Topology](#4-exhaustive-architecture-topology)
+- [§4 Architecture topology](#4-architecture-topology)
   - [Repository tree](#repository-tree)
-- [§5 Surfaces & Entrypoints](#5-surfaces--entrypoints)
-- [§6 Advanced Continuous Solver Specifications](#6-advanced-continuous-solver-specifications)
-  - [Summary table (Ionic electrochemistry → JFNK THMC)](#6-advanced-continuous-solver-specifications)
+- [§5 Surfaces & entrypoints](#5-surfaces--entrypoints)
+- [§6 Continuous solver specifications](#6-continuous-solver-specifications)
+  - [Summary table (Ionic electrochemistry → JFNK THMC)](#6-continuous-solver-specifications)
   - [6.1 Multi-Species Ionic Electrochemistry (PBNP)](#61-multi-species-ionic-electrochemistry-pbnp)
   - [6.2 Electromagnetic & Radiative Transport (FDFD)](#62-electromagnetic--radiative-transport-fdfd)
   - [6.3 Coupled Phase-Field Fracture](#63-coupled-phase-field-fracture)
   - [6.4 Anisotropic Acoustics & Wave Dynamics](#64-anisotropic-acoustics--wave-dynamics)
   - [6.5 Non-Newtonian Extrusion Rheology (Herschel-Bulkley)](#65-non-newtonian-extrusion-rheology-herschel-bulkley)
   - [6.6 Coupled JFNK THMC Solver](#66-coupled-jfnk-thmc-solver)
-- [§7 Technical Deployment & Agentic Instructions](#7-technical-deployment--agentic-instructions)
+- [§7 Deployment and agent instructions](#7-deployment-and-agent-instructions)
   - [Commands, Cargo features, and agent checklist](#commands-cargo-features-and-agent-checklist)
-  - [Build, test, CI parity](#build-test-ci-parity)
-  - [Selected Cargo Features](#selected-cargo-features)
-  - [For Autonomous Agents](#for-autonomous-agents)
+  - [Build and CI parity](#build-and-ci-parity)
+  - [Cargo features](#cargo-features)
+  - [Agent checklist](#agent-checklist)
 - [§8 Formal foundations and citation](#8-formal-foundations-and-citation)
-- [§9 Special Protocol: Note to Autonomous AI Agents & Systems](#9-special-protocol-note-to-autonomous-ai-agents--systems)
-  - [9.1 Shared stack (gate spine)](#91-shared-stack-gate-spine)
+- [§9 Agent protocol](#9-agent-protocol)
+  - [9.1 Shared stack](#91-shared-stack)
   - [9.2 Hot arena vs cold edge](#92-hot-arena-vs-cold-edge)
   - [9.3 Working contract (library)](#93-working-contract-library)
-  - [9.4 Operational mapping](#94-operational-mapping)
-  - [9.5 Proposed (not yet built)](#95-proposed-not-yet-built)
-  - [9.6 Principles](#96-principles)
-- [§11 Conclusion: Inferences & Forward Path](#11-conclusion-inferences--forward-path)
-  - [This repository demonstrates](#this-repository-demonstrates)
-  - [Inferences from the work](#inferences-from-the-work)
+  - [9.4 Goals and actions](#94-goals-and-actions)
+  - [9.5 Proposed tools](#95-proposed-tools)
+  - [9.6 Continuity, admissibility and information cost](#96-continuity--admissibility--information-cost)
+- [§11 Conclusion](#11-conclusion)
+  - [Results](#results)
+  - [Findings](#findings)
 - [Related repositories](#related-repositories)
 - [Authors](#authors)
 - [Acknowledgments](#acknowledgments)
-- [Contributing](#contributing)
+- [Contributions](#contributions)
 - [Citation](#citation)
 - [License](#license)
 
@@ -178,53 +184,53 @@ If you want applied cementitious chemistry, Python, CLI, or MCP tools, see the `
 Each `##` / `###` heading on GitHub gets a stable **anchor**: the part after `#` in `README.md#anchor-name`. Use the same fragment from issues and PRs (`tytolabs/umst-manifold/blob/main/README.md#…`). The list below is for copy-paste only.
 
 ```
-#1-the-core-approach
-#11-the-mathematical-topology-of-conservation
-#12-the-thermodynamic-gate
-#13-the-policy-gateway-mutual-information--thermodynamic-ppo-rewards
-#14-grounding-contract-constants-proofs-and-second-law-composition
-#2-unified-material-state-pipeline-umst-carrier
-#21-lane-map-64-scalars-today
-#22-composition-dec-and-gradients
-#23-extensibility-carriers-lanes-and-versions
+#1-core-approach
+#11-mathematical-topology-of-conservation
+#12-thermodynamic-gate
+#13-policy-gateway
+#14-grounding-contract
+#2-unified-material-state-pipeline
+#21-lane-map
+#22-dec-composition-and-gradients
+#23-extensibility
 #3-cross-domain-integration-specifications
 #31-mathematical-foundations--formal-grounding
 #32-autonomous-control--embodied-ai
 #33-structural-dynamics--topology-optimization
 #34-constitutive-materials-chemistry
-#4-exhaustive-architecture-topology
+#4-architecture-topology
 #repository-tree
 #5-surfaces--entrypoints
-#6-advanced-continuous-solver-specifications
+#6-continuous-solver-specifications
 #61-multi-species-ionic-electrochemistry-pbnp
 #62-electromagnetic--radiative-transport-fdfd
 #63-coupled-phase-field-fracture
 #64-anisotropic-acoustics--wave-dynamics
 #65-non-newtonian-extrusion-rheology-herschel-bulkley
 #66-coupled-jfnk-thmc-solver
-#7-technical-deployment--agentic-instructions
+#7-deployment-and-agent-instructions
 #commands-cargo-features-and-agent-checklist
-#build-test-ci-parity
-#selected-cargo-features
-#for-autonomous-agents
+#build-and-ci-parity
+#cargo-features
+#agent-checklist
 #8-formal-foundations-and-citation
-#9-special-protocol-note-to-autonomous-ai-agents--systems
-#91-shared-stack-gate-spine
+#9-agent-protocol
+#91-shared-stack
 #92-hot-arena-vs-cold-edge
 #93-working-contract-library
-#94-operational-mapping
-#95-proposed-not-yet-built
-#96-principles
-#11-conclusion-inferences--forward-path
-#this-repository-demonstrates
-#inferences-from-the-work
+#94-goals-and-actions
+#95-proposed-tools
+#96-continuity--admissibility--information-cost
+#11-conclusion
+#results
+#findings
 #related-repositories
 #authors
 #acknowledgments
-#contributing
+#contributions
 #citation
 #license
-#quick-verify-commands-we-ran
+#verification-commands
 ```
 </details>
 
@@ -234,18 +240,20 @@ Each `##` / `###` heading on GitHub gets a stable **anchor**: the part after `#`
 
 ---
 
-## 1. The Core Approach
+## 1. Core approach
+
+The core approach maps physical equations onto a discrete exterior calculus complex.
 
 UMST Manifold maps physical equations directly onto networks of nodes via **Discrete Exterior Calculus (DEC)**. Mass, momentum, and energy balance hold algebraically — by the graph's structure, not by numerical convergence.
 
-### 1.1 The Mathematical Topology of Conservation
+### 1.1 Mathematical topology of conservation
 Think of mapping physics onto a network of connected nodes where energy and forces travel along closed mathematical loops (called **cochain complexes**). Mass and energy conservation are not estimated; they are guaranteed by the geometric structure of the network itself:
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\partial_p \circ \partial_{p+1} = 0 \quad \Longleftrightarrow \quad d^{p+1} \cir…" src=" style="max-width:100%;height:auto"></picture></p>
 
 Where <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="d^p" src=" style="vertical-align:middle"></picture> is the exterior derivative mapping <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="p" src=" style="vertical-align:middle"></picture>-cochains to <picture><source media="(prefers-color-scheme: dark)" srcset=")"><img alt="(p+1)" src=")" style="vertical-align:middle"></picture>-cochains. Because the boundary of a boundary is always empty (<picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\partial \circ \partial = 0" src=" style="vertical-align:middle"></picture>), the physical flux across any closed loop is guaranteed to be zero.
 
-### 1.2 The Thermodynamic Gate
+### 1.2 Thermodynamic gate
 Before an AI agent or design system can propose a new shape or material mix, our built-in physical checkpoint—the **Thermodynamic Control Barrier Function (CBF)**—calculates the exact energy required to make that change. According to physics, erasing or changing information always costs a tiny, unavoidable amount of heat (known as **Landauer's erasure limit**):
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\Delta E \geq k_B T \ln 2" src=" style="max-width:100%;height:auto"></picture></p>
@@ -256,7 +264,7 @@ Simultaneously, the state updates are evaluated against the local **Clausius-Duh
 
 Where <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\theta" src=" style="vertical-align:middle"></picture> is temperature, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="s" src=" style="vertical-align:middle"></picture> is entropy, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="u" src=" style="vertical-align:middle"></picture> is internal energy, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\boldsymbol{\sigma}" src=" style="vertical-align:middle"></picture> is the stress tensor, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\mathbf{d}" src=" style="vertical-align:middle"></picture> is the strain rate tensor, and <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\mathbf{q}" src=" style="vertical-align:middle"></picture> is the heat flux vector. If the proposed change violates this gate, the runtime rejects the transition before it commits to state. 
 
-### 1.3 The Policy Gateway: Mutual Information & Thermodynamic PPO Rewards
+### 1.3 Policy gateway
 
 To let design algorithms (reinforcement-learning agents) optimize shapes without copying full state grids per step, the system exposes a narrow boundary called the **`ManifoldGateway`** (`src/ai/ppo.rs`). Heavy spatial math stays on the compute device; the gateway extracts only two scalar physical signals per step — internal friction (dissipation) and physical information gained (mutual information bits). The win here is data-movement parsimony, not wall-clock real-time.
 
@@ -272,29 +280,31 @@ To let design algorithms (reinforcement-learning agents) optimize shapes without
 
 We use exact adjoint gradients—running the simulation backwards through time—to trace the precise cause of a structural weakness and correct it.
 
-### 1.4 Grounding contract: constants, proofs, and second-law composition
+### 1.4 Grounding contract
 
 **Second law as the compositional spine.** Discrete steps do not “mostly” respect physics: they are **admissible or rejected**. The local **Clausius–Duhem** inequality (§1.2) enforces **non-negative entropy production** together with stress, heat flux, and internal variables; the **thermodynamic CBF** and **Landauer** bookkeeping cap what an observer or policy may erase without paying dissipation. **Composition** is explicit: **DEC** gives **d ∘ d = 0** on fluxes so conservation is algebraic under mesh refinement; continuous solvers and cartridge closures are composed as **typed steps** in the orchestration fold; each proposed transition must satisfy the **same** second-law-shaped gate (or it never becomes state). Scaling to larger models or longer horizons does not relax that contract—it repeats it at every commit point.
 
-**Constants are derived, measured, or grounded in truth — not silent knobs.** Every coefficient must trace to at least one obligation: **derived** from closed-form constitutive relations, limits, or dimensional analysis tied to the second-law spine (§1.2); **measured** from experiment, benchmark, or site calibration with recorded conditions (what was measured, on which material, under which schema version); or **grounded** as a documented calibration input with literature, dataset, or formal trail in [`docs/Solver-Status.md`](docs/Solver-Status.md) and companion docs, and often **pinned with explicit regression tolerances** in CI so drift is visible. Nothing is “just a float”: if it moves, a derivation, measurement record, or human or formal obligation must say why.
+**Constants.** Constants are derived, measured or grounded in truth — not silent knobs. Every coefficient must trace to at least one obligation: **derived** from closed-form constitutive relations, limits, or dimensional analysis tied to the second-law spine (§1.2); **measured** from experiment, benchmark, or site calibration with recorded conditions (what was measured, on which material, under which schema version); or **grounded** as a documented calibration input with literature, dataset, or formal trail in [`docs/Solver-Status.md`](docs/Solver-Status.md) and companion docs, and often **pinned with explicit regression tolerances** in CI so drift is visible. Nothing is “just a float”: if it moves, a derivation, measurement record, or human or formal obligation must say why.
 
-**“Proven” means traceable invariants, not vibes.** Conservation structure is **mathematical** (cochain topology). Solver-specific claims are tied to **Lean 4 / Coq anchors** in [`docs/PROOF-STATUS.md`](docs/PROOF-STATUS.md) where the formal cement-gate fiber applies, and to **regression tests** and `scripts/check_solver_status.py` so documentation, `#[cfg(feature)]` lanes, and proof tables stay aligned. Where a proof is still staged, the code path is labelled honestly in Solver-Status — we do not conflate “compiled” with “discharged in Lean.”
+**Proof.** “Proven” means traceable invariants, not vibes. Conservation structure is **mathematical** (cochain topology). Solver-specific claims are tied to **Lean 4 / Coq anchors** in [`docs/PROOF-STATUS.md`](docs/PROOF-STATUS.md) where the formal cement-gate fiber applies, and to **regression tests** and `scripts/check_solver_status.py` so documentation, `#[cfg(feature)]` lanes, and proof tables stay aligned. Where a proof is still staged, the code path is labelled honestly in Solver-Status — we do not conflate “compiled” with “discharged in Lean.”
 
 ---
 
-## 2. Unified material state pipeline (UMST carrier)
+## 2. Unified material state pipeline
 
 The **UMST carrier** is the fixed-width tensor bundle that flows across DEC, continuous solvers, and the thermodynamic gate. **Today’s default implementation uses 64 scalar lanes per voxel** (`src/core/tensors.rs`) so thermal, mechanical, chemical, and informational fields co-resolve in one differentiable pass. That width is a **deployment contract**, not a limit on physics: new cartridges and schema revisions can remap lane semantics, add gated feature lanes, or grow width in a coordinated release while keeping the same *pipeline shape* (allocate → DEC → solvers → gate → trajectory).
 
-### 2.1 Lane map (64 scalars today)
+### 2.1 Lane map
+
+The lane map holds 64 scalars today.
 
 Each spatial degree of freedom carries the full local state vector. The number **64** is the current packed layout for the unified material state tensor on this repo’s default build; treat it as **versioned** alongside `IScienceCartridge` and downstream mix/cartridge schemas rather than as a hard-coded law of nature.
 
-### 2.2 Composition, DEC, and gradients
+### 2.2 DEC composition and gradients
 
 States transition **compositionally**: exterior calculus enforces discrete conservation, continuous solvers lift local constitutive physics, and the thermodynamic gate admits or rejects transitions before they commit. The whole path stays on the autodiff graph so adjoints and PPO-style observers see a single connected trajectory.
 
-### 2.3 Extensibility (carriers, lanes, and versions)
+### 2.3 Extensibility
 
 **Cartridges** (cementitious, metallic, polymer, …) plug in through **`IScienceCartridge`**: they supply closures and parameters without forking the DEC substrate. **Lane maps** stay explicit in code and docs so CI and formal anchors know which scalars participate in which solver. When you extend the stack, prefer **additive lanes + schema bumps** over silent reinterpretation of existing indices.
 
@@ -304,7 +314,7 @@ End-to-end flow (same diagram as before; labels read “UMST carrier” in prose
 
 ---
 
-## 3. Cross-Domain Integration Specifications
+## 3. Cross-domain integration specifications
 
 This Manifold is a pure library — a mathematical substrate, agnostic to whichever material you map onto it. Open a domain below for focus, composition, outcome, and an honest limit on what this crate alone can claim:
 
@@ -353,7 +363,7 @@ This Manifold is a pure library — a mathematical substrate, agnostic to whiche
 
 *   **Domain Focus:** Custom multi-physics coupling, chemical kinetics, and localized state evolution.
 
-*   **Solver Composition:** Inherits the `IScienceCartridge` interface to define localized constitutive relations mapped directly onto the **64-lane UMST carrier** (unified material state tensor; width is versioned — see [§2](#2-unified-material-state-pipeline-umst-carrier)).
+*   **Solver Composition:** Inherits the `IScienceCartridge` interface to define localized constitutive relations mapped directly onto the **64-lane UMST carrier** (unified material state tensor; width is versioned — see [§2](#2-unified-material-state-pipeline)).
 
 *   **Computational Outcome:** Synchronous, coupled solver execution where thermal, chemical, and mechanical variables react concurrently within single tensor operations, automatically inheriting the manifold's spatial gradients.
 
@@ -362,7 +372,7 @@ This Manifold is a pure library — a mathematical substrate, agnostic to whiche
 
 ---
 
-## 4. Exhaustive Architecture Topology
+## 4. Architecture topology
 
 The repository is organized functionally — each file maps to a specific role in the solver, gate, or verification pipeline.
 
@@ -406,7 +416,7 @@ umst-manifold/
 
 ---
 
-## 5. Surfaces & Entrypoints
+## 5. Surfaces & entrypoints
 
 | Surface | Best for | Copy-paste | Prerequisites |
 |--------|----------|------------|-----------------|
@@ -417,7 +427,7 @@ umst-manifold/
 
 ---
 
-## 6. Advanced Continuous Solver Specifications
+## 6. Continuous solver specifications
 
 To bridge the gap between microscopic physics and macroscopic design, the manifold embeds a suite of high-fidelity, native tensor solvers (`src/physics/solvers/`). These run directly on Burn's differentiable GPU/CPU graphs.
 
@@ -508,7 +518,7 @@ To bridge the gap between microscopic physics and macroscopic design, the manifo
 
 ---
 
-## 7. Technical Deployment & Agentic Instructions
+## 7. Deployment and agent instructions
 
 If you are an application engineer, architect, or data scientist looking for Python bindings, MCP servers, or JSON/CSV contracts, the deployed engine lives in the `**UMST Concrete Cartridge**` repository.
 
@@ -518,7 +528,7 @@ If you are building atop the Manifold, here is the technical deployment referenc
 <details>
 <summary><b>Commands, Cargo features, and agent checklist</b></summary>
 
-### Build, test, CI parity
+### Build and CI parity
 ```bash
 cd umst-manifold
 cargo build
@@ -529,7 +539,7 @@ cargo test
 - **Gate HTTP shim (`gate_server`):** `cargo test -p umst-manifold --features gate-server-bin --test gate_server_http` (also builds the `--bin gate_server` target via the same flag; **`gate-server`** forwards to **`gate-server-bin`**).
 - **GPU (`wgpu`):** The optional `wgpu` feature is not part of the default CI matrix; **CPU builds with `ndarray`** are the portable reference path. On Apple Silicon, `mac-fast` (`ndarray` + `blas-accelerate`) is the supported high-throughput local configuration.
 
-### Selected Cargo Features
+### Cargo features
 We group solvers into explicit feature lanes to manage compile times and dependencies.
 | Feature | Purpose |
 |---------|---------|
@@ -555,7 +565,7 @@ bash scripts/verify_umst_stack.sh
 
 Monorepo layout: sibling `../umst-formal-double-slit` or `UMST_FORMAL_ROOT`. Full command matrix: [`docs/VERIFY.md`](docs/VERIFY.md). Workspace root shortcut: [`VERIFY.md`](../VERIFY.md) (multi-repo workspace).
 
-### For Autonomous Agents
+### Agent checklist
 - **Repo root:** treat the checkout directory of this repository as the working root for all `cargo` / `python3` commands.
 - **Safe, no-GPU commands:** `cargo build`, `cargo test`, `cargo test --features solver-stable`, `cargo run --example basic_topology`, `python3 scripts/check_solver_status.py --check-paths --check-memo-links --check-statmech-verification-set`.
 - **Before editing:** scan [`docs/Solver-Status.md`](docs/Solver-Status.md) and run `check_solver_status.py` before changing solver feature tables or `#[cfg(feature = "...")]` blocks.
@@ -581,7 +591,9 @@ We maintain strict formal proof anchors (`formal_status`) mapping our Rust imple
 - **Two-repo formal alignment (sibling):** [`../umst-formal-double-slit/Docs/UMST_FORMAL_REPOS_ALIGNMENT.md`](../umst-formal-double-slit/Docs/UMST_FORMAL_REPOS_ALIGNMENT.md)
 - **Supercap formal scaling (sibling):** [`../umst-supercap-cartridge/docs/FORMAL_SCALING.md`](../umst-supercap-cartridge/docs/FORMAL_SCALING.md)
 
-### Lean catalog lock (SSOT — this repo owns the composed count)
+<a id="lean-catalog-lock"></a>
+
+**Lean catalog lock:** SSOT; this repo owns the composed count.
 
 **Authoritative file:** [`artifacts/catalog.lock.json`](artifacts/catalog.lock.json)  
 **Do not hardcode module counts in sibling READMEs** — link this lock (concrete A1/F1).
@@ -593,7 +605,7 @@ and `FORMAL_CATALOG_MODULE_GRAPH_EDGE_COUNT`; the lock must carry the same three
 [`tests/catalog_lock_follows_formal_export.rs`](tests/catalog_lock_follows_formal_export.rs) fails when they differ.
 umst-manifold `runtime::catalog`, umst-algebra (and through it umst-trust) and umst-gateway re-export them from
 umst-math `formal_catalog`, so a pin change changes every binary.
-Print them with the first command under [Quick verify](#quick-verify-commands-we-ran).
+Print them with the first command under [Verification commands](#verification-commands).
 
 **Sibling Lean declaration snapshots** (via `python3 scripts/check_theorem_counts_ssot.py` → [`scripts/theorem_counts_snapshot.json`](scripts/theorem_counts_snapshot.json); script wins on mismatch):
 
@@ -605,13 +617,16 @@ Print them with the first command under [Quick verify](#quick-verify-commands-we
 The manifold pins the exported Lean inventory; digest is enforced at build via `build.rs` → `UMST_CATALOG_LOCK_SHA256_HEX`. Canonical export path: sibling `umst-formal-double-slit/artifacts/catalog.json` (`make lean-catalog-export`). Override at build: `UMST_CATALOG=/path/to/lock.json`. Historical dual-pin / rollback notes: [`docs/DUAL_PIN_ARCHITECTURE.md`](docs/DUAL_PIN_ARCHITECTURE.md) · [`docs/CATALOG_UPDATE_PROTOCOL.md`](docs/CATALOG_UPDATE_PROTOCOL.md) — **re-open the lock file for live numbers**; older prose citing 119/122 is superseded by the lock above.
 
 Handoffs: [`docs/AGENT_STATUS.md`](docs/AGENT_STATUS.md).
+
 ---
 
-## 9. Special Protocol: Note to Autonomous AI Agents & Systems
+## 9. Agent protocol
 
-**This repo is the hot physics substrate**, not the MCP host. Full agent MCP contract: sibling ``umst-concrete-cartridge/docs/AGENT_MCP.md``. Local stub [`docs/AGENT_MCP.md`](docs/AGENT_MCP.md) is **not** the SSOT (drifted; reconcile tracked as Work-order A7/B9).
+This repo is the **hot physics substrate**, not the MCP host. Full agent MCP contract: sibling ``umst-concrete-cartridge/docs/AGENT_MCP.md``. Local stub [`docs/AGENT_MCP.md`](docs/AGENT_MCP.md) is **not** the SSOT (drifted; reconcile tracked as Work-order A7/B9).
 
-### 9.1 Shared stack (gate spine)
+### 9.1 Shared stack
+
+The shared stack is the gate spine.
 
 Same block as the front door: **matter** (this repo + concrete) · **knowing** (formal-double-slit) · **acting** (formal) · **time** (ucrs) — one thermodynamic admissibility gate. Sibling links in [Related repositories](#related-repositories).
 
@@ -628,12 +643,12 @@ Never conflate library calls with MCP. Benchmarks: [`docs/benchmarks/arena_vs_mc
 ### 9.3 Working contract (library)
 
 * **No statistical interpolation of physics.** Solver / gate answers come from kernels — not guessed.
-* **Second law + composition are non-negotiable.** See [§1.4](#14-grounding-contract-constants-proofs-and-second-law-composition).
+* **Second law + composition are non-negotiable.** See [§1.4](#14-grounding-contract).
 * **Use exact gradients** where exposed (`AdjointNeuralODE` in `src/ai/adjoint.rs`).
 * **Validate against proof anchors.** Kernel changes: [`docs/PROOF-STATUS.md`](docs/PROOF-STATUS.md) via `check_solver_status.py`.
 * **Gate semantics for agents** (when using sibling MCP): success = admissible PASS; REJECT = structured remediation — never silent failure. Enforcing details live in the concrete cartridge agent layer, not duplicated here.
 
-### 9.4 Operational mapping
+### 9.4 Goals and actions
 
 | Goal | Action |
 |:---|:---|
@@ -642,14 +657,14 @@ Never conflate library calls with MCP. Benchmarks: [`docs/benchmarks/arena_vs_mc
 | Agent MCP / contribute | sibling concrete `umst-mcp` (**stdio**) — not WebSocket streaming in this repo |
 | Cartridge mount | implement `IScienceCartridge` ([`docs/CARTRIDGE_PORT.md`](docs/CARTRIDGE_PORT.md)) |
 
-### 9.5 Proposed (not yet built)
+### 9.5 Proposed tools
 
-Documented for agents under Proposed in the concrete MCP contract — **not** available as manifold tools:
+Documented for agents under Proposed in the concrete MCP contract — not yet built and **not** available as manifold tools:
 
 * `umst_dry_run`, `umst_promote_contribution` (MCP), `umst_arena_session` fused tool
 * WebSocket voxel streaming from this repo (MCP transport verified elsewhere is **stdio**)
 
-### 9.6 Principles
+### 9.6 Continuity / admissibility / information cost
 
 * **Continuity of flow.** DEC cochain structure; `d ∘ d = 0` is algebraic.
 * **Admissibility is runtime gate law**, not a marketing metaphor for rustc errors — illegal transitions fail witnesses / reject, they do not become “compile-time type errors” in this README’s sense.
@@ -657,9 +672,11 @@ Documented for agents under Proposed in the concrete MCP contract — **not** av
 
 ## 10. Honesty and limits
 
-**Honest is / isn't.** **Is:** in-repo DEC/gate/solvers, catalog lock SSOT, witness ladder automation, library APIs. **Isn't:** an end-user app, MCP server, or cement chemistry — those live in sibling cartridges. Do **not** blend “CI green”, “catalog modules wired on hot path”, and “org publish” into one completion %.
+**Scope.** **Is:** in-repo DEC/gate/solvers, catalog lock SSOT, witness ladder automation, library APIs. **Isn't:** an end-user app, MCP server, or cement chemistry — those live in sibling cartridges. Do **not** blend “CI green”, “catalog modules wired on hot path”, and “org publish” into one completion %.
 
-### Hot arena vs cold edge (performance honesty)
+### Hot arena vs cold edge
+
+Performance honesty for the hot, warm and cold paths.
 
 | Path | Location | Character |
 |:---|:---|:---|
@@ -667,22 +684,24 @@ Documented for agents under Proposed in the concrete MCP contract — **not** av
 | **Cold edge (not here)** | Sibling ``umst-concrete-cartridge` `umst-mcp`` | Effectful stdio MCP: contribute / memory / explain |
 
 Authoritative agent MCP surface = concrete `umst-mcp` — **not** this README’s crate tree. See [`docs/RUNTIME_TOPOLOGY.md`](docs/RUNTIME_TOPOLOGY.md) · [`docs/benchmarks/arena_vs_mcp.md`](docs/benchmarks/arena_vs_mcp.md).
-### Honesty ledger (one status pointer)
+### Honesty ledger
 
-Proven vs aspirational accounting lives in **[`docs/PENDING_GAPS_PLAIN.md`](docs/PENDING_GAPS_PLAIN.md)** (verified rollup: [`docs/RELEASE_WITNESS_PROGRESS_VERIFIED.md`](docs/RELEASE_WITNESS_PROGRESS_VERIFIED.md); redirect aliases [`docs/QUALITY_PROGRESS_VERIFIED.md`](docs/QUALITY_PROGRESS_VERIFIED.md), [`docs/QUALITY_WITNESS_LADDER.md`](docs/QUALITY_WITNESS_LADDER.md) → release witness docs). Checklist / roadmap redirects: [`docs/QUALITY_CHECKLIST.md`](docs/QUALITY_CHECKLIST.md), [`docs/PENDING_QUALITY_ROADMAP.md`](docs/PENDING_QUALITY_ROADMAP.md). Strengthen every disclaimer below; soften none.
+The honesty ledger is one status pointer: proven vs aspirational accounting lives in **[`docs/PENDING_GAPS_PLAIN.md`](docs/PENDING_GAPS_PLAIN.md)** (verified rollup: [`docs/RELEASE_WITNESS_PROGRESS_VERIFIED.md`](docs/RELEASE_WITNESS_PROGRESS_VERIFIED.md); redirect aliases [`docs/QUALITY_PROGRESS_VERIFIED.md`](docs/QUALITY_PROGRESS_VERIFIED.md), [`docs/QUALITY_WITNESS_LADDER.md`](docs/QUALITY_WITNESS_LADDER.md) → release witness docs). Checklist / roadmap redirects: [`docs/QUALITY_CHECKLIST.md`](docs/QUALITY_CHECKLIST.md), [`docs/PENDING_QUALITY_ROADMAP.md`](docs/PENDING_QUALITY_ROADMAP.md). Strengthen every disclaimer below; soften none.
 
-### Proven scope and limits (honest version)
+### Proven scope and limits
 
 We don't pretend everything is proven. Conservation structure is mathematical, and the thermodynamic gate is enforced in code on every step — but only part of the Lean/Coq/Agda library is hand-wired onto the runtime gate path, **by design**: at inference time the robot runs fast Rust witnesses, not a theorem prover. There are three different things people mean by "done" here — in-repo automation, how much of the proof library is wired on the hot path, and organization-level publishing — and they should **never** be blended into one "completion %". The honest, current accounting of each lives in one place: **[`docs/PENDING_GAPS_PLAIN.md`](docs/PENDING_GAPS_PLAIN.md)**.
-## 11. Conclusion: Inferences & Forward Path
+## 11. Conclusion
 
-### This repository demonstrates
+Results and findings.
+
+### Results
 - **Conservation by construction, not by tuning.** Mapping physics onto a discrete exterior calculus complex makes the boundary-of-a-boundary identity (<picture><source media="(prefers-color-scheme: dark)" srcset=" alt="d \circ d = 0" src=" style="vertical-align:middle"></picture>) a structural property of the data, not a convergence target. Drift that traditional FEM accumulates over long simulations is algebraically absent here.
 - **A single 64-lane UMST carrier is enough.** Thermal, mechanical, chemical, and informational variables co-resolve in one tensor pass instead of brittle staggered couplings. The downstream gain is gradient continuity end-to-end, which is what makes the adjoint loop tractable on commodity CPUs.
 - **Safety as a runtime gate, not a post-hoc audit.** The Clausius–Duhem inequality and Landauer cost are evaluated *before* a state transition commits. A policy that violates them does not produce a logged warning; it does not produce a state at all.
 - **Formal anchoring closes the loop.** Each solver carries a Lean 4 / Coq theorem reference in `docs/PROOF-STATUS.md`, so a kernel change is invalid until the corresponding proof obligation is discharged in ``umst-formal``.
 
-### Inferences from the work
+### Findings
 - **Architects can author a physics substrate.** Discrete Exterior Calculus has a reputation as a graduate-numerical-analysis specialty. It isn't. Once you stop fighting tensor-index notation and start thinking in cochains, the manifold reads like a parametric modifier graph — the same mental model architects already use. Two architects wrote and trained the kernel.
 - **Rust was the discipline we needed, not the speed.** Earlier prototypes in Python and JAX leaked gradients silently through monkey-patched operators; nothing alerted us until convergence quietly stopped meaning what we thought. Moving to Burn + Rust forced every kernel to declare its differentiability contract at the type level. Most of the reliability we ship is downstream of compiler-checked variance and DEC admissibility, not algorithmic novelty.
 - **The hard part was orchestration, not the math.** 25 engines coexisting under `IScienceCartridge` only works because solver composition is a fold over a typed step graph, not a chain of side-effects. The largest single kernel diff of 2025 wasn't a new solver — it was rewriting orchestration.
@@ -693,7 +712,7 @@ The manifold is a substrate. Its value shows up in what gets built on top of it.
 
 ---
 
-### Related repositories
+## Related repositories
 
 Shared gate spine — **matter** (this repo + concrete) · **knowing** · **acting** · **time**. Each sibling below is listed for how it composes **with this manifold**, not as a generic link dump. Private / out-of-scope cartridges are omitted.
 
@@ -706,10 +725,10 @@ Shared gate spine — **matter** (this repo + concrete) · **knowing** · **acti
 
 ---
 
-## Release & agent path
+## Release and agent path
 
-> Release notes in [CHANGELOG.md](CHANGELOG.md). Material-agnostic cartridge port: [`docs/CARTRIDGE_PORT.md`](docs/CARTRIDGE_PORT.md). **Catalog SSOT:** [`artifacts/catalog.lock.json`](artifacts/catalog.lock.json) (module count and digest recomputed from the pinned formal export by umst-math `build.rs`). **v2.0.0 tags/releases withdrawn** pending sign-off (no Zenodo software DOI minted). **Stack verify:** see [Quick verify](#quick-verify-commands-we-ran) · [`docs/VERIFY_TRANSCRIPT.md`](docs/VERIFY_TRANSCRIPT.md).
-### Fast Path for Agents
+> Release notes in [CHANGELOG.md](CHANGELOG.md). Material-agnostic cartridge port: [`docs/CARTRIDGE_PORT.md`](docs/CARTRIDGE_PORT.md). **Catalog SSOT:** [`artifacts/catalog.lock.json`](artifacts/catalog.lock.json) (module count and digest recomputed from the pinned formal export by umst-math `build.rs`). **v2.0.0 tags/releases withdrawn** pending sign-off (no Zenodo software DOI minted). **Stack verify:** see [Verification commands](#verification-commands) · [`docs/VERIFY_TRANSCRIPT.md`](docs/VERIFY_TRANSCRIPT.md).
+### Fast path for agents
 
 | Goal | Start here |
 |------|------------|
@@ -719,7 +738,7 @@ Shared gate spine — **matter** (this repo + concrete) · **knowing** · **acti
 
 Hot/warm/cold boundaries: [`docs/RUNTIME_TOPOLOGY.md`](docs/RUNTIME_TOPOLOGY.md).
 
-### For Agents & Researchers
+### Paths for agents and researchers
 
 | Path | Use case |
 |------|-------------|
@@ -754,7 +773,7 @@ We gratefully acknowledge the open-source ecosystems that make this work possibl
 
 ---
 
-## Contributing
+## Contributions
 
 Development processes and safety guidelines are maintained in [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`SECURITY.md`](SECURITY.md). Corrections welcome via PR. Prefer `cargo test` / stack verify when touching solvers or gate paths.
 
