@@ -99,8 +99,8 @@ fn gate_cbf_delegates_verify_tensor_update() {
     let info_gain = Tensor::<B, 1>::from_floats([0.0_f32], &dev);
     gate_cbf
         .verify_tensor_update(d_int, info_gain)
-        .expect(
-            "GateThermodynamicCBF::verify_tensor_update delegates ThermodynamicCBF clamp semantics on negative d_int (FP §6 Track G kleisli gate harness)",
+        .expect_err(
+            "GateThermodynamicCBF::verify_tensor_update delegates ThermodynamicCBF refusal of negative d_int (FP §6 Track G kleisli gate harness)",
         );
 }
 

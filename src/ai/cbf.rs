@@ -100,8 +100,22 @@ impl ThermodynamicCBF {
         entropy_production_joules: f64,
         bits_resolved: f64,
     ) -> Result<f64, CbfReject> {
-        // 1. Calculate the minimum thermodynamic cost of this computation
+        // 0. A non-finite input would pass every `<` comparison below and poison the credit pool.
         let erasure_cost = self.calculate_landauer_cost(bits_resolved);
+        for (what, value) in [
+            ("entropy production", entropy_production_joules),
+            ("bits resolved", bits_resolved),
+            ("erasure cost", erasure_cost),
+            ("available credit", self.available_credit_joules),
+        ] {
+            if !value.is_finite() {
+                return Err(CbfReject::LegacyDetail {
+                    detail: format!("non-finite {what}"),
+                });
+            }
+        }
+
+        // 1. The minimum thermodynamic cost of this computation is `erasure_cost`.
 
         // 2. Check Global Thermodynamic Limits (Economic/Computational Bound)
 
@@ -140,15 +154,45 @@ impl ThermodynamicCBF {
         d_int: Tensor<B, 1>,
         info_gain: Tensor<B, 1>,
     ) -> Result<f64, CbfReject> {
-        // Compute precise bits resolved via tensor sum reduction
-        // info_gain contains the mutual information per batch element
-        let sum_bits_tensor = info_gain.sum();
-        let total_bits_resolved = sum_bits_tensor.into_scalar().to_f64().unwrap_or(0.0);
+        self.verify_tensor_update_typed(d_int, info_gain)
+            .map_err(CbfReject::from)
+    }
 
-        // Batch-summed integrated dissipation (gateway convention: one CBF scalar per topology step).
-        let d_sum = d_int.sum().into_scalar().to_f64().unwrap_or(0.0);
-        let d_sum_nonneg = d_sum.max(0.0);
-        let dissipation_entropy_joules = self.k_phys_dint_to_joules * d_sum_nonneg;
+    /// Same check as [`Self::verify_tensor_update`] with the refusal kept as its own type: each
+    /// cell of `d_int` and `info_gain` is read through a checked conversion, a cell whose
+    /// dissipation is negative (the passive route requires φ ≥ 0, so a negative value violates
+    /// Clausius–Duhem) or whose reading does not convert to a finite `f64` is a refusal naming the
+    /// cell, and no credit is debited on any refusal.
+    pub fn verify_tensor_update_typed<B: Backend>(
+        &mut self,
+        d_int: Tensor<B, 1>,
+        info_gain: Tensor<B, 1>,
+    ) -> Result<f64, TensorUpdateRefusal> {
+        let dissipation_cells = read_cells(d_int, ReadingChannel::Dissipation)?;
+        let information_cells = read_cells(info_gain, ReadingChannel::InformationGain)?;
+
+        if let Some((cell, value)) = dissipation_cell_verdicts(&dissipation_cells)
+            .into_iter()
+            .enumerate()
+            .find_map(|(cell, v)| match v {
+                DissipationVerdict::Negative { value } => Some((cell, value)),
+                DissipationVerdict::Admissible => None,
+            })
+        {
+            return Err(TensorUpdateRefusal::NegativeDissipation {
+                cell,
+                joules_per_unit: value,
+            });
+        }
+
+        let total_bits_resolved = finite_sum(&information_cells, ReadingChannel::InformationGain)?;
+        let d_sum = finite_sum(&dissipation_cells, ReadingChannel::Dissipation)?;
+        let dissipation_entropy_joules = self.k_phys_dint_to_joules * d_sum;
+        if !dissipation_entropy_joules.is_finite() {
+            return Err(TensorUpdateRefusal::NonFinite {
+                what: "dissipation entropy in joules",
+            });
+        }
 
         // Landauer floor (informational branch) plus irreversible material entropy from `d_int`.
         // The margin remains a small conservative cushion on the Landauer term alone.
@@ -157,6 +201,107 @@ impl ThermodynamicCBF {
         let entropy_production = landauer_floor + dissipation_entropy_joules;
 
         self.verify_and_deduct_update(entropy_production, total_bits_resolved)
+            .map_err(TensorUpdateRefusal::Barrier)
+    }
+}
+
+/// Which tensor channel a reading came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadingChannel {
+    /// Integrated dissipation `d_int` per cell.
+    Dissipation,
+    /// Mutual information gained per batch element, in bits.
+    InformationGain,
+}
+
+/// Verdict on one cell of integrated dissipation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DissipationVerdict {
+    /// Finite and non-negative, so φ ≥ 0 holds for the cell.
+    Admissible,
+    /// Negative, so the cell violates the passive route.
+    Negative { value: f64 },
+}
+
+/// Typed refusal of a tensor update, kept distinct from [`CbfReject`] until that enum names
+/// non-finite readings.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TensorUpdateRefusal {
+    /// A cell did not convert to a finite `f64`.
+    NonFiniteReading {
+        channel: ReadingChannel,
+        cell: usize,
+    },
+    /// A batch sum or a product with the dissipation bridge left the finite range.
+    NonFinite { what: &'static str },
+    /// A cell carries negative dissipation.
+    NegativeDissipation { cell: usize, joules_per_unit: f64 },
+    /// The scalar barrier refused.
+    Barrier(CbfReject),
+}
+
+impl From<TensorUpdateRefusal> for CbfReject {
+    fn from(refusal: TensorUpdateRefusal) -> Self {
+        match refusal {
+            TensorUpdateRefusal::Barrier(reject) => reject,
+            TensorUpdateRefusal::NegativeDissipation {
+                joules_per_unit, ..
+            } => CbfReject::ClausiusDuhemViolation {
+                generalized_entropy: joules_per_unit,
+            },
+            TensorUpdateRefusal::NonFiniteReading { channel, cell } => CbfReject::LegacyDetail {
+                detail: format!("non-finite {channel:?} reading at cell {cell}"),
+            },
+            TensorUpdateRefusal::NonFinite { what } => CbfReject::LegacyDetail {
+                detail: format!("non-finite {what}"),
+            },
+        }
+    }
+}
+
+/// Verdict per cell of integrated dissipation.
+#[must_use]
+pub fn dissipation_cell_verdicts(cells: &[f64]) -> Vec<DissipationVerdict> {
+    cells
+        .iter()
+        .map(|&value| {
+            if value < 0.0 {
+                DissipationVerdict::Negative { value }
+            } else {
+                DissipationVerdict::Admissible
+            }
+        })
+        .collect()
+}
+
+fn read_cells<B: Backend>(
+    tensor: Tensor<B, 1>,
+    channel: ReadingChannel,
+) -> Result<Vec<f64>, TensorUpdateRefusal> {
+    tensor
+        .into_data()
+        .value
+        .iter()
+        .enumerate()
+        .map(|(cell, v)| {
+            v.to_f64()
+                .filter(|x| x.is_finite())
+                .ok_or(TensorUpdateRefusal::NonFiniteReading { channel, cell })
+        })
+        .collect()
+}
+
+fn finite_sum(cells: &[f64], channel: ReadingChannel) -> Result<f64, TensorUpdateRefusal> {
+    let sum: f64 = cells.iter().sum();
+    if sum.is_finite() {
+        Ok(sum)
+    } else {
+        Err(TensorUpdateRefusal::NonFinite {
+            what: match channel {
+                ReadingChannel::Dissipation => "dissipation batch sum",
+                ReadingChannel::InformationGain => "information gain batch sum",
+            },
+        })
     }
 }
 
@@ -295,14 +440,16 @@ mod tests {
     }
 
     #[test]
-    fn cbf_verify_tensor_update_clamps_negative_d_int() {
+    fn cbf_verify_tensor_update_refuses_negative_d_int() {
         let dev = NdArrayDevice::default();
         let mut cbf = ThermodynamicCBF::new(TEMP_K, 1.0e-12_f64);
         cbf.k_phys_dint_to_joules = 1.0;
         let d_int = Tensor::<B, 1>::from_floats([-1.0e6_f32], &dev);
         let info_gain = Tensor::<B, 1>::from_floats([0.0_f32], &dev);
-        cbf.verify_tensor_update(d_int, info_gain)
-            .expect("negative d_int must clamp before CD check");
+        let err = cbf
+            .verify_tensor_update(d_int, info_gain)
+            .expect_err("negative d_int violates Clausius-Duhem and is refused");
+        assert!(matches!(err, CbfReject::ClausiusDuhemViolation { .. }));
     }
 
     #[test]

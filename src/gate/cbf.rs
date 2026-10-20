@@ -138,14 +138,16 @@ mod tests {
     }
 
     #[test]
-    fn gate_cbf_verify_tensor_update_clamps_negative_d_int() {
+    fn gate_cbf_verify_tensor_update_refuses_negative_d_int() {
         let dev = NdArrayDevice::default();
         let mut gate = GateThermodynamicCBF::new(TEMP_K, 1.0e-12_f64);
         gate.k_phys_dint_to_joules = 1.0;
         let d_int = Tensor::<B, 1>::from_floats([-1.0e6_f32], &dev);
         let info_gain = Tensor::<B, 1>::from_floats([0.0_f32], &dev);
-        gate.verify_tensor_update(d_int, info_gain)
-            .expect("negative d_int must clamp before CD check");
+        let err = gate
+            .verify_tensor_update(d_int, info_gain)
+            .expect_err("negative d_int is refused through the gate alias");
+        assert!(matches!(err, CbfReject::ClausiusDuhemViolation { .. }));
     }
 
     #[test]

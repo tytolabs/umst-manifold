@@ -56,14 +56,14 @@ fn budget_decreases_under_admissible_work() {
 }
 
 #[test]
-fn verify_tensor_update_clamps_negative_d_int() {
+fn verify_tensor_update_refuses_negative_d_int() {
     let dev = NdArrayDevice::default();
     let mut cbf = ThermodynamicCBF::new(300.0_f64, 1.0e-12_f64);
     cbf.k_phys_dint_to_joules = 1.0;
     let d_int = Tensor::<B, 1>::from_floats([-1.0e6_f32], &dev);
     let info_gain = Tensor::<B, 1>::from_floats([0.0_f32], &dev);
     cbf.verify_tensor_update(d_int, info_gain)
-        .expect("negative d_int must not inflate CD violation after clamp");
+        .expect_err("negative d_int is a Clausius-Duhem violation");
 }
 
 #[test]
