@@ -6,21 +6,12 @@
 //! not `PRODUCTION_WIRED`, not `MASTER_RETICK`. Gate-layer aliases live in [`crate::gate::cbf`];
 //! volumetric CD proxies bridge via [`crate::gate::cbf_bridge`].
 //!
-//! **Witness:** `cargo test -p umst-manifold cbf` · cell `W29-005-CBF`.
+//! **Witness:** `cargo test -p umst-manifold cbf`.
 
 use burn::tensor::{backend::Backend, Tensor};
 use num_traits::ToPrimitive;
 
 pub use crate::core::error_boundary::CbfReject;
-
-/// W29 deepen cell id — honest barrier slice only.
-pub const CBF_CELL_ID: &str = "W29-005-CBF";
-
-/// Honest posture tag — tests deepen only; no GREEN invent (`MASTER_RETICK=no`).
-pub const CBF_POSTURE_TAG: &str = "honest-cbf-barrier-only";
-
-/// PHY-001 morphism id @ AI manifold CBF band.
-pub const CBF_BARRIER_MORPHISM_ID: &str = "thermodynamic_cbf_landauer_cd_barrier";
 
 /// Conservative cushion on the Landauer branch inside [`ThermodynamicCBF::verify_tensor_update`].
 pub const LANDAUER_MARGIN_FACTOR: f64 = 1.05;
@@ -54,21 +45,6 @@ pub struct ThermodynamicCBF {
 #[must_use]
 pub const fn cbf_posture_is_honest() -> bool {
     !CBF_PHYSICS_GREEN && !CBF_PRODUCTION_WIRED
-}
-
-/// W29 honest posture bundle — evaluators landed, physics GREEN refused.
-#[must_use]
-pub const fn cbf_w29_honest_posture_bundle() -> bool {
-    cbf_posture_is_honest() && !CBF_PHYSICS_GREEN && !CBF_PRODUCTION_WIRED
-}
-
-/// Whether the CBF barrier morphism is pinned @ HEAD (identity clamp + Landauer margin semantics).
-#[must_use]
-pub fn cbf_barrier_morphism_pinned() -> bool {
-    CBF_BARRIER_MORPHISM_ID == "thermodynamic_cbf_landauer_cd_barrier"
-        && CBF_POSTURE_TAG == "honest-cbf-barrier-only"
-        && CBF_CELL_ID == "W29-005-CBF"
-        && (LANDAUER_MARGIN_FACTOR - 1.05).abs() < f64::EPSILON
 }
 
 impl ThermodynamicCBF {
@@ -320,28 +296,6 @@ mod tests {
     #[test]
     fn cbf_posture_is_honest_witness() {
         assert!(cbf_posture_is_honest());
-    }
-
-    #[test]
-    fn cbf_w29_honest_posture_bundle_holds() {
-        assert!(cbf_w29_honest_posture_bundle());
-        assert_eq!(CBF_CELL_ID, "W29-005-CBF");
-    }
-
-    #[test]
-    fn cbf_barrier_morphism_pinned_at_head() {
-        assert!(cbf_barrier_morphism_pinned());
-        assert_eq!(
-            CBF_BARRIER_MORPHISM_ID,
-            "thermodynamic_cbf_landauer_cd_barrier"
-        );
-    }
-
-    #[test]
-    fn cbf_posture_tag_honest_not_green() {
-        assert!(CBF_POSTURE_TAG.contains("honest"));
-        assert!(!CBF_POSTURE_TAG.to_ascii_lowercase().contains("green"));
-        assert!(!CBF_POSTURE_TAG.to_ascii_lowercase().contains("production"));
     }
 
     #[test]

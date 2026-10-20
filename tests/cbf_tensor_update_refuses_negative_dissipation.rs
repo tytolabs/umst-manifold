@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The tensor update of the control barrier function refuses a negative dissipation and a reading
 //! that does not convert to a finite number; neither is clamped or read as zero.
 

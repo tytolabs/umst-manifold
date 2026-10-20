@@ -364,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn w8e14_gate_cbf_deref_mut_forwards_credit_mutation() {
+    fn gate_cbf_deref_mut_forwards_credit_mutation() {
         let mut gate = GateThermodynamicCBF::new(TEMP_K, CREDIT_J);
         gate.available_credit_joules *= 0.5;
         assert_relative_eq!(
