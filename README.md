@@ -144,8 +144,7 @@ If you want applied cementitious chemistry, Python, CLI, or MCP tools, see the `
   - [3.2 Autonomous Control & Embodied AI](#32-autonomous-control--embodied-ai)
   - [3.3 Structural Dynamics & Topology Optimization](#33-structural-dynamics--topology-optimization)
   - [3.4 Constitutive Materials Chemistry](#34-constitutive-materials-chemistry)
-- [§4 Architecture topology](#4-architecture-topology)
-  - [Repository tree](#repository-tree)
+- [§4 Architecture topology](#4-architecture-topology) ([Repository tree](#repository-tree))
 - [§5 Surfaces & entrypoints](#5-surfaces--entrypoints)
 - [§6 Continuous solver specifications](#6-continuous-solver-specifications)
   - [Summary table (Ionic electrochemistry → JFNK THMC)](#6-continuous-solver-specifications)
@@ -232,6 +231,7 @@ Each `##` / `###` heading on GitHub gets a stable **anchor**: the part after `#`
 #license
 #verification-commands
 ```
+
 </details>
 
 </details>
@@ -270,11 +270,9 @@ To let design algorithms (reinforcement-learning agents) optimize shapes without
 
 *   **Mutual Information (MI) Observations:** The active learning loop monitors structural state transitions through the mutual information gained (<picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\Delta I" src=" style="vertical-align:middle"></picture>) during physical integration steps.
 *   **The Landauer Erasure Gating:** As the observer gains information bits, the environment pays a strict physical cost for information erasure (<picture><source media="(prefers-color-scheme: dark)" srcset=")%20\cdot%20\Delta%20I"><img alt="k_B T \ln(2) \cdot \Delta I" src=")%20\cdot%20\Delta%20I" style="vertical-align:middle"></picture>). If the structural dissipation (<picture><source media="(prefers-color-scheme: dark)" srcset=" alt="d_{\text{int}}" src=" style="vertical-align:middle"></picture>) cannot cover this physical cost, the Thermodynamic CBF rejects the state transition, preventing unphysical path generation.
-*   **Thermodynamically Gated Rewards:** The verified state is assigned a scalar reward computed on-device using a balanced physical-chemical objective:
+*   **Thermodynamically Gated Rewards:** The verified state is assigned a scalar reward computed on-device using a balanced physical-chemical objective: <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="R = \alpha \cdot \text{Free Energy} - \beta \cdot \text{Dissipation} - \gamma \c…" src=" style="max-width:100%;height:auto"></picture>.
     
-    <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=" alt="R = \alpha \cdot \text{Free Energy} - \beta \cdot \text{Dissipation} - \gamma \c…" src=" style="max-width:100%;height:auto"></picture></p>
-    
-*   **Axiomatic Reward Tuning:** The gateway exposes two explicit, dimensionless scaling factors to align agent policies with structural priorities:
+*   **Axiomatic Reward Tuning:** The gateway exposes two explicit, dimensionless scaling factors to align agent policies with structural priorities.
     *   **Safety Margin Scaling (<picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\zeta" src=" style="vertical-align:middle"></picture>):** Adds the mean spatial structural safety margin per batch, directing the policy toward high structural failure reserves.
     *   **Information Density Scaling (<picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\eta" src=" style="vertical-align:middle"></picture>):** Encourages the policy to maximize localized mutual information density, causing the optimizer to automatically focus material density along active stress and load transmission paths.
 
@@ -329,6 +327,7 @@ This Manifold is a pure library — a mathematical substrate, agnostic to whiche
 *   **Computational Outcome:** A spatial substrate where mass, momentum, and energy conservation are guaranteed algebraically by the graph topology rather than bounded by numerical float approximations. Rust modules map directly to formal Lean/Coq proof references in the pinned catalog.
 
 *   **Honest limit:** Formal proofs **anchor** invariants — they do not block day-to-day kernel work; catalog witnesses link out, they are not a substitute for `cargo test` on changed solvers.
+
 </details>
 
 <a id="32-autonomous-control--embodied-ai"></a>
@@ -342,6 +341,7 @@ This Manifold is a pure library — a mathematical substrate, agnostic to whiche
 *   **Computational Outcome:** Agents and robotic controllers evaluate spatial path feasibility (e.g., 3D-printing trajectories) against thermodynamic stability limits and receive exact gradient steps to correct path drift. The per-step latency tracks the solver kernel selected — sub-second on small grids; minutes on full shell topology runs (see [`docs/Solver-Status.md`](docs/Solver-Status.md)).
 
 *   **Honest limit:** CBF semantics change **runtime** behavior in integrated stacks — this library does not ship certified robot safety products; MCP hot path lives in concrete.
+
 </details>
 
 <a id="33-structural-dynamics--topology-optimization"></a>
@@ -355,6 +355,7 @@ This Manifold is a pure library — a mathematical substrate, agnostic to whiche
 *   **Computational Outcome:** Rapid derivation of optimal structural load paths. While the forward PDE solvers scale with the spatial mesh discretization (<picture><source media="(prefers-color-scheme: dark)" srcset=")"><img alt="O(N)" src=")" style="vertical-align:middle"></picture>), the Adjoint Neural ODE backpropagation bypasses dense BPTT activation caching—yielding a constant <picture><source media="(prefers-color-scheme: dark)" srcset=")"><img alt="O(1)" src=")" style="vertical-align:middle"></picture> memory footprint over integration time steps, rendering complex dynamic topology optimization highly feasible on standard CPU hardware.
 
 *   **Honest limit:** Full shell topology runs are **batch** workloads (minutes–hours) — adjoint memory claims do not imply real-time collapse analysis on production meshes without profiling.
+
 </details>
 
 <a id="34-constitutive-materials-chemistry"></a>
@@ -368,6 +369,7 @@ This Manifold is a pure library — a mathematical substrate, agnostic to whiche
 *   **Computational Outcome:** Synchronous, coupled solver execution where thermal, chemical, and mechanical variables react concurrently within single tensor operations, automatically inheriting the manifold's spatial gradients.
 
 *   **Honest limit:** Constitutive chemistry lives in **`IScienceCartridge`** implementations (e.g. concrete) — the manifold supplies the carrier and DEC substrate, not mix recipes.
+
 </details>
 
 ---
@@ -452,6 +454,7 @@ To bridge the gap between microscopic physics and macroscopic design, the manifo
     <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\epsilon \nabla^2 \Phi = - \sum z_i F C_i" src=" style="max-width:100%;height:auto"></picture></p>
     
     Where <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="C_i" src=" style="vertical-align:middle"></picture> is ion concentration, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="D_i" src=" style="vertical-align:middle"></picture> is diffusivity, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="z_i" src=" style="vertical-align:middle"></picture> is valence, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\Phi" src=" style="vertical-align:middle"></picture> is the electrostatic potential, and <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\mathbf{u}" src=" style="vertical-align:middle"></picture> is pore fluid velocity.
+
 </details>
 
 <a id="62-electromagnetic--radiative-transport-fdfd"></a>
@@ -464,6 +467,7 @@ To bridge the gap between microscopic physics and macroscopic design, the manifo
     <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=")%20-%20k_0^2%20\epsilon_r%20\mathbf{E}%20=%20-%20i%20\omega%20\mu_0%20\mathbf{J}"><img alt="\nabla \times \left( \mu_r^{-1} \nabla \times \mathbf{E} \right) - k_0^2 \epsilo…" src=")%20-%20k_0^2%20\epsilon_r%20\mathbf{E}%20=%20-%20i%20\omega%20\mu_0%20\mathbf{J}" style="max-width:100%;height:auto"></picture></p>
     
     Where <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\mathbf{E}" src=" style="vertical-align:middle"></picture> is the electric field tensor, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\epsilon_r" src=" style="vertical-align:middle"></picture> is complex relative permittivity, and <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="k_0" src=" style="vertical-align:middle"></picture> is the free-space wavenumber.
+
 </details>
 
 <a id="63-coupled-phase-field-fracture"></a>
@@ -478,6 +482,7 @@ To bridge the gap between microscopic physics and macroscopic design, the manifo
     <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=")%20=%202(1-d)\mathcal{H}(\boldsymbol{\epsilon})"><img alt="G_c \left( -l \nabla^2 d + \frac{d}{l} \right) = 2(1-d)\mathcal{H}(\boldsymbol{\…" src=")%20=%202(1-d)\mathcal{H}(\boldsymbol{\epsilon})" style="max-width:100%;height:auto"></picture></p>
     
     Where <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="G_c" src=" style="vertical-align:middle"></picture> is critical energy release rate, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="l" src=" style="vertical-align:middle"></picture> is the length scale of crack width, and <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\mathcal{H}" src=" style="vertical-align:middle"></picture> is the history variable of tensile strain energy density.
+
 </details>
 
 <a id="64-anisotropic-acoustics--wave-dynamics"></a>
@@ -490,6 +495,7 @@ To bridge the gap between microscopic physics and macroscopic design, the manifo
     <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=")"><img alt="\rho \frac{\partial^2 \mathbf{u}}{\partial t^2} = \nabla \cdot \left( \mathbf{C}…" src=")" style="max-width:100%;height:auto"></picture></p>
     
     Where <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\mathbf{u}" src=" style="vertical-align:middle"></picture> is displacement, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\rho" src=" style="vertical-align:middle"></picture> is local density, and <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\mathbf{C}" src=" style="vertical-align:middle"></picture> is the 4th-order anisotropic stiffness tensor.
+
 </details>
 
 <a id="65-non-newtonian-extrusion-rheology-herschel-bulkley"></a>
@@ -502,6 +508,7 @@ To bridge the gap between microscopic physics and macroscopic design, the manifo
     <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\tau = \tau_y + K \dot{\gamma}^n \quad \Longrightarrow \quad \eta_{\text{eff}} =…" src=" style="max-width:100%;height:auto"></picture></p>
     
     Where <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="\tau_y" src=" style="vertical-align:middle"></picture> is yield stress, <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="K" src=" style="vertical-align:middle"></picture> is consistency index, and <picture><source media="(prefers-color-scheme: dark)" srcset=" alt="n" src=" style="vertical-align:middle"></picture> is the flow behavior index.
+
 </details>
 
 <a id="66-coupled-jfnk-thmc-solver"></a>
@@ -514,6 +521,7 @@ To bridge the gap between microscopic physics and macroscopic design, the manifo
     <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset=")%20-%20\mathbf{F}(\mathbf{x})}{\epsilon}"><img alt="\mathbf{J} \mathbf{v} \approx \frac{\mathbf{F}(\mathbf{x} + \epsilon \mathbf{v})…" src=")%20-%20\mathbf{F}(\mathbf{x})}{\epsilon}" style="max-width:100%;height:auto"></picture></p>
     
     Enabling matrix-free GMRES iterations to reach full coupled Thermo-Hydro-Mechanical-Chemical convergence without computing or storing large Jacobian matrices.
+
 </details>
 
 ---
@@ -643,10 +651,10 @@ Never conflate library calls with MCP. Benchmarks: [`docs/benchmarks/arena_vs_mc
 ### 9.3 Working contract (library)
 
 * **No statistical interpolation of physics.** Solver / gate answers come from kernels — not guessed.
-* **Second law + composition are non-negotiable.** See [§1.4](#14-grounding-contract).
-* **Use exact gradients** where exposed (`AdjointNeuralODE` in `src/ai/adjoint.rs`).
+* **Second law + composition are non-negotiable.** See [§1.4](#14-grounding-contract) for the grounding contract.
+* Use **exact gradients** where exposed (`AdjointNeuralODE` in `src/ai/adjoint.rs`).
 * **Validate against proof anchors.** Kernel changes: [`docs/PROOF-STATUS.md`](docs/PROOF-STATUS.md) via `check_solver_status.py`.
-* **Gate semantics for agents** (when using sibling MCP): success = admissible PASS; REJECT = structured remediation — never silent failure. Enforcing details live in the concrete cartridge agent layer, not duplicated here.
+* Gate semantics **for agents** (when using sibling MCP): success = admissible PASS; REJECT = structured remediation — never silent failure. Enforcing details live in the concrete cartridge agent layer, not duplicated here.
 
 ### 9.4 Goals and actions
 
