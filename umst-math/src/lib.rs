@@ -93,6 +93,8 @@ pub mod profile_ldlt;
 /// Certified lowest eigenpairs of a symmetric pencil: shift-invert Lanczos as a budgeted unfold.
 pub mod generalized_eigen;
 pub mod sparse;
+/// Exact rational enclosures of binomial and contingency statistics (one home).
+pub mod stats;
 pub mod tensor;
 pub mod theorem_blurbs;
 pub mod theorem_registry;
