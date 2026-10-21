@@ -12,7 +12,7 @@
 use core::cmp::Ordering;
 
 use super::interval::{
-    add, certified_root, mul, point, rat, scale, sub, ExactRat, RatInterval, StatsRefusal,
+    add, certified_root, mul, point, rat, scale, ExactRat, RatInterval, StatsRefusal,
 };
 
 /// The two enclosures of a Clopper-Pearson interval: each contains the exact bound.
@@ -102,12 +102,4 @@ pub fn clopper_pearson(k: u64, n: u64, alpha: ExactRat) -> Result<ClopperPearson
         )?
     };
     Ok(ClopperPearson { lower, upper })
-}
-
-/// An enclosure of `1 - x` for a share enclosure `x`.
-///
-/// # Errors
-/// [`StatsRefusal::Overflow`].
-pub fn complement(x: RatInterval) -> Result<RatInterval, StatsRefusal> {
-    sub(point(ExactRat::ONE), x)
 }

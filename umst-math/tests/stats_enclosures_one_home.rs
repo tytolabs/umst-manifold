@@ -13,10 +13,10 @@ use umst_math::stats::clopper_pearson::clopper_pearson;
 use umst_math::stats::hoeffding::{hoeffding_halfwidth, hoeffding_tail};
 use umst_math::stats::interval::{
     exp_enclosure, ln2_enclosure, ln_enclosure, pi_enclosure, rat, round_outward, sqrt_enclosure,
-    ExactRat, RatInterval, StatsRefusal, GRID,
+    ExactRat, RatInterval, StatsRefusal,
 };
-use umst_math::stats::mutual_information::{bias_corrected_bits, mi_with_bias};
-use umst_math::stats::wilson::wilson;
+use umst_math::stats::mutual_information::mi_with_bias;
+use umst_math::stats::wilson::{wilson, Sampling};
 
 fn r(n: i128, d: i128) -> ExactRat {
     rat(n, d).expect("a nonzero denominator")
@@ -278,7 +278,7 @@ fn the_chi_square_survival_function_decreases_and_far_values_are_bounded() {
     let far = chi2_sf_enclosure(RatInterval::point(r(200, 1))).unwrap();
     assert_eq!(far.lo(), ExactRat::ZERO);
     // the upper end is the exponential bound rounded outward to the grid 2^-50
-    assert!(f(far.hi()) <= 2.0 / GRID as f64);
+    assert!(f(far.hi()) <= 2.0 / 1_125_899_906_842_624.0);
 }
 
 #[test]
@@ -310,7 +310,7 @@ fn wilson_encloses_the_float_bounds_and_contains_the_share_for_every_n() {
     let z = normal_two_sided_quantile_enclosure(r(1, 20)).unwrap();
     for n in 1..=40_u64 {
         for k in 0..=n {
-            let w = wilson(k, n, z).unwrap();
+            let w = wilson(k, n, r(1, 20)).unwrap();
             let share = r(i128::from(k), i128::from(n));
             assert!(
                 le(w.lower.lo(), share) && le(share, w.upper.hi()),
@@ -326,18 +326,30 @@ fn wilson_encloses_the_float_bounds_and_contains_the_share_for_every_n() {
 }
 
 #[test]
-fn wilson_refuses_bad_counts_and_a_negative_quantile() {
-    let z = normal_two_sided_quantile_enclosure(r(1, 20)).unwrap();
+fn wilson_refuses_bad_counts_and_a_level_outside_the_unit_interval() {
     assert_eq!(
-        wilson(1, 0, z),
+        wilson(1, 0, r(1, 20)),
         Err(StatsRefusal::InvalidCounts { k: 1, n: 0 })
     );
     assert_eq!(
-        wilson(5, 4, z),
+        wilson(5, 4, r(1, 20)),
         Err(StatsRefusal::InvalidCounts { k: 5, n: 4 })
     );
-    let neg = RatInterval::new(r(-2, 1), r(-1, 1)).unwrap();
-    assert_eq!(wilson(1, 4, neg), Err(StatsRefusal::NegativeRadicand));
+    assert_eq!(
+        wilson(1, 4, ExactRat::ONE),
+        Err(StatsRefusal::AlphaOutsideUnitInterval)
+    );
+}
+
+#[test]
+fn the_wilson_interval_carries_the_hoeffding_sampling_enclosure_or_says_it_is_vacuous() {
+    // at n = 100 and level 1/20 the sampling half-width is sqrt(ln 40 / 200) = 0.1358...
+    match wilson(30, 100, r(1, 20)).unwrap().sampling {
+        Sampling::Halfwidth(h) => assert!(contains_f64(h, (40.0f64.ln() / 200.0).sqrt(), 1e-9)),
+        Sampling::Vacuous => panic!("n = 100 gives a half-width below 1"),
+    }
+    // one sample cannot bound a mean to within the whole range at level 1/100
+    assert_eq!(wilson(1, 1, r(1, 100)).unwrap().sampling, Sampling::Vacuous);
 }
 
 #[test]
@@ -438,9 +450,21 @@ fn perfect_association_is_one_bit_and_independence_is_zero_bits() {
     assert_eq!(indep.value_bits.lo(), ExactRat::ZERO);
     assert!(f(indep.value_bits.hi()) < 1e-12);
     assert_eq!(decide(indep.p, r(1, 20)).unwrap(), Decision::Retain);
-    // the bias bound exceeds the information of an independent table, so the corrected value is zero
-    let corrected = bias_corrected_bits(&[vec![5, 5], vec![5, 5]]).unwrap();
-    assert_eq!(corrected.lo(), ExactRat::ZERO);
+    // the plug-in value of independent data is positive-or-zero, below its bias bound, and the p-value decides
+    assert!(f(indep.value_bits.hi()) <= f(indep.miller_madow_bias_bits.hi()));
+    assert_eq!(indep.decision(r(1, 20)).unwrap(), Decision::Retain);
+    assert_eq!(perfect.decision(r(1, 20)).unwrap(), Decision::Reject);
+}
+
+#[test]
+fn a_moderately_associated_table_is_rejected_and_its_g_matches_the_float_oracle() {
+    // 60/40 against 40/60 has G near 8, well above the 0.05 critical value 3.84
+    let table = [vec![60, 40], vec![40, 60]];
+    let m = mi_with_bias(&table).unwrap();
+    assert!(contains_f64(m.g_statistic, mi_f64(&table).1, 1e-10));
+    assert_eq!(m.decision(r(1, 20)).unwrap(), Decision::Reject);
+    // the same data judged at a level below its p-value is retained
+    assert_eq!(m.decision(r(1, 1000)).unwrap(), Decision::Retain);
 }
 
 #[test]
@@ -527,10 +551,11 @@ fn the_workspace_holds_one_clopper_pearson_and_one_mi_with_bias() {
 #[test]
 fn a_product_of_two_grid_values_near_one_rounds_without_overflow() {
     use umst_math::stats::interval::mul;
-    let near_one = RatInterval::point(r(GRID - 1, GRID));
+    const GRID_2_50: i128 = 1_125_899_906_842_624;
+    let near_one = RatInterval::point(r(GRID_2_50 - 1, GRID_2_50));
     let p = mul(near_one, near_one).unwrap();
     assert!(le(p.lo(), p.hi()) && le(p.hi(), ExactRat::ONE));
     // (1 - 2^-50)^2 = 1 - 2^-49 + 2^-100 lies between the grid points 1 - 2^-49 and 1 - 2^-50
-    assert_eq!(p.lo(), r(GRID - 2, GRID));
-    assert_eq!(p.hi(), r(GRID - 1, GRID));
+    assert_eq!(p.lo(), r(GRID_2_50 - 2, GRID_2_50));
+    assert_eq!(p.hi(), r(GRID_2_50 - 1, GRID_2_50));
 }

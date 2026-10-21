@@ -24,5 +24,5 @@ pub use interval::{
     certified_root, exp_enclosure, ln2_enclosure, ln_enclosure, pi_enclosure, round_outward,
     sqrt_enclosure, ExactRat, RatInterval, StatsRefusal, GRID,
 };
-pub use mutual_information::{bias_corrected_bits, mi_with_bias, MiWithBias};
-pub use wilson::{wilson, Wilson};
+pub use mutual_information::{mi_with_bias, MiWithBias};
+pub use wilson::{wilson, Sampling, Wilson};

@@ -12,9 +12,10 @@
 
 use core::cmp::Ordering;
 
-use super::chi2::chi2_sf_enclosure;
+use super::chi2::{chi2_sf_enclosure, decide, Decision};
 use super::interval::{
-    add, div, ln2_enclosure, ln_enclosure, point, rat, scale, ExactRat, RatInterval, StatsRefusal,
+    add, div, ln2_enclosure, ln_enclosure, point, rat, round_outward, scale, ExactRat, RatInterval,
+    StatsRefusal,
 };
 
 /// The mutual information of a table with its bias and its G-test p-value.
@@ -30,6 +31,19 @@ pub struct MiWithBias {
     pub p: RatInterval,
     /// The degrees of freedom `(R - 1)(C - 1)`.
     pub df: u64,
+}
+
+/// The grid on which the information in bits is reported: `2^-40`, four bits above the noise of the computation.
+const REPORT_GRID: i128 = 1 << 40;
+
+impl MiWithBias {
+    /// What the G-test says about the level: reject independence only when the whole p enclosure lies below it.
+    ///
+    /// # Errors
+    /// [`StatsRefusal::Overflow`].
+    pub fn decision(&self, level: ExactRat) -> Result<Decision, StatsRefusal> {
+        decide(self.p, level)
+    }
 }
 
 /// The mutual information of the table `counts[row][column]`, its Miller-Madow bias bound and its G-test p-value.
@@ -94,30 +108,10 @@ pub fn mi_with_bias(counts: &[Vec<u64>]) -> Result<MiWithBias, StatsRefusal> {
         2 * n_total,
     )?;
     Ok(MiWithBias {
-        value_bits: div(nats, ln2)?,
+        value_bits: round_outward(div(nats, ln2)?, REPORT_GRID)?,
         miller_madow_bias_bits: div(point(bias_nats), ln2)?,
         g_statistic: g,
         p: chi2_sf_enclosure(g)?,
         df,
     })
-}
-
-/// The bits of information in a table beyond what its bias explains: `max(0, value - bias)` as an enclosure.
-///
-/// # Errors
-/// As [`mi_with_bias`].
-pub fn bias_corrected_bits(counts: &[Vec<u64>]) -> Result<RatInterval, StatsRefusal> {
-    let m = mi_with_bias(counts)?;
-    let d = super::interval::sub(m.value_bits, m.miller_madow_bias_bits)?;
-    let lo = if d.lo().sign() == Ordering::Less {
-        ExactRat::ZERO
-    } else {
-        d.lo()
-    };
-    let hi = if d.hi().sign() == Ordering::Less {
-        ExactRat::ZERO
-    } else {
-        d.hi()
-    };
-    Ok(RatInterval::new(lo, hi)?)
 }
