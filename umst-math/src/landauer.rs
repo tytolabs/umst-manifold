@@ -1,20 +1,261 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: MIT
 //! Landauer cost scaling for diagonal erasure / extraction (session accounting).
+//!
+//! One price function [`landauer_price`] prices erasure through `k_B` (umst-constants) and `ln 2`
+//! (umst-math [`stats::ln2_enclosure`]). Epistemic and measurement costs multiply that bit price by
+//! epistemic MI in bits.
 
 use ordered_float::NotNan;
 
-/// Boltzmann constant (J / K), CODATA 2018.
-/// DOI: 10.5281/zenodo.19159660
-pub const K_B: f64 = crate::constants::registry::K_BOLTZMANN_J_PER_K;
+use core::cmp::Ordering;
 
-/// Landauer bit energy **k_B T ln 2** [J] at temperature `T` [K].
+use crate::local_gravity::interval::IntervalRefusal;
+use crate::stats::interval::{ln2_enclosure, rat, round_outward, StatsRefusal};
+use crate::stats::{ExactRat, RatInterval};
+
+/// Boltzmann constant (J / K), SI 2019 exact row in umst-constants.
+/// DOI: 10.5281/zenodo.19159660
+pub const K_B: f64 = umst_constants::BOLTZMANN;
+
+/// umst-constants row id for `k_B`.
+pub const BOLTZMANN_ROW: &str = "boltzmann";
+
+/// Policy ambient interval `29315/100` .. `30315/100` K (constants registry; not a defaulted 300 K point).
+/// Lower policy ambient bound `(numerator, denominator)` in kelvin.
+pub const POLICY_TEMPERATURE_LO_K: (i128, i128) = (29315, 100);
+/// Upper policy ambient bound `(numerator, denominator)` in kelvin.
+pub const POLICY_TEMPERATURE_HI_K: (i128, i128) = (30315, 100);
+
+/// Why Landauer pricing refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LandauerRefuse {
+    /// The umst-constants table has no Boltzmann row.
+    NoBoltzmannRow,
+    /// The Boltzmann row is not an exact positive ratio.
+    NotExactBoltzmann,
+    /// `ln 2` enclosure or interval step failed.
+    Enclosure(StatsRefusal),
+    /// A product left `i128`.
+    Overflow,
+    /// Bit count or MI was negative.
+    Domain(&'static str),
+    /// `f64` temperature is not an admissible Kelvin input (use [`Kelvin`]).
+    F64TemperatureRefused,
+    /// A named constant row is absent from umst-constants (typed absence, never `0.0`).
+    Absent(&'static str),
+}
+
+impl From<StatsRefusal> for LandauerRefuse {
+    fn from(r: StatsRefusal) -> Self {
+        Self::Enclosure(r)
+    }
+}
+
+impl From<IntervalRefusal> for LandauerRefuse {
+    fn from(_: IntervalRefusal) -> Self {
+        Self::Enclosure(StatsRefusal::Overflow)
+    }
+}
+
+/// Temperature in kelvin as an exact rational interval (no bare `f64` channel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kelvin(RatInterval);
+
+impl Kelvin {
+    /// The enclosed interval.
+    #[must_use]
+    pub const fn interval(self) -> RatInterval {
+        self.0
+    }
+}
+
+/// Energy in joules: exact rationals `[lower, upper] / joule_scale` (scale is `k_B`'s denominator).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Joule {
+    lower: ExactRat,
+    upper: ExactRat,
+    joule_scale: i128,
+}
+
+impl Joule {
+    /// Exact rational endpoints before division by [`Joule::joule_scale`].
+    #[must_use]
+    pub const fn scaled_endpoints(self) -> (ExactRat, ExactRat, i128) {
+        (self.lower, self.upper, self.joule_scale)
+    }
+
+    /// Enclosed interval in joules (after dividing by `joule_scale`).
+    pub fn interval(self) -> Result<RatInterval, LandauerRefuse> {
+        let lo = self
+            .lower
+            .checked_div(rat(self.joule_scale, 1)?)
+            .map_err(|_| LandauerRefuse::Overflow)?;
+        let hi = self
+            .upper
+            .checked_div(rat(self.joule_scale, 1)?)
+            .map_err(|_| LandauerRefuse::Overflow)?;
+        Ok(RatInterval::new(lo, hi)?)
+    }
+
+    /// Runtime edge in joules: `(lower, upper)` with half-width at most the interval grid slack.
+    #[must_use]
+    pub fn joules_f64(self) -> (f64, f64) {
+        let f = |r: ExactRat| r.num() as f64 / r.den() as f64 / self.joule_scale as f64;
+        (f(self.lower), f(self.upper))
+    }
+
+    /// Stated `f64` edge half-width (joules).
+    #[must_use]
+    pub fn joules_f64_half_width(self) -> f64 {
+        let (lo, hi) = self.joules_f64();
+        (hi - lo) * (f64::from(1) / f64::from(2))
+    }
+
+    fn from_corners(corners: &[ExactRat], joule_scale: i128) -> Result<Self, LandauerRefuse> {
+        let mut lo = corners[0];
+        let mut hi = corners[0];
+        for c in corners.iter().skip(1) {
+            if c.try_cmp(lo).map_err(|_| LandauerRefuse::Overflow)? == Ordering::Less {
+                lo = *c;
+            }
+            if c.try_cmp(hi).map_err(|_| LandauerRefuse::Overflow)? == Ordering::Greater {
+                hi = *c;
+            }
+        }
+        Ok(Self {
+            lower: lo,
+            upper: hi,
+            joule_scale,
+        })
+    }
+}
+
+/// `k_B` exactly as umst-constants states it: `(numerator, denominator)` in J/K.
+///
+/// # Errors
+/// [`LandauerRefuse::NoBoltzmannRow`] or [`LandauerRefuse::NotExactBoltzmann`].
+pub fn boltzmann_exact() -> Result<(i128, i128), LandauerRefuse> {
+    let row = umst_constants::ROWS
+        .iter()
+        .find(|r| r.id == BOLTZMANN_ROW)
+        .ok_or(LandauerRefuse::NoBoltzmannRow)?;
+    let num: i128 = row
+        .exact_num
+        .parse()
+        .map_err(|_| LandauerRefuse::NotExactBoltzmann)?;
+    let den: i128 = row
+        .exact_den
+        .parse()
+        .map_err(|_| LandauerRefuse::NotExactBoltzmann)?;
+    if num <= 0 || den <= 0 {
+        return Err(LandauerRefuse::NotExactBoltzmann);
+    }
+    Ok((num, den))
+}
+
+/// Policy ambient temperature interval `29315/100` .. `30315/100` K.
+pub fn policy_temperature_k() -> Result<Kelvin, LandauerRefuse> {
+    let (lo_n, lo_d) = POLICY_TEMPERATURE_LO_K;
+    let (hi_n, hi_d) = POLICY_TEMPERATURE_HI_K;
+    let lo = rat(lo_n, lo_d)?;
+    let hi = rat(hi_n, hi_d)?;
+    Ok(Kelvin(RatInterval::new(lo, hi)?))
+}
+
+/// Build kelvin from an exact rational interval (positive endpoints required for pricing).
+pub fn kelvin(iv: RatInterval) -> Result<Kelvin, LandauerRefuse> {
+    if iv.lo().sign() != core::cmp::Ordering::Greater {
+        return Err(LandauerRefuse::Domain("temperature must be positive"));
+    }
+    Ok(Kelvin(iv))
+}
+
+/// Refuse bare `f64` kelvin (callers must pass [`Kelvin`]).
+pub fn kelvin_from_f64(_temperature_k: f64) -> Result<Kelvin, LandauerRefuse> {
+    Err(LandauerRefuse::F64TemperatureRefused)
+}
+
+/// Landauer price of `bits` erased at `temperature`: `k_B · T · ln 2 · bits` as an exact rational enclosure.
 ///
 /// Proof: `LandauerBound` / `idealResetErasure` family.
 /// DOI: 10.5281/zenodo.19159660
+pub fn landauer_price(bits: u64, temperature: Kelvin) -> Result<Joule, LandauerRefuse> {
+    if bits == 0 {
+        return Ok(Joule {
+            lower: ExactRat::ZERO,
+            upper: ExactRat::ZERO,
+            joule_scale: 1,
+        });
+    }
+    let (kb_num, kb_den) = boltzmann_exact()?;
+    let ln2 = round_outward(ln2_enclosure()?, 10_000_000_000)?;
+    let bits_r = ExactRat::int(i128::try_from(bits).map_err(|_| LandauerRefuse::Overflow)?);
+    let t_iv = temperature.interval();
+    let corners = [
+        corner_kt(kb_num, bits_r, t_iv.lo(), ln2.lo())?,
+        corner_kt(kb_num, bits_r, t_iv.lo(), ln2.hi())?,
+        corner_kt(kb_num, bits_r, t_iv.hi(), ln2.lo())?,
+        corner_kt(kb_num, bits_r, t_iv.hi(), ln2.hi())?,
+    ];
+    Joule::from_corners(&corners, kb_den)
+}
+
+fn corner_kt(
+    kb_num: i128,
+    bits: ExactRat,
+    temperature_k: ExactRat,
+    ln_two: ExactRat,
+) -> Result<ExactRat, LandauerRefuse> {
+    ExactRat::new(kb_num, 1)
+        .map_err(|_| LandauerRefuse::Overflow)?
+        .checked_mul(temperature_k)
+        .map_err(|_| LandauerRefuse::Overflow)?
+        .checked_mul(bits)
+        .map_err(|_| LandauerRefuse::Overflow)?
+        .checked_mul(ln_two)
+        .map_err(|_| LandauerRefuse::Overflow)
+}
+
+/// Landauer bit energy **k_B T ln 2** [J] at enclosed temperature (one bit).
+pub fn landauer_bit_energy_enclosed(temperature: Kelvin) -> Result<Joule, LandauerRefuse> {
+    landauer_price(1, temperature)
+}
+
+/// Landauer bit energy **k_B T ln 2** [J] at temperature `T` [K] (runtime `f64` edge).
+///
+/// `k_B` and `ln 2` come from umst-constants enclosures, not local literals.
 pub fn landauer_bit_energy_joules(temperature_k: NotNan<f64>) -> NotNan<f64> {
     let t = temperature_k.into_inner();
-    NotNan::new(K_B * t * std::f64::consts::LN_2).expect("positive energy")
+    let j = K_B * t * umst_constants::LOG_TWO_ENCLOSURE_LOWER;
+    NotNan::new(j).expect("positive energy")
+}
+
+/// Epistemic Landauer cost [J]: bit energy times epistemic MI in bits (Lean `epistemicLandauerCost`).
+pub fn epistemic_landauer_cost_joules(
+    epistemic_mi_bits: RatInterval,
+    temperature: Kelvin,
+) -> Result<Joule, LandauerRefuse> {
+    if epistemic_mi_bits.lo().sign() == core::cmp::Ordering::Less {
+        return Err(LandauerRefuse::Domain("epistemic MI bits are non-negative"));
+    }
+    let bit = landauer_bit_energy_enclosed(temperature)?;
+    let (blo, bhi, scale) = bit.scaled_endpoints();
+    let corners = [
+        blo.checked_mul(epistemic_mi_bits.lo()).map_err(|_| LandauerRefuse::Overflow)?,
+        blo.checked_mul(epistemic_mi_bits.hi()).map_err(|_| LandauerRefuse::Overflow)?,
+        bhi.checked_mul(epistemic_mi_bits.lo()).map_err(|_| LandauerRefuse::Overflow)?,
+        bhi.checked_mul(epistemic_mi_bits.hi()).map_err(|_| LandauerRefuse::Overflow)?,
+    ];
+    Joule::from_corners(&corners, scale)
+}
+
+/// Measurement / sync-look cost [J]: same morphism as epistemic Landauer (Lean `measurementCost`).
+pub fn measurement_cost_joules(
+    path_entropy_bits: RatInterval,
+    temperature: Kelvin,
+) -> Result<Joule, LandauerRefuse> {
+    epistemic_landauer_cost_joules(path_entropy_bits, temperature)
 }
 
 /// Diagonal Landauer **cost proxy** in bits: **(1 − RCC) · H_bit** scale; here returns **1 − RCC**
