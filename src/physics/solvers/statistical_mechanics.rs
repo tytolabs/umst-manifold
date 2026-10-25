@@ -194,6 +194,13 @@ pub fn statistical_mechanics_posture_honest(probe: &StatisticalMechanicsPostureP
 pub fn statistical_mechanics_refuse_overclaim(
     probe: &StatisticalMechanicsPostureProbe,
 ) -> Result<(), &'static str> {
+    if STATMECH_VIRIAL_COEFFICIENT_REGISTRY.is_empty() {
+        return Err("virial coefficient registry must list every scale and surrogate row");
+    }
+    let t_probe = f64::from(VIADU_LJ_STATE_EPS1_SIG1_RHO02_T2.3);
+    if !statmech_virial_surrogate_within_bound_at_t_star(t_probe) {
+        return Err("f32 virial surrogate must stay within the stated JZG bound at the VIADU probe T*");
+    }
     if !probe.rank2_virial_measured {
         return Err("rank-2 virial path must be measured");
     }

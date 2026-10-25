@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Virial coefficients derive from the JZG (1993) free-energy surface; f32 surrogates stay within
 //! stated bounds vs the independent `lj_johnson_1993_reference` oracle (cell STATMECH-VIRIAL-FROM-FREE-ENERGY).
 
@@ -63,13 +63,50 @@ fn johnson_reference_is_independent_of_surrogate_body() {
     assert!((b2_sur - b2_oracle).abs() < 1.0, "oracle must not be a renamed copy of the surrogate polynomial");
 }
 
+fn pre_cell_statmech_commit() -> String {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cell = Command::new("git")
+        .current_dir(manifest)
+        .args([
+            "log",
+            "-1",
+            "--format=%H",
+            "-S",
+            "STATMECH_VIRIAL_COEFFICIENT_REGISTRY",
+            "--",
+            "src/physics/solvers/statistical_mechanics.rs",
+        ])
+        .output()
+        .expect("git log -S cell introduction");
+    assert!(
+        cell.status.success(),
+        "git log: {}",
+        String::from_utf8_lossy(&cell.stderr)
+    );
+    let cell_rev = String::from_utf8(cell.stdout)
+        .expect("utf-8 rev")
+        .trim()
+        .to_string();
+    let parent = Command::new("git")
+        .current_dir(manifest)
+        .args(["rev-parse", &format!("{cell_rev}^")])
+        .output()
+        .expect("git rev-parse parent");
+    assert!(parent.status.success());
+    String::from_utf8(parent.stdout)
+        .expect("utf-8 parent")
+        .trim()
+        .to_string()
+}
+
 fn git_archive_parent_statmech_source() -> String {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rev = pre_cell_statmech_commit();
     let out = Command::new("git")
         .current_dir(manifest)
         .args([
             "archive",
-            "HEAD~1",
+            &rev,
             "--format=tar",
             "src/physics/solvers/statistical_mechanics.rs",
         ])
