@@ -79,7 +79,7 @@ use umst_math::{ConstantEntry, Derivation};
 /// Honest posture tag — virial/KB surrogate research lane; fleet production wiring refused.
 pub const STATMECH_POSTURE_TAG: &str = "honest-statmech-virial-kb-surrogate-research-lane";
 
-/// Evaluated — rank-2 virial bridge measured (§4 Evaluated provenance; SSOT with umst-chem harness).
+/// Evaluated — rank-2 virial bridge measured (§4 Evaluated provenance; SSOT with umst-chem consumer).
 pub const STATMECH_RANK2_VIRIAL_MEASURED: bool =
     STATMECH_VIRIAL_B4_BRIDGE_LANDED && STATMECH_B2_B3_SURROGATES_LANDED;
 
