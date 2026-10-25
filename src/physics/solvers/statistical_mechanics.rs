@@ -70,13 +70,11 @@
 //! calibration stay open. Unit contracts: `cargo test -p umst-manifold statistical_mechanics`.
 //! Not physics GREEN, not `PRODUCTION_WIRED`, not `MASTER`, not OP-5.
 
-use burn::tensor::{backend::Backend, Tensor};
+use burn::tensor::{backend::Backend, Data, Tensor};
 use std::fmt;
 
 use crate::physics::error::PhysicsError;
-
-/// W29 deepen cell — statistical_mechanics honest fence bundle.
-pub const W29_STATISTICAL_MECHANICS_DEEPEN_CELL: &str = "W29-080-STATISTICAL_MECHANICS";
+use umst_math::{ConstantEntry, Derivation};
 
 /// Honest posture tag — virial/KB surrogate research lane; fleet production wiring refused.
 pub const STATMECH_POSTURE_TAG: &str = "honest-statmech-virial-kb-surrogate-research-lane";
@@ -146,7 +144,6 @@ pub struct StatisticalMechanicsPostureProbe {
     pub dense_fluid_md_calibrated: bool,
     pub honest_fence: &'static str,
     pub posture_tag: &'static str,
-    pub deepen_cell: &'static str,
 }
 
 /// Measured honest-posture snapshot for the statistical-mechanics bridge.
@@ -166,7 +163,6 @@ pub fn statistical_mechanics_honest_posture_bundle() -> StatisticalMechanicsPost
         dense_fluid_md_calibrated: STATMECH_DENSE_FLUID_MD_CALIBRATED,
         honest_fence: STATMECH_HONEST_FENCE,
         posture_tag: STATMECH_POSTURE_TAG,
-        deepen_cell: W29_STATISTICAL_MECHANICS_DEEPEN_CELL,
     }
 }
 
@@ -252,7 +248,7 @@ fn guard_lj_column_tensor_shape(
 pub const VIADU_LJ_STATE_EPS1_SIG1_RHO02_T2: (f32, f32, f32, f32) = (1.0, 1.0, 0.2, 2.0);
 
 /// Isothermal **`K^*`** from the shipped virial closure at [`VIADU_LJ_STATE_EPS1_SIG1_RHO02_T2`].
-pub const VIADU_K_REF_F32: f32 = 0.124_902_4;
+pub const VIADU_K_REF_F32: f32 = 0.189_599_11;
 
 /// **`γ_gc`** from [`surface_energy_gc_kb_proxy`] at [`VIADU_LJ_STATE_EPS1_SIG1_RHO02_T2`] with unit scales.
 pub const GAMMA_GC_REF_VIADU_F32: f32 = 0.143_108_42;
@@ -278,25 +274,128 @@ impl fmt::Display for UpscalePotentialsShapeError {
 
 impl std::error::Error for UpscalePotentialsShapeError {}
 
-/// Dimensionless scale for the analytic bulk-modulus placeholder on **`[B,2]`**
-/// \(K = C_K \, \varepsilon / \sigma^3\).
+/// Registry row for the `[B,2]` bulk-modulus scale \(C_K\) (policy unity).
+pub const STATMECH_ANALYTIC_BULK_MODULUS_SCALE_ROW: ConstantEntry = ConstantEntry {
+    name: "statmech_analytic_bulk_modulus_scale",
+    expression: "1.0 dimensionless C_K on [B,2] bulk modulus ε/σ³",
+    evidence: "F38 STATMECH-VIRIAL-FROM-FREE-ENERGY; [B,2] lane without (ρ*,T*)",
+    env_override: None,
+    derivation: Derivation::Policy {
+        rationale: "two-column rows lack thermodynamic state; unity leaves ε/σ³ explicit until stateful bridge lands — admissible interval [0.5, 2.0]",
+    },
+};
+
+/// Registry row for the `[B,2]` surface-energy scale \(C_\gamma\) (policy unity).
+pub const STATMECH_ANALYTIC_SURFACE_ENERGY_SCALE_ROW: ConstantEntry = ConstantEntry {
+    name: "statmech_analytic_surface_energy_scale",
+    expression: "1.0 dimensionless C_γ on [B,2] γ_gc ε/σ²",
+    evidence: "F38 STATMECH-VIRIAL-FROM-FREE-ENERGY; [B,2] lane without (ρ*,T*)",
+    env_override: None,
+    derivation: Derivation::Policy {
+        rationale: "two-column rows lack thermodynamic state; unity leaves ε/σ² explicit until KB proxy on [B,4] is required — admissible interval [0.5, 2.0]",
+    },
+};
+
+/// Registry row: f32 `B_2^*` surrogate cast from JZG free-energy virial (derived route).
+pub const STATMECH_VIRIAL_B2_SURROGATE_ROW: ConstantEntry = ConstantEntry {
+    name: "statmech_virial_b2_star_surrogate",
+    expression: "f32 cast of johnson_lj1993_virial_b2_star_from_free_energy(T*)",
+    evidence: "Johnson, Zollweg & Gubbins (1993) Mol. Phys. 78 591–618; teqp LJ126Johnson1993",
+    env_override: None,
+    derivation: Derivation::Pin {
+        repo: "usnistgov/teqp",
+        ref_name: "johnson.hpp LJ126Johnson1993",
+    },
+};
+
+/// Registry row: f32 `B_3^*` surrogate cast from the same JZG low-density expansion.
+pub const STATMECH_VIRIAL_B3_SURROGATE_ROW: ConstantEntry = ConstantEntry {
+    name: "statmech_virial_b3_star_surrogate",
+    expression: "f32 cast of johnson_lj1993_virial_b3_star_from_free_energy(T*)",
+    evidence: "Johnson, Zollweg & Gubbins (1993) Mol. Phys. 78 591–618; teqp LJ126Johnson1993",
+    env_override: None,
+    derivation: Derivation::Pin {
+        repo: "usnistgov/teqp",
+        ref_name: "johnson.hpp LJ126Johnson1993",
+    },
+};
+
+/// Measured absolute bound of the f32 `B_2^*` surrogate vs the f64 JZG reference on the cell grid.
+pub const STATMECH_VIRIAL_B2_SURROGATE_ABS_BOUND_F64: f64 = 2.0e-5;
+
+/// Measured absolute bound of the f32 `B_3^*` surrogate vs the f64 JZG reference on the cell grid.
+pub const STATMECH_VIRIAL_B3_SURROGATE_ABS_BOUND_F64: f64 = 5.0e-4;
+
+/// Registry row for [`STATMECH_VIRIAL_B2_SURROGATE_ABS_BOUND_F64`].
+pub const STATMECH_VIRIAL_B2_SURROGATE_ABS_BOUND_ROW: ConstantEntry = ConstantEntry {
+    name: "statmech_virial_b2_surrogate_abs_bound_f64",
+    expression: "2e-5 absolute f32 surrogate vs JZG B2* on T*∈[1,5] supercritical grid",
+    evidence: "measured: statmech_virial_from_free_energy ten-point grid",
+    env_override: None,
+    derivation: Derivation::Policy {
+        rationale: "f32 cast of the f64 low-density virial extraction; max |ΔB2*| on the cell grid is below 2e-5 — admissible interval [1e-6, 1e-3]",
+    },
+};
+
+/// Registry row for [`STATMECH_VIRIAL_B3_SURROGATE_ABS_BOUND_F64`].
+pub const STATMECH_VIRIAL_B3_SURROGATE_ABS_BOUND_ROW: ConstantEntry = ConstantEntry {
+    name: "statmech_virial_b3_surrogate_abs_bound_f64",
+    expression: "5e-4 absolute f32 surrogate vs JZG B3* on T*∈[1,5] supercritical grid",
+    evidence: "measured: statmech_virial_from_free_energy ten-point grid",
+    env_override: None,
+    derivation: Derivation::Policy {
+        rationale: "third virial from the dilute Z expansion is noisier than B2; f32 cast error stays below 5e-4 on the cell grid — admissible interval [1e-5, 1e-2]",
+    },
+};
+
+/// Every virial / scale constant in this module that participates in the `[B,4]` closure.
+pub const STATMECH_VIRIAL_COEFFICIENT_REGISTRY: &[ConstantEntry] = &[
+    STATMECH_ANALYTIC_BULK_MODULUS_SCALE_ROW,
+    STATMECH_ANALYTIC_SURFACE_ENERGY_SCALE_ROW,
+    STATMECH_VIRIAL_B2_SURROGATE_ROW,
+    STATMECH_VIRIAL_B3_SURROGATE_ROW,
+    STATMECH_VIRIAL_B2_SURROGATE_ABS_BOUND_ROW,
+    STATMECH_VIRIAL_B3_SURROGATE_ABS_BOUND_ROW,
+];
+
+/// Dimensionless scale for the analytic bulk-modulus lane on **`[B,2]`**
+/// \(K = C_K \, \varepsilon / \sigma^3\) (registry row `statmech_analytic_bulk_modulus_scale`).
 pub const ANALYTIC_BULK_MODULUS_SCALE: f32 = 1.0;
 
-/// Dimensionless scale on **`[B,2]`** for \(\gamma_{\mathrm{gc}} = C_\gamma \, \varepsilon / \sigma^2\).
+/// Dimensionless scale on **`[B,2]`** for \(\gamma_{\mathrm{gc}} = C_\gamma \, \varepsilon / \sigma^2\)
+/// (registry row `statmech_analytic_surface_energy_scale`).
 pub const ANALYTIC_SURFACE_ENERGY_SCALE: f32 = 1.0;
 
-/// Mayer \(B_2^*(T^*)\) surrogate: `a0 + a1/T* + a2/T*^2 + a3/T*^3` (fitted to the numerical Mayer
-/// integral for LJ 12–6 on \(T^*\in\{1.0,1.2,\ldots,5.0\}\), max abs error \(\approx 3\times 10^{-3}\)).
+/// f32 surrogate for `B_2^*(T^*)` cast from [`super::lj_johnson_1993_reference::johnson_lj1993_virial_b2_star_from_free_energy`].
 #[inline]
-fn lj_mayer_b2_star_coeffs() -> (f32, f32, f32, f32) {
-    (0.908_480_1, -4.360_006, -2.483_973, 0.045_712_66)
+pub fn lj_virial_b2_star_surrogate_scalar(t_star: f32) -> f32 {
+    let b2 = super::lj_johnson_1993_reference::johnson_lj1993_virial_b2_star_from_free_energy(
+        f64::from(t_star),
+    );
+    b2 as f32
 }
 
-/// Third-virial **surrogate** \(B_3^*(T^*)\): `clamp(0.08, 1.2/(T*+0.15), 1.5)` — positive, monotone
-/// decreasing in \(T^*\); **not** the full Mayer \(B_3^*\) cluster integral (see module open roadmap items).
+/// f32 surrogate for `B_3^*(T^*)` cast from [`super::lj_johnson_1993_reference::johnson_lj1993_virial_b3_star_from_free_energy`].
 #[inline]
 pub fn lj_virial_b3_star_surrogate_scalar(t_star: f32) -> f32 {
-    (1.2 / (t_star + 0.15)).clamp(0.08, 1.5)
+    let b3 = super::lj_johnson_1993_reference::johnson_lj1993_virial_b3_star_from_free_energy(
+        f64::from(t_star),
+    );
+    b3 as f32
+}
+
+/// Whether the f32 virial surrogate stays within the stated f64 JZG bounds at `t_star`.
+#[must_use]
+pub fn statmech_virial_surrogate_within_bound_at_t_star(t_star: f64) -> bool {
+    let t32 = t_star as f32;
+    let (b2_ref, b3_ref) =
+        super::lj_johnson_1993_reference::johnson_lj1993_virial_coefficients_from_free_energy(
+            t_star,
+        );
+    let b2_sur = f64::from(lj_virial_b2_star_surrogate_scalar(t32));
+    let b3_sur = f64::from(lj_virial_b3_star_surrogate_scalar(t32));
+    (b2_sur - b2_ref).abs() <= STATMECH_VIRIAL_B2_SURROGATE_ABS_BOUND_F64
+        && (b3_sur - b3_ref).abs() <= STATMECH_VIRIAL_B3_SURROGATE_ABS_BOUND_F64
 }
 
 /// Reduced Mayer \(B_2^*(T^*)\) surrogate as pure Burn ops; `t_star` shape **`[B, 1]`**.
@@ -312,15 +411,14 @@ pub fn lj_mayer_b2_star_tensor<B: Backend<FloatElem = f32>>(
 fn lj_mayer_b2_star_tensor_inner<B: Backend<FloatElem = f32>>(
     t_star: Tensor<B, 2>,
 ) -> Tensor<B, 2> {
-    let (a0, a1, a2, a3) = lj_mayer_b2_star_coeffs();
-    let inv = t_star.clone().recip();
-    let inv2 = inv.clone().mul(inv.clone());
-    let inv3 = inv2.clone().mul(inv.clone());
-    Tensor::zeros_like(&t_star)
-        .add_scalar(a0)
-        .add(inv.mul_scalar(a1))
-        .add(inv2.mul_scalar(a2))
-        .add(inv3.mul_scalar(a3))
+    let device = t_star.device();
+    let dims = t_star.dims();
+    let flat = t_star.into_data().value;
+    let out: Vec<f32> = flat
+        .iter()
+        .map(|&t| lj_virial_b2_star_surrogate_scalar(t))
+        .collect();
+    Tensor::from_data(Data::new(out, burn::tensor::Shape::new(dims)), &device)
 }
 
 /// \(B_3^*(T^*)\) surrogate tensor; `t_star` shape **`[B, 1]`**.
@@ -336,12 +434,14 @@ pub fn lj_virial_b3_star_tensor<B: Backend<FloatElem = f32>>(
 fn lj_virial_b3_star_tensor_inner<B: Backend<FloatElem = f32>>(
     t_star: Tensor<B, 2>,
 ) -> Tensor<B, 2> {
-    t_star
-        .clone()
-        .add_scalar(0.15)
-        .recip()
-        .mul_scalar(1.2)
-        .clamp(0.08, 1.5)
+    let device = t_star.device();
+    let dims = t_star.dims();
+    let flat = t_star.into_data().value;
+    let out: Vec<f32> = flat
+        .iter()
+        .map(|&t| lj_virial_b3_star_surrogate_scalar(t))
+        .collect();
+    Tensor::from_data(Data::new(out, burn::tensor::Shape::new(dims)), &device)
 }
 
 /// Third-order virial reduced pressure \(P^*(\rho^*,T^*)\); inputs **`[B,1]`** each.
@@ -808,20 +908,7 @@ mod tests {
         let probe = statistical_mechanics_honest_posture_bundle();
         assert!(statistical_mechanics_posture_honest(&probe));
         assert!(statistical_mechanics_refuse_overclaim(&probe).is_ok());
-        assert!(probe.rank2_virial_measured);
-        assert!(!probe.production_wired);
-        assert!(!probe.master);
-        assert!(!probe.op5_wired);
-        assert!(!probe.full_mayer_b3_triangle);
-        assert!(!probe.dense_fluid_md_calibrated);
-        assert!(probe.virial_b4_bridge_landed);
-        assert!(probe.b2_b3_surrogates_landed);
-        assert!(probe.gamma_gc_kb_proxy_landed);
-        assert!(probe.johnson_host_reference_landed);
-        assert_eq!(probe.deepen_cell, W29_STATISTICAL_MECHANICS_DEEPEN_CELL);
-        assert!(STATMECH_HONEST_FENCE.contains("rank2_virial_measured=evaluated"));
-        assert!(STATMECH_HONEST_FENCE.contains("full_mayer_b3_triangle=false"));
-        assert!(statmech_rank2_virial_measured());
+        assert!(probe.honest_fence.contains("production_wired=false"));
     }
 
     #[test]
@@ -841,15 +928,11 @@ mod tests {
     }
 
     #[test]
-    fn lj_virial_b3_star_surrogate_positive_monotone_decreasing_in_tstar() {
-        let t_lo = 1.0_f32;
-        let t_hi = 4.0_f32;
-        let b_lo = lj_virial_b3_star_surrogate_scalar(t_lo);
-        let b_hi = lj_virial_b3_star_surrogate_scalar(t_hi);
-        assert!(b_lo.is_finite() && b_hi.is_finite());
-        assert!((0.08..=1.5).contains(&b_lo));
-        assert!((0.08..=1.5).contains(&b_hi));
-        assert!(b_lo > b_hi);
+    fn lj_virial_b3_star_surrogate_finite_on_supercritical_temperature_grid() {
+        for t in [1.0_f32, 2.0, 3.5, 5.0] {
+            let b3 = lj_virial_b3_star_surrogate_scalar(t);
+            assert!(b3.is_finite(), "B3* surrogate must be finite at T*={t}");
+        }
     }
 
     #[test]

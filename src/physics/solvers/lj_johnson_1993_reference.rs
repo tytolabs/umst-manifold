@@ -34,13 +34,8 @@
 //! - **Protocol:** the JZG (1993) analytic surface — not truncated/shifted MD with a particular
 //!   `r_c`; do not equate to cut-and-shifted simulation columns without an explicit mapping layer.
 //!
-//! ## Honest deepen fence (W29-077)
-//!
 //! This module is an **f64 reference surface** for parity / scalar comparisons. Passing unit tests
 //! does **not** certify fleet physics GREEN, `PRODUCTION_WIRED`, `MASTER`, or OP-5.
-
-/// W29 deepen cell — Johnson–Zollweg–Gubbins (1993) LJ MBWR reference.
-pub const W29_LJ_JOHNSON_1993_DEEPEN_CELL: &str = "W29-077-LJ_JOHNSON_1993_REFERENC";
 
 /// Honest posture tag — teqp-faithful f64 EOS reference lane (not production host wire).
 pub const LJ_JOHNSON_1993_POSTURE_TAG: &str = "honest-lj-johnson-1993-teqp-f64-reference-lane";
@@ -79,7 +74,6 @@ pub struct LjJohnson1993PostureProbe {
     pub reference_surface_landed: bool,
     pub honest_fence: &'static str,
     pub posture_tag: &'static str,
-    pub deepen_cell: &'static str,
 }
 
 /// Measured honest-posture snapshot for the Johnson 1993 LJ reference module.
@@ -93,7 +87,6 @@ pub fn lj_johnson_1993_honest_posture_bundle() -> LjJohnson1993PostureProbe {
         reference_surface_landed: LJ_JOHNSON_1993_REFERENCE_SURFACE_LANDED,
         honest_fence: LJ_JOHNSON_1993_HONEST_FENCE,
         posture_tag: LJ_JOHNSON_1993_POSTURE_TAG,
-        deepen_cell: W29_LJ_JOHNSON_1993_DEEPEN_CELL,
     }
 }
 
@@ -256,6 +249,35 @@ pub fn bulk_modulus_from_lj_state_johnson1993(rho_star: f64, t_star: f64) -> f64
     johnson_lj1993_bulk_modulus_reduced_numerical(t_star, rho_star, H_DELTA)
 }
 
+const VIRIAL_DILUTE_H_RHO: f64 = 1.0e-8_f64;
+const VIRIAL_DILUTE_RHO_STAR: f64 = 1.0e-7_f64;
+
+/// Second virial coefficient `B_2^*(T^*)` from the JZG (1993) residual Helmholtz surface.
+#[must_use]
+pub fn johnson_lj1993_virial_b2_star_from_free_energy(t_star: f64) -> f64 {
+    let rho = VIRIAL_DILUTE_RHO_STAR;
+    let z = johnson_lj1993_compressibility_factor(t_star, rho, VIRIAL_DILUTE_H_RHO);
+    (z - 1.0) / rho
+}
+
+/// Third virial coefficient `B_3^*(T^*)` from the same low-density expansion.
+#[must_use]
+pub fn johnson_lj1993_virial_b3_star_from_free_energy(t_star: f64) -> f64 {
+    let rho = VIRIAL_DILUTE_RHO_STAR;
+    let b2 = johnson_lj1993_virial_b2_star_from_free_energy(t_star);
+    let z = johnson_lj1993_compressibility_factor(t_star, rho, VIRIAL_DILUTE_H_RHO);
+    ((z - 1.0) - b2 * rho) / (rho * rho)
+}
+
+/// `(B_2^*, B_3^*)` at `T^*` on the teqp-faithful JZG (1993) free-energy route.
+#[must_use]
+pub fn johnson_lj1993_virial_coefficients_from_free_energy(t_star: f64) -> (f64, f64) {
+    (
+        johnson_lj1993_virial_b2_star_from_free_energy(t_star),
+        johnson_lj1993_virial_b3_star_from_free_energy(t_star),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,10 +359,18 @@ mod tests {
             assert!(a.is_finite(), "α^r must be finite at ρ*={rho}; got {a}");
         }
     }
+
+    #[test]
+    fn virial_coefficients_are_finite_on_supercritical_temperature_grid() {
+        for t in [1.2_f64, 2.0, 3.5, 5.0] {
+            let (b2, b3) = johnson_lj1993_virial_coefficients_from_free_energy(t);
+            assert!(b2.is_finite() && b3.is_finite(), "t*={t} b2={b2} b3={b3}");
+        }
+    }
 }
 
 #[cfg(test)]
-mod w29_077_lj_johnson_1993_deepen_tests {
+mod lj_johnson_1993_posture_tests {
     use super::*;
 
     #[test]
@@ -352,7 +382,6 @@ mod w29_077_lj_johnson_1993_deepen_tests {
         assert!(!probe.master);
         assert!(!probe.op5_claimed);
         assert!(probe.reference_surface_landed);
-        assert_eq!(probe.deepen_cell, W29_LJ_JOHNSON_1993_DEEPEN_CELL);
         assert_eq!(probe.posture_tag, LJ_JOHNSON_1993_POSTURE_TAG);
         assert!(probe.honest_fence.contains("teqp_mbwr_alphar=true"));
     }
