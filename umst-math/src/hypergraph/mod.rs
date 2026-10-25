@@ -17,12 +17,25 @@
 mod closure;
 mod functor;
 mod graph;
+mod incidence_divergence;
 mod tensor;
 
 pub use closure::clique_transitive_close;
 pub use functor::{compose_scalar_maps, edge_tensor_mul, relabel_edge_vertices};
 pub use graph::Hypergraph;
+pub use incidence_divergence::{
+    cell_ledger_divergence, incidence_divergence_b1_transpose_f, CellLedgerEvent,
+    IncidenceDivergenceRefuse, IncidenceOneSkeleton, CELL_LEDGER_CELL, CELL_LEDGER_GROUND,
+    nodal_leak_magnitude,
+};
 pub use tensor::HyperGraphTensor;
+
+/// Cell-ledger claim/close balance as integer incidence divergence (wired for drift-event consumers).
+pub fn hypergraph_cell_ledger_divergence(
+    events: &[CellLedgerEvent],
+) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
+    cell_ledger_divergence(events)
+}
 
 #[cfg(test)]
 mod tests {
