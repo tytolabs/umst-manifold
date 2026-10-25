@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Exact integer weak divergence \(B_1^\top f\) on a directed 1-skeleton (no float tensor).
 //!
 //! Matches the primal DEC scatter convention in `umst-manifold` [`primal_divergence_from_edge_flux`]:
@@ -88,6 +88,8 @@ pub enum IncidenceDivergenceRefuse {
     FlowLengthMismatch,
     /// Endpoint index ≥ `|V|`.
     VertexOutOfRange,
+    /// Divergence vector has no vertices.
+    EmptyDivergence,
 }
 
 /// Weak divergence \((B_1^\top f)_v = \sum_{e:\,\mathrm{tail}(e)=v} f_e - \sum_{e:\,\mathrm{head}(e)=v} f_e\).
@@ -99,10 +101,11 @@ pub fn incidence_divergence_b1_transpose_f(
         return Err(IncidenceDivergenceRefuse::FlowLengthMismatch);
     }
     let mut div = vec![0_i64; incidence.vertex_count()];
-    for (e, &f) in edge_flows.iter().enumerate() {
+    for e in 0..incidence.edge_count() {
+        let f = edge_flows[e];
         let (tail, head) = incidence
             .edge_endpoints(e)
-            .expect("edge index in range");
+            .ok_or(IncidenceDivergenceRefuse::VertexOutOfRange)?;
         div[tail] += f;
         // INCIDENCE_DIVERGENCE_HEAD_SUBTRACT
         div[head] -= f;
@@ -139,8 +142,17 @@ pub fn cell_ledger_divergence(
     incidence_divergence_b1_transpose_f(&inc, &flows)
 }
 
-/// Max absolute nodal divergence (leak magnitude) over the vertex vector.
-#[must_use]
-pub fn nodal_leak_magnitude(div: &[i64]) -> i64 {
-    div.iter().map(|d| d.abs()).max().unwrap_or(0)
+/// Max absolute nodal divergence (leak magnitude) over a non-empty vertex vector.
+pub fn nodal_leak_magnitude(div: &[i64]) -> Result<i64, IncidenceDivergenceRefuse> {
+    if div.is_empty() {
+        return Err(IncidenceDivergenceRefuse::EmptyDivergence);
+    }
+    let mut max_abs = 0_i64;
+    for &d in div {
+        let a = d.abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+    }
+    Ok(max_abs)
 }
