@@ -134,12 +134,34 @@ pub fn cell_ledger_incidence_and_flows(
     Ok((inc, flows))
 }
 
-/// Divergence vector for a cell ledger history (claim / close / rework / repair balance).
-pub fn cell_ledger_divergence(
+fn cell_ledger_divergence_body(
     events: &[CellLedgerEvent],
 ) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
     let (inc, flows) = cell_ledger_incidence_and_flows(events)?;
     incidence_divergence_b1_transpose_f(&inc, &flows)
+}
+
+/// Divergence vector for a cell ledger history (claim / close / rework / repair balance).
+pub fn cell_ledger_divergence(
+    events: &[CellLedgerEvent],
+) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
+    cell_ledger_divergence_body(events)
+}
+
+/// Leak magnitude for a cell ledger history.
+pub fn hypergraph_cell_ledger_leak(
+    events: &[CellLedgerEvent],
+) -> Result<i64, IncidenceDivergenceRefuse> {
+    nodal_leak_magnitude(&cell_ledger_divergence_body(events)?)
+}
+
+/// Facade entry: divergence plus leak check for drift-event writers.
+pub fn hypergraph_cell_ledger_divergence(
+    events: &[CellLedgerEvent],
+) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
+    let div = cell_ledger_divergence_body(events)?;
+    let _ = hypergraph_cell_ledger_leak(events)?;
+    Ok(div)
 }
 
 /// Max absolute nodal divergence (leak magnitude) over a non-empty vertex vector.

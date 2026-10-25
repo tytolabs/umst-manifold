@@ -24,26 +24,11 @@ pub use closure::clique_transitive_close;
 pub use functor::{compose_scalar_maps, edge_tensor_mul, relabel_edge_vertices};
 pub use graph::Hypergraph;
 pub use incidence_divergence::{
-    cell_ledger_divergence, incidence_divergence_b1_transpose_f, nodal_leak_magnitude,
-    CellLedgerEvent, IncidenceDivergenceRefuse, IncidenceOneSkeleton, CELL_LEDGER_CELL,
-    CELL_LEDGER_GROUND,
+    cell_ledger_divergence, hypergraph_cell_ledger_divergence, hypergraph_cell_ledger_leak,
+    incidence_divergence_b1_transpose_f, nodal_leak_magnitude, CellLedgerEvent,
+    IncidenceDivergenceRefuse, IncidenceOneSkeleton, CELL_LEDGER_CELL, CELL_LEDGER_GROUND,
 };
 pub use tensor::HyperGraphTensor;
-
-/// Leak magnitude for a cell ledger history (reads [`cell_ledger_divergence`] + [`nodal_leak_magnitude`]).
-pub fn hypergraph_cell_ledger_leak(
-    events: &[CellLedgerEvent],
-) -> Result<i64, IncidenceDivergenceRefuse> {
-    nodal_leak_magnitude(&cell_ledger_divergence(events)?)
-}
-
-/// Cell-ledger claim/close balance as integer incidence divergence (wired for drift-event consumers).
-pub fn hypergraph_cell_ledger_divergence(
-    events: &[CellLedgerEvent],
-) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
-    let _leak = hypergraph_cell_ledger_leak(events)?;
-    cell_ledger_divergence(events)
-}
 
 #[cfg(test)]
 mod tests {
