@@ -42,7 +42,7 @@ fn a_poisson_relaxation_step_is_admitted_through_dissipative_step() {
     assert!(balance.dissipated() >= 0.0);
     assert!(
         balance.delta_psi() + balance.dissipated()
-            <= balance.work_in() + PNP_DISSIPATIVE_GATE_TOLERANCE
+            <= balance.work_in() + pnp_dissipative_gate_tolerance()
     );
     let step = solver
         .poisson_pnp_dissipative_step(&eps, &c_plus, &c_minus, 0.0, 0.0, 1.0)

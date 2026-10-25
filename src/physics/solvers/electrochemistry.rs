@@ -100,8 +100,6 @@
 //! - General graphs (Ring 2 R2.3), multiply-charged Stefan–Maxwell species, and production-tight
 //!   band-LU envelopes for arbitrary chain `dim` remain **open**.
 
-use std::f64::consts::FRAC_1_2;
-
 use burn::tensor::{backend::Backend, Int, Tensor};
 use umst_cartridge_api::convex_phi::PassivePhi;
 use umst_cartridge_api::convex_phi::passive::PassivePhiBuildError;
@@ -394,7 +392,7 @@ impl PnpPoissonDissipativeStep {
         let omega = pnp_poisson_relaxation_omega(h, eps_upper)?;
         let mut gram = vec![0.0_f64; n * n];
         for i in 0..n {
-            gram[i * n + i] = mobility * FRAC_1_2;
+            gram[i * n + i] = mobility * f64::from(1_u32) / f64::from(2_u32);
         }
         let phi_mobility =
             PassivePhi::quad(n, &gram).map_err(PnpDissipativeStepRefuse::PassivePhi)?;
@@ -422,8 +420,8 @@ impl PnpPoissonDissipativeStep {
         out[0] = 0.0;
         out[self.n - 1] = 0.0;
         for i in 1..self.n - 1 {
-            let eh_l = FRAC_1_2 * (self.eps[i - 1] + self.eps[i]);
-            let eh_r = FRAC_1_2 * (self.eps[i] + self.eps[i + 1]);
+            let eh_l = f64::from(1_u32) / f64::from(2_u32) * (self.eps[i - 1] + self.eps[i]);
+            let eh_r = f64::from(1_u32) / f64::from(2_u32) * (self.eps[i] + self.eps[i + 1]);
             out[i] = (eh_l * (phi[i] - phi[i - 1]) - eh_r * (phi[i + 1] - phi[i])) * inv_h_sq;
         }
     }
@@ -433,11 +431,11 @@ impl PnpPoissonDissipativeStep {
         let inv_h_sq = 1.0 / (self.h * self.h);
         let mut psi = 0.0_f64;
         for i in 0..self.n - 1 {
-            let eh = FRAC_1_2 * (self.eps[i] + self.eps[i + 1]);
+            let eh = f64::from(1_u32) / f64::from(2_u32) * (self.eps[i] + self.eps[i + 1]);
             let d = phi[i] - phi[i + 1];
             psi += eh * d * d * inv_h_sq;
         }
-        FRAC_1_2 * psi
+        f64::from(1_u32) / f64::from(2_u32) * psi
     }
 }
 
