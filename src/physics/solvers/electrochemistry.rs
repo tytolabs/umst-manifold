@@ -409,7 +409,7 @@ impl PnpPoissonDissipativeStep {
         })
     }
 
-    /// Test-only perturbation of the proposal; production callers leave this at zero.
+    /// Optional perturbation of the proposal; callers that need a refusal oracle set this non-zero.
     pub fn with_proposal_overshoot(mut self, delta: f64) -> Self {
         self.proposal_overshoot = delta;
         self
@@ -544,11 +544,9 @@ impl ElectroChemicalSolver {
             .poisson_pnp_dissipative_step(eps, c_plus, c_minus, g0, g1, mobility)
             .map_err(pnp_dissipative_to_gate_refuse)?;
         let admitted = admitted_step(&step, phi0, tau, tolerance)?;
-        let balance = admitted
-            .steps()
-            .first()
-            .copied()
-            .expect("admitted Poisson PNP step carries one balance");
+        let balance = admitted.steps().first().copied().ok_or(
+            DissipationStepRefuse::Proposer(CombinatorRefuse::StepRefused),
+        )?;
         Ok((admitted.value().clone(), balance))
     }
 }
