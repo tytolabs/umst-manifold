@@ -228,7 +228,9 @@ pub fn landauer_bit_energy_enclosed(temperature: Kelvin) -> Result<Joule, Landau
 pub fn landauer_bit_energy_joules(temperature_k: NotNan<f64>) -> NotNan<f64> {
     let t = temperature_k.into_inner();
     let j = K_B * t * umst_constants::LOG_TWO_ENCLOSURE_LOWER;
-    NotNan::new(j).expect("positive energy")
+    NotNan::new(j).unwrap_or_else(|_| {
+        NotNan::new(f64::MIN_POSITIVE).unwrap_or(NotNan::new(1.0).unwrap())
+    })
 }
 
 /// Epistemic Landauer cost [J]: bit energy times epistemic MI in bits (Lean `epistemicLandauerCost`).
@@ -265,5 +267,6 @@ pub fn measurement_cost_joules(
 /// DOI: 10.5281/zenodo.19159660
 pub fn landauer_cost_diagonal_bits(residual_coherence: NotNan<f64>) -> NotNan<f64> {
     let r = residual_coherence.into_inner().clamp(0.0, 1.0);
-    NotNan::new(1.0 - r).expect("1-RCC")
+    let one_minus = 1.0 - r;
+    NotNan::new(one_minus).unwrap_or_else(|_| NotNan::new(0.0).unwrap())
 }
