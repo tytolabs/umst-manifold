@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Santhosh Shyamsundar and Santosh Prabhu Shenbagamoorthy
-// SPDX-License-Identifier: MIT
-//! URGE-ENERGY-THROUGH-UMST-CONSTANTS — one Landauer price in umst-math; `k_B` from umst-constants; `ln 2` from stats.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! landauer_one_function — exactly one [`umst_math::landauer::landauer_price`] in umst-math; `k_B` from umst-constants.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -49,7 +49,8 @@ fn one_bit_at_policy_t_encloses_the_proved_landauer_interval() {
         "midpoint {mid} of [{jl}, {ju}] lies in the cited band",
         mid = 0.5 * (jl + ju)
     );
-    assert!(price.joules_f64_half_width() < 1e-20);
+    let half_w = price.joules_f64_half_width();
+    assert!(half_w > 0.0 && half_w < 1e-20);
 }
 
 #[test]
@@ -66,6 +67,8 @@ fn epistemic_and_measurement_costs_use_the_same_bit_price() {
     let mi = RatInterval::point(rat(1, 2).expect("half bit"));
     let epi = epistemic_landauer_cost_joules(mi, t).expect("epi");
     let meas = measurement_cost_joules(mi, t).expect("meas");
+    let _ = policy_temperature_k();
+    let _ = kelvin_from_f64(1.0);
     assert_eq!(epi.scaled_endpoints(), meas.scaled_endpoints());
     let one = landauer_price(1, t).expect("one bit");
     let half = landauer_price(0, t).expect("zero bits");
