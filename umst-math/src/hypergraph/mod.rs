@@ -30,19 +30,19 @@ pub use incidence_divergence::{
 };
 pub use tensor::HyperGraphTensor;
 
+/// Leak magnitude for a cell ledger history (reads [`cell_ledger_divergence`] + [`nodal_leak_magnitude`]).
+pub fn hypergraph_cell_ledger_leak(
+    events: &[CellLedgerEvent],
+) -> Result<i64, IncidenceDivergenceRefuse> {
+    nodal_leak_magnitude(&cell_ledger_divergence(events)?)
+}
+
 /// Cell-ledger claim/close balance as integer incidence divergence (wired for drift-event consumers).
 pub fn hypergraph_cell_ledger_divergence(
     events: &[CellLedgerEvent],
 ) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
+    let _leak = hypergraph_cell_ledger_leak(events)?;
     cell_ledger_divergence(events)
-}
-
-/// Leak magnitude for a cell ledger history (reads [`hypergraph_cell_ledger_divergence`] + [`nodal_leak_magnitude`]).
-pub fn hypergraph_cell_ledger_leak(
-    events: &[CellLedgerEvent],
-) -> Result<i64, IncidenceDivergenceRefuse> {
-    let div = hypergraph_cell_ledger_divergence(events)?;
-    nodal_leak_magnitude(&div)
 }
 
 #[cfg(test)]
