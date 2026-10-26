@@ -20,16 +20,16 @@ pub fn gate_conjunction(a: f64, b: f64) -> f64 {
     a.max(b)
 }
 
-/// Geometric CSG **union** for inside-negative FRep SDFs: `min(a, b)`.
-#[inline]
-pub fn geometric_union(a: f64, b: f64) -> f64 {
-    a.min(b)
-}
-
 /// Geometric CSG **intersection** for inside-negative FRep SDFs: `max(a, b)`.
 #[inline]
 pub fn geometric_intersection(a: f64, b: f64) -> f64 {
     a.max(b)
+}
+
+/// Geometric CSG **union** for inside-negative FRep SDFs: `min(a, b)`.
+#[inline]
+pub fn geometric_union(a: f64, b: f64) -> f64 {
+    a.min(b)
 }
 
 /// Legacy name for [`gate_conjunction`] (max on gate SDFs — not geometric union).

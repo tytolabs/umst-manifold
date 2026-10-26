@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Pins gate conjunction (`max`) vs geometric union (`min`) on a fixed distance pair.
 
 use umst_math::manifold::csg::{gate_conjunction, geometric_union};

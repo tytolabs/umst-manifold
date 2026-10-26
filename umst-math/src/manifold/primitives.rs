@@ -5,8 +5,8 @@
 //! **SDF kernel:** `umst-prototype-2a/.../tensors/geometry.rs` is a **SAV/curvature consumer** of
 //! pre-digitised SDF *bytes* (no SDF distance functions) — it is **not** a vendor source for M-0.
 //! Primitives here follow the algebra in `umst-formal/Haskell/SDFGate.hs` on inside-negative
-//! FRep fields: **geometric intersection = `max`** ([`csg::geometric_intersection`]),
-//! **geometric union = `min`** ([`csg::geometric_union`]), **zero level set = boundary**,
+//! FRep fields: **geometric intersection = `max`**, **geometric union = `min`**
+//! ([`csg::geometric_union`]), **zero level set = boundary**,
 //! **half-spaces** as 1D slab / offset SDFs. The thermodynamic gate on state-pair space uses
 //! [`csg::gate_conjunction`] (`max` on gate SDFs) — see `csg::gate_sdf`.
 //
@@ -15,7 +15,7 @@
 
 use std::f64::consts::PI;
 
-use crate::manifold::csg::geometric_union;
+use crate::manifold::csg::{geometric_intersection, geometric_union};
 
 // Provenance: native; **M-3 alignment** (not SDFGate): `GeometryData` in prototype uses these
 // as spherical **stand-ins** for volume/SAV; same numeric identities will feed Pareto retention.
@@ -63,7 +63,7 @@ pub fn box_sdf(p: [f64; 3], c: [f64; 3], half: [f64; 3]) -> f64 {
     let ay = q[1].max(0.0);
     let az = q[2].max(0.0);
     let term = (ax * ax + ay * ay + az * az).sqrt();
-    term + q[0].max(q[1].max(q[2])).min(0.0)
+    term + geometric_intersection(q[0], geometric_intersection(q[1], q[2])).min(0.0)
 }
 
 // Provenance: native impl following SDFGate.hs L14–L16, L62–L68; algebra ref
@@ -75,6 +75,17 @@ pub fn point_sdf(p: [f64; 3], c: [f64; 3]) -> f64 {
     d.sqrt()
 }
 
+/// CSG union of two spheres at `p` (inside-negative FRep via [`geometric_union`]).
+pub fn sphere_union_sdf(
+    p: [f64; 3],
+    c0: [f64; 3],
+    r0: f64,
+    c1: [f64; 3],
+    r1: f64,
+) -> f64 {
+    geometric_union(sphere_sdf(p, c0, r0), sphere_sdf(p, c1, r1))
+}
+
 // Provenance: native; CSG Minkowski sum of **segment** ∩ **ball** (1D + radius); composes with `csg` max/min
 // (L176–L178) like `intersectSDF` / `gateSDF` composition discipline.
 // algebra ref umst-formal/Haskell/SDFGate.hs@a9096507df5c1d8053641f14b36b712c1ecefd7b
@@ -84,7 +95,7 @@ pub fn capsule_sdf(p: [f64; 3], a: [f64; 3], b: [f64; 3], r: f64) -> f64 {
     let ba = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let len2 = ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2];
     if len2 < 1e-30 {
-        return (pa[0] * pa[0] + pa[1] * pa[1] + pa[2] * pa[2]).sqrt() - r;
+        return sphere_union_sdf(p, a, r, a, r);
     }
     let t = (pa[0] * ba[0] + pa[1] * ba[1] + pa[2] * ba[2]) / len2;
     let t = t.clamp(0.0, 1.0);
@@ -110,15 +121,4 @@ pub fn line_sdf(p: [f64; 3], a: [f64; 3], d: [f64; 3]) -> f64 {
         a[2] + t * u[2] - p[2],
     ];
     (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
-}
-
-/// CSG union of two spheres at `p` (inside-negative FRep via [`geometric_union`]).
-pub fn sphere_union_sdf(
-    p: [f64; 3],
-    c0: [f64; 3],
-    r0: f64,
-    c1: [f64; 3],
-    r1: f64,
-) -> f64 {
-    geometric_union(sphere_sdf(p, c0, r0), sphere_sdf(p, c1, r1))
 }

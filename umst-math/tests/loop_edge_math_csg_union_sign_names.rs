@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! LOOP_EDGE EC-089: gate `hard_union` alias matches stated max convention before SEM composition.
 
 use umst_math::manifold::csg::{gate_conjunction, geometric_union, hard_union};
