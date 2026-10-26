@@ -4,15 +4,18 @@
 //!
 //! **SDF kernel:** `umst-prototype-2a/.../tensors/geometry.rs` is a **SAV/curvature consumer** of
 //! pre-digitised SDF *bytes* (no SDF distance functions) — it is **not** a vendor source for M-0.
-//! Primitives here follow the algebra in `umst-formal/Haskell/SDFGate.hs`: **CSG intersection =
-//! `max`**, **union = `min`** in the inside-negative convention, **zero level set = boundary**,
-//! **half-spaces** as 1D slab / offset SDFs (see `csg` module for the gate’s four half-spaces on
-//! state-pair space).
+//! Primitives here follow the algebra in `umst-formal/Haskell/SDFGate.hs` on inside-negative
+//! FRep fields: **geometric intersection = `max`** ([`csg::geometric_intersection`]),
+//! **geometric union = `min`** ([`csg::geometric_union`]), **zero level set = boundary**,
+//! **half-spaces** as 1D slab / offset SDFs. The thermodynamic gate on state-pair space uses
+//! [`csg::gate_conjunction`] (`max` on gate SDFs) — see `csg::gate_sdf`.
 //
 // Algebra ref (pinned for CDD / traceability; file path in `umst-formal` monorepo):
 // `Haskell/SDFGate.hs` @ a9096507df5c1d8053641f14b36b712c1ecefd7b
 
 use std::f64::consts::PI;
+
+use crate::manifold::csg::geometric_union;
 
 // Provenance: native; **M-3 alignment** (not SDFGate): `GeometryData` in prototype uses these
 // as spherical **stand-ins** for volume/SAV; same numeric identities will feed Pareto retention.
@@ -47,7 +50,7 @@ pub fn sphere_sdf(p: [f64; 3], center: [f64; 3], r: f64) -> f64 {
 // Provenance: native; CSG as intersection of 6 **half-spaces** (L18–L19, L128–L138: intersection =
 // `max` of member SDFs on the product; here axis-aligned `box` in ℝ³ = standard FRep min of face slabs).
 // algebra ref umst-formal/Haskell/SDFGate.hs@a9096507df5c1d8053641f14b36b712c1ecefd7b
-// Implementation pattern: Inigo Quilez axis-aligned box (exact SDF; crease-smooth is optional via `csg::smooth_min`).
+// Implementation pattern: Inigo Quilez axis-aligned box (exact SDF; crease-smooth is optional via `csg::smooth_union_sdf`).
 /// Axis-aligned **box** SDF (half-extents) centered at `c`.
 pub fn box_sdf(p: [f64; 3], c: [f64; 3], half: [f64; 3]) -> f64 {
     let o = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
@@ -107,4 +110,15 @@ pub fn line_sdf(p: [f64; 3], a: [f64; 3], d: [f64; 3]) -> f64 {
         a[2] + t * u[2] - p[2],
     ];
     (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
+}
+
+/// CSG union of two spheres at `p` (inside-negative FRep via [`geometric_union`]).
+pub fn sphere_union_sdf(
+    p: [f64; 3],
+    c0: [f64; 3],
+    r0: f64,
+    c1: [f64; 3],
+    r1: f64,
+) -> f64 {
+    geometric_union(sphere_sdf(p, c0, r0), sphere_sdf(p, c1, r1))
 }

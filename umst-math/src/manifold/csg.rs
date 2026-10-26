@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: MIT
-//! Combinatorics: hard CSG and smooth min (Haskell `SDFGate` discipline).
+//! Combinatorics: gate CSG conjunction (`max` on gate SDFs), geometric FRep union (`min`),
+//! and Quilez smooth union (`smooth_union_sdf`; Haskell `SDFGate.smoothUnionSDF`).
+//!
+//! Gate half-spaces use the outside-positive reading aggregated by [`gate_conjunction`].
+//! Inside-negative FRep bodies compose with [`geometric_union`] / [`geometric_intersection`].
 
 // Algebra reference: umst-formal/Haskell/SDFGate.hs (intersectSDF, rUnionSDF, smoothUnionSDF)
 
@@ -8,24 +12,50 @@
 pub const MANIFOLD_CSG_SMOOTH_K_DEFAULT: f64 = 0.05;
 const CSG_SMOOTH_K: f64 = MANIFOLD_CSG_SMOOTH_K_DEFAULT;
 
-/// Hard / exact CSG **union** for SDFs (outside-positive convention): `max(f,g)`.
+/// Gate **conjunction** on scalar gate SDFs: `max(a, b)` (SDFGate `intersectSDF`).
+///
+/// Used by [`gate_sdf`] to aggregate admissible gate half-spaces (value ≤ 0 admissible).
 #[inline]
-pub fn hard_union(a: f64, b: f64) -> f64 {
+pub fn gate_conjunction(a: f64, b: f64) -> f64 {
     a.max(b)
 }
 
-/// Hard / exact CSG **intersection**: `min(f,g)`.
+/// Geometric CSG **union** for inside-negative FRep SDFs: `min(a, b)`.
 #[inline]
-pub fn hard_intersection(a: f64, b: f64) -> f64 {
+pub fn geometric_union(a: f64, b: f64) -> f64 {
     a.min(b)
 }
 
-/// Quilez polynomial `smoothMin` (SDFGate.smoothUnionSDF) with blend parameter `k > 0`.
-/// As `k → 0^+`, converges to `min` (I2: monoid literature uses smooth appx for union; here the signed field follows Haskell).
-pub fn smooth_min(a: f64, b: f64, k: f64) -> f64 {
+/// Geometric CSG **intersection** for inside-negative FRep SDFs: `max(a, b)`.
+#[inline]
+pub fn geometric_intersection(a: f64, b: f64) -> f64 {
+    a.max(b)
+}
+
+/// Legacy name for [`gate_conjunction`] (max on gate SDFs — not geometric union).
+#[inline]
+pub fn hard_union(a: f64, b: f64) -> f64 {
+    gate_conjunction(a, b)
+}
+
+/// Legacy name for [`geometric_union`] (`min` — not geometric intersection).
+#[inline]
+pub fn hard_intersection(a: f64, b: f64) -> f64 {
+    geometric_union(a, b)
+}
+
+/// Quilez polynomial smooth union (`SDFGate.smoothUnionSDF`) with blend parameter `k > 0`.
+///
+/// As `k → 0^+`, converges to [`geometric_union`] (`min`).
+pub fn smooth_union_sdf(a: f64, b: f64, k: f64) -> f64 {
     let k = k.max(1e-12);
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.min(b) - h * h * h * k / 6.0
+}
+
+/// Legacy name for [`smooth_union_sdf`].
+pub fn smooth_min(a: f64, b: f64, k: f64) -> f64 {
+    smooth_union_sdf(a, b, k)
 }
 
 /// Default smoothness from REGISTRY (Tier-3 policy placeholder; B-Arc may tune).
@@ -116,11 +146,11 @@ pub fn strength_monotonicity_sdf(old: &ThermoGateState, new: &ThermoGateState) -
 
 /// `gateSDF` = `maximum` of the four (SDFGate.gateSDF).
 pub fn gate_sdf(old: &ThermoGateState, new: &ThermoGateState) -> f64 {
-    hard_union(
+    gate_conjunction(
         mass_conservation_sdf(old, new),
-        hard_union(
+        gate_conjunction(
             clausius_duhem_sdf(old, new),
-            hard_union(
+            gate_conjunction(
                 hydration_irreversibility_sdf(old, new),
                 strength_monotonicity_sdf(old, new),
             ),
@@ -142,8 +172,8 @@ mod tests {
         let a: f64 = 0.1;
         let b: f64 = 0.2;
         let c: f64 = 0.15;
-        let u1 = hard_union(a, hard_union(b, c));
-        let u2 = hard_union(hard_union(a, b), c);
+        let u1 = gate_conjunction(a, gate_conjunction(b, c));
+        let u2 = gate_conjunction(gate_conjunction(a, b), c);
         assert!(
             (u1 - u2).abs() < 1e-15,
             "I2 monoid: associativity of max on f64"
