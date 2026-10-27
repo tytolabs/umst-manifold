@@ -53,6 +53,8 @@ pub mod landauer;
 #[cfg(feature = "math-constants")]
 pub mod landauer_registry;
 pub mod lindblad;
+/// Stream fold stops at an RCC floor through the stream-D contraction.
+pub mod stream_fold;
 /// L1a: matrix-free linear operators with certified structure witnesses (design §2.1).
 pub mod linear_operator;
 /// Free-fall gravity gate pinned to `UMST.FreeFall.freeFall_gravity_lower_bound`, over exact rationals.
