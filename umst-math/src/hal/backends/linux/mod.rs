@@ -20,9 +20,9 @@ mod npu;
 mod permissions;
 mod port;
 mod ram;
-mod rapl;
+pub mod rapl;
 mod smoke;
-mod sysfs;
+pub mod sysfs;
 
 // RED §0.8 / H-9 tests construct backends directly; keep surface narrow (constructors + probes only).
 pub use self::cpu::IntelCpu;

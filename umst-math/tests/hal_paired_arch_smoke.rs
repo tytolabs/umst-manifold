@@ -34,7 +34,7 @@ fn aa_hal_paired_mocks_distinguish_by_archclass() {
     assert!(matches!(ap.profile.arch_class, ArchClass::MacosM3Max));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-hal-sysfs"))]
 mod linux_paired {
     use super::*;
     use umst_math::hal::build_linux_inventory;

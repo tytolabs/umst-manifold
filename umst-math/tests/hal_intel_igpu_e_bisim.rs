@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use umst_math::hal::backends::linux::IntelIgpu;
+#[cfg(feature = "linux-hal-sysfs")]
 use umst_math::hal::build_linux_inventory;
 use umst_math::hal::presence::UnitPresence;
 use umst_math::hal::traits::{
@@ -96,6 +97,7 @@ fn aa_hal_intel_igpu_e_bisim_two_runs() {
     assert_eq!(a.1, b.1);
 }
 
+#[cfg(feature = "linux-hal-sysfs")]
 #[test]
 fn aa_hal_intel_igpu_inventory_slot_matches_probe() {
     let g = IntelIgpu::new();

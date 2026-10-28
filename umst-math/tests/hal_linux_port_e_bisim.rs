@@ -3,6 +3,7 @@
 //! H-9 LinuxPort: net + USB rough enumeration
 #![cfg(target_os = "linux")]
 
+#[cfg(feature = "linux-hal-sysfs")]
 use umst_math::hal::backends::linux::build_linux_inventory;
 use umst_math::hal::backends::linux::LinuxPort;
 use umst_math::hal::presence::UnitPresence;
@@ -37,6 +38,7 @@ fn aa_hal_linux_port_smoke_workload() {
     p.deallocate(id).ok();
 }
 
+#[cfg(feature = "linux-hal-sysfs")]
 #[test]
 fn aa_hal_linux_port_inventory_slot_present() {
     let (inv, _, _) = build_linux_inventory();

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: MIT
 //! H-9 `PermissionState` ADT totality (Linux sysfs probes)
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "linux-hal-sysfs"))]
 
 use std::path::Path;
 
