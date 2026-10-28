@@ -152,15 +152,83 @@ mod tests {
         assert_eq!(DEFAULT_BAR_PCG_REL_TOL.value, d.pcg_tolerance);
     }
 
+    /// Stated relative error bound (Policy) of one `f64` route to `k_B · T · ln 2` read in units of
+    /// `k_B · T`: the route rounds `k_B`, its `ln 2` literal and at most two products (four unit
+    /// roundoffs `2^-53`), and the ratio rounds `k_B · T` and the quotient (two more), so six roundoffs
+    /// stay under `2^-50`; `2^-49` also covers the outward rounding of the widening itself.
+    const ROUTE_RATIO_RELATIVE_ERROR: f64 = 1.0 / 562_949_953_421_312.0; // 2^-49
+
+    /// The verdict of one route's value `joules` at `temperature_k` against the certified ln 2
+    /// enclosure (GATE-LANDAUER-ADMITS-THROUGH-CERTIFIED-LN2): the exact dyadic interval holding
+    /// `joules / (k_B · T) · (1 ± 2^-49)` is compared with `[6931471803, 6931471808] / 10^10`.
+    /// `Refuse` means no exact value within the route's stated bound is `k_B · T · ln 2`.
+    fn route_against_ln2_enclosure(
+        joules: f64,
+        temperature_k: f64,
+    ) -> Result<umst_gate::IntervalVerdict, umst_cartridge_api::IntervalRefuse> {
+        use umst_cartridge_api::RatInterval;
+        let ratio = joules / (umst_math::landauer::K_B * temperature_k);
+        let a = ratio * (1.0 - ROUTE_RATIO_RELATIVE_ERROR);
+        let b = ratio * (1.0 + ROUTE_RATIO_RELATIVE_ERROR);
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        let value = RatInterval::try_closed(
+            RatInterval::enclosing_f64(lo)?.lo(),
+            RatInterval::enclosing_f64(hi)?.hi(),
+        )?;
+        Ok(umst_gate::interval_verdict(
+            value,
+            umst_gate::certified_ln2_bound()?,
+        ))
+    }
+
+    /// LANDAUER-300K-ENCLOSED-ACROSS-TARGETS: the registry value, the runtime helper and the umst-math
+    /// kernel each lie in the rational enclosure of `k_B · 300 K · ln 2` widened by their stated float
+    /// bound, so a target whose rounding differs fails only when a route leaves the enclosure (the
+    /// earlier 4-epsilon comparison of two float routes failed on every target once the kernel took the
+    /// lower end of the ln 2 enclosure).
     #[test]
     fn landauer_300k_matches_runtime_helper() {
-        let runtime = crate::constants::landauer_bit_energy_joules(300.0);
-        assert!((LANDAUER_BIT_ENERGY_300K_J.value - runtime).abs() < 1e-30);
-        // the umst-math Landauer kernel (k_B from the formal table) at the 300 K reference gives the same floor
-        let t = ordered_float::NotNan::new(300.0).expect("finite");
-        let kernel = umst_math::landauer::landauer_bit_energy_joules(t).into_inner();
-        assert!((LANDAUER_BIT_ENERGY_300K_J.value - kernel).abs() <= 4.0 * f64::EPSILON * kernel);
+        let t = ordered_float::NotNan::new(AMBIENT_300K).expect("finite");
+        let routes = [
+            ("registry", LANDAUER_BIT_ENERGY_300K_J.value),
+            (
+                "runtime_helper",
+                crate::constants::landauer_bit_energy_joules(AMBIENT_300K),
+            ),
+            (
+                "umst_math_kernel",
+                umst_math::landauer::landauer_bit_energy_joules(t).into_inner(),
+            ),
+        ];
+        for (route, joules) in routes {
+            let verdict = route_against_ln2_enclosure(joules, AMBIENT_300K)
+                .unwrap_or_else(|e| panic!("{route}: enclosure refused: {e:?}"));
+            assert_ne!(
+                verdict,
+                umst_gate::IntervalVerdict::Refuse,
+                "{route}: {joules} J lies outside k_B T ln 2 at 300 K within 2^-49"
+            );
+        }
     }
+
+    /// The enclosure check is not vacuous: a route one part in 10^9 off `k_B · T · ln 2` (the
+    /// bracket's relative width is 7·10^-10) and a route evaluated at 301 K both refuse.
+    #[test]
+    fn landauer_300k_enclosure_refuses_a_shifted_route() {
+        let exact_route = LANDAUER_BIT_ENERGY_300K_J.value;
+        let shifted = exact_route * (1.0 + 1.0 / 1_000_000_000.0);
+        assert_eq!(
+            route_against_ln2_enclosure(shifted, AMBIENT_300K),
+            Ok(umst_gate::IntervalVerdict::Refuse)
+        );
+        assert_eq!(
+            route_against_ln2_enclosure(exact_route, 301.0),
+            Ok(umst_gate::IntervalVerdict::Refuse)
+        );
+    }
+
+    /// The 300 K reference temperature of the registry row, from the one ambient reference constant.
+    const AMBIENT_300K: f64 = crate::constants::AMBIENT_REFERENCE_TEMPERATURE_K;
 
     #[cfg(any(
         feature = "topology-density-evolution",
