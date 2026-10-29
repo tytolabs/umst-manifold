@@ -58,6 +58,8 @@ pub mod stream_fold;
 /// L1a: matrix-free linear operators with certified structure witnesses (design §2.1).
 pub mod linear_operator;
 /// Free-fall gravity gate pinned to `UMST.FreeFall.freeFall_gravity_lower_bound`, over exact rationals.
+/// The exact-number kernel: one rational, one enclosure, the pinned ln 2 and k_B, and the one entry for floats.
+pub mod exact;
 pub mod local_gravity;
 /// §14bis.f-M-0: M-Arc **manifold** pure math (S², SDF/CSG, Hilbert, octree; GMD) — no I/O
 #[allow(missing_docs)]

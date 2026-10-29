@@ -63,9 +63,9 @@ impl From<RatRefusal> for StatsRefusal {
 impl From<IntervalRefusal> for StatsRefusal {
     fn from(e: IntervalRefusal) -> Self {
         match e {
-            IntervalRefusal::Reversed => Self::Reversed,
-            IntervalRefusal::Overflow => Self::Overflow,
-            IntervalRefusal::DivisorNotPositive => Self::DivisorNotPositive,
+            IntervalRefusal::Inverted { .. } => Self::Reversed,
+            IntervalRefusal::NonPositive(_) => Self::DivisorNotPositive,
+            IntervalRefusal::Arithmetic(_) => Self::Overflow,
         }
     }
 }

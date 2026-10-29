@@ -205,7 +205,7 @@ fn sqrt_upper(y: ExactRat) -> Result<ExactRat, NormalGravityRefusal> {
 /// An enclosure of `√y` for an interval strictly above zero: `[y_lo / U(y_lo), U(y_hi)]`.
 fn sqrt_interval(y: RatInterval) -> Result<RatInterval, NormalGravityRefusal> {
     if y.lo().sign() != Ordering::Greater {
-        return Err(IntervalRefusal::DivisorNotPositive.into());
+        return Err(IntervalRefusal::NonPositive(y.lo()).into());
     }
     let lower = y
         .lo()
