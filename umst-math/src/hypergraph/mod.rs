@@ -24,9 +24,8 @@ pub use closure::clique_transitive_close;
 pub use functor::{compose_scalar_maps, edge_tensor_mul, relabel_edge_vertices};
 pub use graph::Hypergraph;
 pub use incidence_divergence::{
-    cell_ledger_divergence, hypergraph_cell_ledger_divergence, hypergraph_cell_ledger_leak,
-    incidence_divergence_b1_transpose_f, nodal_leak_magnitude, CellLedgerEvent,
-    IncidenceDivergenceRefuse, IncidenceOneSkeleton, CELL_LEDGER_CELL, CELL_LEDGER_GROUND,
+    cell_ledger_balance, incidence_divergence_b1_transpose_f, CellLedgerBalance, CellLedgerEvent,
+    IncidenceDivergenceRefuse, IncidenceOneSkeleton,
 };
 pub use tensor::HyperGraphTensor;
 

@@ -10,9 +10,9 @@
 //! Zenodo: record 19159660 (GraphProperties incidence).
 
 /// Vertex index of the ledger ground (no active claim obligation).
-pub const CELL_LEDGER_GROUND: usize = 0;
+const CELL_LEDGER_GROUND: usize = 0;
 /// Vertex index of the cell obligation bucket on the two-vertex star.
-pub const CELL_LEDGER_CELL: usize = 1;
+const CELL_LEDGER_CELL: usize = 1;
 
 /// ADK ledger events that move unit \(i64\) flow on the cell star incidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,9 @@ impl IncidenceOneSkeleton {
     }
 
     /// Append a directed edge; returns its index.
+    ///
+    /// # Errors
+    /// [`IncidenceDivergenceRefuse::VertexOutOfRange`] for an endpoint `≥ |V|`.
     pub fn push_edge(&mut self, tail: usize, head: usize) -> Result<usize, IncidenceDivergenceRefuse> {
         if tail >= self.n_vertices || head >= self.n_vertices {
             return Err(IncidenceDivergenceRefuse::VertexOutOfRange);
@@ -71,17 +74,14 @@ impl IncidenceOneSkeleton {
         Ok(idx)
     }
 
-    /// Tail and head of edge `e`.
+    /// Tail and head of edge `e`, `None` beyond `|E|`.
     #[must_use]
     pub fn edge_endpoints(&self, edge: usize) -> Option<(usize, usize)> {
-        if edge >= self.edge_tail.len() {
-            return None;
-        }
-        Some((self.edge_tail[edge], self.edge_head[edge]))
+        Some((*self.edge_tail.get(edge)?, *self.edge_head.get(edge)?))
     }
 }
 
-/// Typed refusals for incidence divergence (never a silent zero).
+/// Typed refusals for incidence divergence (never a silent zero, a wrap or a saturation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IncidenceDivergenceRefuse {
     /// Edge flow vector length ≠ `|E|`.
@@ -90,9 +90,15 @@ pub enum IncidenceDivergenceRefuse {
     VertexOutOfRange,
     /// Divergence vector has no vertices.
     EmptyDivergence,
+    /// A nodal sum or a magnitude left the `i64` range.
+    Overflow,
 }
 
-/// Weak divergence \((B_1^\top f)_v = \sum_{e:\,\mathrm{tail}(e)=v} f_e - \sum_{e:\,\mathrm{head}(e)=v} f_e\).
+/// Weak divergence \((B_1^\top f)_v = \sum_{e:\,\mathrm{tail}(e)=v} f_e - \sum_{e:\,\mathrm{head}(e)=v} f_e\), exact over
+/// `i64`: a sum that leaves the range is refused, so the value is the same on every target.
+///
+/// # Errors
+/// [`IncidenceDivergenceRefuse::FlowLengthMismatch`], [`IncidenceDivergenceRefuse::Overflow`].
 pub fn incidence_divergence_b1_transpose_f(
     incidence: &IncidenceOneSkeleton,
     edge_flows: &[i64],
@@ -101,32 +107,29 @@ pub fn incidence_divergence_b1_transpose_f(
         return Err(IncidenceDivergenceRefuse::FlowLengthMismatch);
     }
     let mut div = vec![0_i64; incidence.vertex_count()];
-    for e in 0..incidence.edge_count() {
-        let f = edge_flows[e];
+    for (e, &f) in edge_flows.iter().enumerate() {
         let (tail, head) = incidence
             .edge_endpoints(e)
             .ok_or(IncidenceDivergenceRefuse::VertexOutOfRange)?;
-        div[tail] += f;
+        div[tail] = div[tail].checked_add(f).ok_or(IncidenceDivergenceRefuse::Overflow)?;
         // INCIDENCE_DIVERGENCE_HEAD_SUBTRACT
-        div[head] -= f;
+        div[head] = div[head].checked_sub(f).ok_or(IncidenceDivergenceRefuse::Overflow)?;
     }
     Ok(div)
 }
 
-/// Build the two-vertex star incidence and unit flows for a cell ledger history.
-pub fn cell_ledger_incidence_and_flows(
+/// The two-vertex star incidence and unit flows of a cell ledger history.
+fn cell_ledger_incidence_and_flows(
     events: &[CellLedgerEvent],
 ) -> Result<(IncidenceOneSkeleton, Vec<i64>), IncidenceDivergenceRefuse> {
     let mut inc = IncidenceOneSkeleton::new(2);
     let mut flows = Vec::with_capacity(events.len());
     for ev in events {
         let (tail, head) = match ev {
-            CellLedgerEvent::Claim | CellLedgerEvent::Rework => {
-                (CELL_LEDGER_GROUND, CELL_LEDGER_CELL)
+            CellLedgerEvent::Claim | CellLedgerEvent::Rework => (CELL_LEDGER_GROUND, CELL_LEDGER_CELL),
+            CellLedgerEvent::Release | CellLedgerEvent::Close | CellLedgerEvent::Repair => {
+                (CELL_LEDGER_CELL, CELL_LEDGER_GROUND)
             }
-            CellLedgerEvent::Release
-            | CellLedgerEvent::Close
-            | CellLedgerEvent::Repair => (CELL_LEDGER_CELL, CELL_LEDGER_GROUND),
         };
         inc.push_edge(tail, head)?;
         flows.push(1);
@@ -134,47 +137,46 @@ pub fn cell_ledger_incidence_and_flows(
     Ok((inc, flows))
 }
 
-fn cell_ledger_divergence_body(
-    events: &[CellLedgerEvent],
-) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
-    let (inc, flows) = cell_ledger_incidence_and_flows(events)?;
-    incidence_divergence_b1_transpose_f(&inc, &flows)
-}
-
-/// Divergence vector for a cell ledger history (claim / close / rework / repair balance).
-pub fn cell_ledger_divergence(
-    events: &[CellLedgerEvent],
-) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
-    cell_ledger_divergence_body(events)
-}
-
-/// Leak magnitude for a cell ledger history.
-pub fn hypergraph_cell_ledger_leak(
-    events: &[CellLedgerEvent],
-) -> Result<i64, IncidenceDivergenceRefuse> {
-    nodal_leak_magnitude(&cell_ledger_divergence_body(events)?)
-}
-
-/// Facade entry: divergence plus leak check for drift-event writers.
-pub fn hypergraph_cell_ledger_divergence(
-    events: &[CellLedgerEvent],
-) -> Result<Vec<i64>, IncidenceDivergenceRefuse> {
-    let div = cell_ledger_divergence_body(events)?;
-    let _ = hypergraph_cell_ledger_leak(events)?;
-    Ok(div)
-}
-
 /// Max absolute nodal divergence (leak magnitude) over a non-empty vertex vector.
-pub fn nodal_leak_magnitude(div: &[i64]) -> Result<i64, IncidenceDivergenceRefuse> {
-    if div.is_empty() {
-        return Err(IncidenceDivergenceRefuse::EmptyDivergence);
-    }
-    let mut max_abs = 0_i64;
+fn nodal_leak_magnitude(div: &[i64]) -> Result<i64, IncidenceDivergenceRefuse> {
+    let mut max_abs: Option<i64> = None;
     for &d in div {
-        let a = d.abs();
-        if a > max_abs {
-            max_abs = a;
-        }
+        let a = d.checked_abs().ok_or(IncidenceDivergenceRefuse::Overflow)?;
+        max_abs = Some(max_abs.map_or(a, |m| m.max(a)));
     }
-    Ok(max_abs)
+    max_abs.ok_or(IncidenceDivergenceRefuse::EmptyDivergence)
+}
+
+/// The balance of a cell ledger history (claim, release, close, rework, repair) on the cell star: the nodal
+/// divergence and its leak magnitude. A balanced history has divergence zero at both nodes; a close with no claim
+/// leaks exactly one. The reader is the drift-event writer (DRIFT-EVENTS-FROM-URGE-HISTORY).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellLedgerBalance {
+    divergence: Vec<i64>,
+    leak: i64,
+}
+
+impl CellLedgerBalance {
+    /// The nodal divergence `[ground, cell]`.
+    #[must_use]
+    pub fn divergence(&self) -> &[i64] {
+        &self.divergence
+    }
+
+    /// The leak magnitude, `max |div|`.
+    #[must_use]
+    pub const fn leak(&self) -> i64 {
+        self.leak
+    }
+}
+
+/// The balance of a cell ledger history.
+///
+/// # Errors
+/// [`IncidenceDivergenceRefuse::Overflow`] for a history whose nodal sums leave `i64`.
+pub fn cell_ledger_balance(events: &[CellLedgerEvent]) -> Result<CellLedgerBalance, IncidenceDivergenceRefuse> {
+    let (inc, flows) = cell_ledger_incidence_and_flows(events)?;
+    let divergence = incidence_divergence_b1_transpose_f(&inc, &flows)?;
+    let leak = nodal_leak_magnitude(&divergence)?;
+    Ok(CellLedgerBalance { divergence, leak })
 }
