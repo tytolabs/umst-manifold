@@ -126,10 +126,11 @@ impl Enclosure {
     #[must_use]
     pub const fn pinned(lo: Rational, hi: Rational) -> Self {
         // Exact order of two pinned endpoints: `lo.num · hi.den ≤ hi.num · lo.den`, checked without overflow.
-        match (lo.num().checked_mul(hi.den()), hi.num().checked_mul(lo.den())) {
-            (Some(a), Some(b)) => assert!(a <= b, "a pinned enclosure is reversed"),
-            _ => panic!("a pinned enclosure's endpoints are too large to order at compile time"),
-        }
+        let ordered = match (lo.num().checked_mul(hi.den()), hi.num().checked_mul(lo.den())) {
+            (Some(a), Some(b)) => a <= b,
+            _ => false,
+        };
+        assert!(ordered, "a pinned enclosure is reversed, or its ends are too large to order at compile time");
         Self { lo, hi }
     }
 

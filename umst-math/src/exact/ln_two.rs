@@ -31,13 +31,11 @@ pub const LN_TWO_DERIVATION: &str =
 const fn row(id: &str) -> umst_constants::Row {
     let rows = umst_constants::ROWS;
     let mut i = 0;
-    while i < rows.len() {
-        if str_eq(rows[i].id, id) {
-            return rows[i];
-        }
+    while i < rows.len() && !str_eq(rows[i].id, id) {
         i += 1;
     }
-    panic!("a pinned constants row is absent from umst_constants::ROWS")
+    assert!(i < rows.len(), "a pinned constants row is absent from umst_constants::ROWS");
+    rows[i]
 }
 
 const fn str_eq(a: &str, b: &str) -> bool {
@@ -68,13 +66,8 @@ pub const BOLTZMANN: Rational = row_rational("boltzmann");
 /// the ln 2 enclosure stay inside `i128`.
 pub const BOLTZMANN_QUECTOJOULES_PER_KELVIN: Rational = {
     const TEN_30: i128 = 1_000_000_000_000_000_000_000_000_000_000;
-    match BOLTZMANN.num().checked_mul(TEN_30) {
-        Some(n) => match Rational::new(n, BOLTZMANN.den()) {
-            Ok(r) => r,
-            Err(_) => panic!("k_B in quectojoules per kelvin"),
-        },
-        None => panic!("k_B in quectojoules per kelvin leaves i128"),
-    }
+    assert!(BOLTZMANN.num() <= i128::MAX / TEN_30, "k_B in quectojoules per kelvin leaves i128");
+    Rational::pinned_ratio(BOLTZMANN.num() * TEN_30, BOLTZMANN.den())
 };
 
 /// Why a pair of rationals is not an acceptable ln 2 enclosure.

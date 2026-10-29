@@ -364,9 +364,21 @@ impl Rational {
     /// of a `const` that names it panics), so a pinned endpoint is never a defaulted value.
     #[must_use]
     pub const fn from_decimal_strs(num: &str, den: &str) -> Self {
-        match Self::new(parse_decimal(num), parse_decimal(den)) {
-            Ok(r) => r,
-            Err(_) => panic!("a pinned rational has a zero or out-of-range denominator"),
+        Self::pinned_ratio(parse_decimal(num), parse_decimal(den))
+    }
+
+    /// `num / den` in lowest terms for operands fixed at compile time; a zero denominator or an operand of
+    /// `i128::MIN` fails the build. Total over the remaining operands: `|num|, |den| ≤ i128::MAX`, so the gcd and
+    /// the sign move stay in range.
+    pub(crate) const fn pinned_ratio(num: i128, den: i128) -> Self {
+        assert!(den != 0, "a pinned rational has a zero denominator");
+        assert!(num != i128::MIN && den != i128::MIN, "a pinned rational has an operand of i128::MIN");
+        let g = gcd(num.unsigned_abs(), den.unsigned_abs()) as i128;
+        let (n, d) = (num / g, den / g);
+        if d < 0 {
+            Self { num: -n, den: -d }
+        } else {
+            Self { num: n, den: d }
         }
     }
 }
@@ -381,13 +393,9 @@ const fn parse_decimal(s: &str) -> i128 {
     while i < b.len() {
         let d = b[i];
         assert!(d >= b'0' && d <= b'9', "a non-digit in a decimal string");
-        v = match v.checked_mul(10) {
-            Some(x) => match x.checked_add((d - b'0') as i128) {
-                Some(y) => y,
-                None => panic!("a decimal string beyond i128"),
-            },
-            None => panic!("a decimal string beyond i128"),
-        };
+        // v · 10 + 9 stays in range exactly when v ≤ (i128::MAX − 9) / 10.
+        assert!(v <= (i128::MAX - 9) / 10, "a decimal string beyond i128");
+        v = v * 10 + (d - b'0') as i128;
         i += 1;
     }
     if neg {
