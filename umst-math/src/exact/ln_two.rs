@@ -7,7 +7,7 @@
 //! `culture.meanLive_le_of_enclosure`), read from `umst_constants::ROWS` at compile time: a change of the proved
 //! endpoints changes the binary. [`LnTwoEnclosure::series`] is the tighter enclosure of the series
 //! `ln 2 = Σ_{k≥1} 1 / (k · 2^k)` (48 terms over 10^15 with floor and ceiling sums and the tail bound
-//! `1 / ((n + 1) 2^n)`), an integer computation; it refines the pinned enclosure ([`LnTwoEnclosure::refines`]), so
+//! `1 / ((n + 1) 2^n)`), an integer computation; it lies inside the pinned enclosure (a unit test of this module), so
 //! every point of it inherits the proof. [`BOLTZMANN`] is `k_B` of the row `boltzmann` (exact by the 2019 SI).
 //!
 //! The enclosure is generic in its endpoint carrier ([`RationalEndpoint`]) so that `umst_algebra::ln_two::LnTwoEnclosure`
@@ -88,7 +88,8 @@ pub const BOLTZMANN: Rational = match BOLTZMANN_PIN {
 
 /// `k_B` in quectojoules (10^-30 J) per kelvin, `BOLTZMANN · 10^30`: an integer, so products with a temperature and
 /// the ln 2 enclosure stay inside `i128`.
-pub const BOLTZMANN_QUECTOJOULES_PER_KELVIN: Rational = match BOLTZMANN_QJ_PIN {
+// pub(crate) until its first production reader, LANDAUER-300K-ENCLOSED-ACROSS-TARGETS, restores pub with it.
+pub(crate) const BOLTZMANN_QUECTOJOULES_PER_KELVIN: Rational = match BOLTZMANN_QJ_PIN {
     Some(k) => k,
     None => Rational::ZERO,
 };
@@ -134,8 +135,7 @@ fn exact<R: RationalEndpoint>(r: R) -> Result<Rational, RatRefusal> {
     Rational::new(n, d)
 }
 
-/// A claimed rational enclosure `[lower, upper]` of ln 2, judged by [`LnTwoEnclosure::check`] or
-/// [`LnTwoEnclosure::refines`].
+/// A claimed rational enclosure `[lower, upper]` of ln 2, judged by [`LnTwoEnclosure::check`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LnTwoEnclosure<R = Rational> {
     /// Lower end, at most ln 2.
@@ -160,7 +160,9 @@ fn cmp_positive_f64(x: f64, r: Rational) -> Option<core::cmp::Ordering> {
 
 impl LnTwoEnclosure<Rational> {
     /// The proved enclosure of the umst-constants rows `logTwoEnclosureLower` and `logTwoEnclosureUpper`.
-    pub const PINNED: Self = match LN_TWO_PIN {
+    // pub(crate) until its first production reader, LANDAUER-300K-ENCLOSED-ACROSS-TARGETS, restores pub with it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first production reader: LANDAUER-300K-ENCLOSED-ACROSS-TARGETS"))]
+    pub(crate) const PINNED: Self = match LN_TWO_PIN {
         Some(e) => Self {
             lower: e.lo(),
             upper: e.hi(),
@@ -211,18 +213,8 @@ impl<R: RationalEndpoint> LnTwoEnclosure<R> {
     /// # Errors
     /// [`EnclosureRefusal::Inverted`] for a claim with `lower > upper`; [`EnclosureRefusal::Arithmetic`] when an
     /// end does not form.
-    pub fn enclosure(self) -> Result<Enclosure, EnclosureRefusal> {
+    fn enclosure(self) -> Result<Enclosure, EnclosureRefusal> {
         Enclosure::new(exact(self.lower)?, exact(self.upper)?)
-    }
-
-    /// `true` when `self` lies inside `coarser`: every point of `self` is a point of `coarser` (monotone
-    /// refinement), so a proof about `coarser` holds for `self`. An inverted claim refines nothing.
-    #[must_use]
-    pub fn refines<S: RationalEndpoint>(&self, coarser: &LnTwoEnclosure<S>) -> bool {
-        match (self.enclosure(), coarser.enclosure()) {
-            (Ok(fine), Ok(coarse)) => coarse.encloses(&fine),
-            _ => false,
-        }
     }
 
     /// True when `lower < x < upper` exactly, for a positive finite `x`.
@@ -282,9 +274,54 @@ impl<R: RationalEndpoint> LnTwoEnclosure<R> {
     /// # Errors
     /// [`EnclosureRefusal::NonPositive`] for a temperature enclosure below zero; [`EnclosureRefusal::Inverted`] for
     /// an inverted claim; [`EnclosureRefusal::Arithmetic`] on overflow.
-    pub fn landauer_floor_quectojoules(self, t: Enclosure) -> Result<Enclosure, EnclosureRefusal> {
+    // pub(crate) until its first production reader, LANDAUER-300K-ENCLOSED-ACROSS-TARGETS, restores pub with it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first production reader: LANDAUER-300K-ENCLOSED-ACROSS-TARGETS"))]
+    pub(crate) fn landauer_floor_quectojoules(self, t: Enclosure) -> Result<Enclosure, EnclosureRefusal> {
         Enclosure::point(BOLTZMANN_QUECTOJOULES_PER_KELVIN)
             .checked_mul_nonneg(&t)?
             .checked_mul_nonneg(&self.enclosure()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(n: i128, d: i128) -> Rational {
+        Rational::new(n, d).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The exact rational of a row, read independently of the compile-time pin (a runtime parse of the strings).
+    fn row_q(id: &str) -> Rational {
+        let r = umst_constants::ROWS.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("row {id}"));
+        let part = |s: &str| s.parse::<i128>().unwrap_or_else(|e| panic!("{id}: {e}"));
+        q(part(r.exact_num), part(r.exact_den))
+    }
+
+    #[test]
+    fn the_pinned_enclosure_is_the_constants_rows_and_the_series_lies_inside_it() {
+        let pinned = LnTwoEnclosure::PINNED;
+        assert_eq!((pinned.lower, pinned.upper), (row_q("logTwoEnclosureLower"), row_q("logTwoEnclosureUpper")));
+        let series = LnTwoEnclosure::series().unwrap_or_else(|e| panic!("{e}"));
+        let (inner, outer) = (series.enclosure(), pinned.enclosure());
+        match (inner, outer) {
+            (Ok(i), Ok(o)) => assert!(o.encloses(&i) && !i.encloses(&o)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_landauer_floor_at_300_kelvin_is_enclosed() {
+        // k_B · 300 K · ln 2 lies in [2.870978884, 2.870978887] · 10^-21 J, in quectojoules (10^-30 J).
+        let floor = LnTwoEnclosure::PINNED
+            .landauer_floor_quectojoules(Enclosure::point(Rational::int(300)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(floor.lo() > Rational::int(2_870_978_884) && floor.hi() < Rational::int(2_870_978_887));
+        // A temperature enclosure below zero is refused.
+        let below = Enclosure::new(Rational::int(-1), Rational::int(1)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(
+            LnTwoEnclosure::PINNED.landauer_floor_quectojoules(below),
+            Err(EnclosureRefusal::NonPositive(_))
+        ));
     }
 }

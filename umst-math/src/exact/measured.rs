@@ -48,12 +48,6 @@ impl<T: Copy> Measured<T> {
     pub const fn value(&self) -> T {
         self.value
     }
-
-    /// The stated absolute error bound.
-    #[must_use]
-    pub const fn bound(&self) -> T {
-        self.bound
-    }
 }
 
 /// A finite `f64` as `(m, e)` with `x = m · 2^e` exactly and `m` an `i128`.
@@ -124,7 +118,9 @@ impl Measured<f64> {
     ///
     /// # Errors
     /// As [`Measured::enclose`], the bound being `|value| · rel`.
-    pub fn enclose_relative(value: f64, rel: f64) -> Result<Enclosure, MeasuredRefusal> {
+    // pub(crate) until its first production reader, LANDAUER-300K-ENCLOSED-ACROSS-TARGETS, restores pub with it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first production reader: LANDAUER-300K-ENCLOSED-ACROSS-TARGETS"))]
+    pub(crate) fn enclose_relative(value: f64, rel: f64) -> Result<Enclosure, MeasuredRefusal> {
         if !value.is_finite() {
             return Err(MeasuredRefusal::ValueNotFinite);
         }
@@ -138,5 +134,25 @@ impl Measured<f64> {
         let lo = v_lo.checked_sub(span)?;
         let hi = v_hi.checked_add(span)?;
         Enclosure::new(lo, hi).map_err(|_| MeasuredRefusal::Arithmetic(RatRefusal::Overflow))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_float_routes_that_round_apart_decide_alike_inside_one_enclosure() {
+        // Two f64 routes to the exact value 1/10 that differ in their last bit (the drift a target can show).
+        let a = 0.1_f64;
+        let b = f64::from_bits(a.to_bits() + 1);
+        let enc = |x: f64| Measured::<f64>::enclose_relative(x, f64::EPSILON).unwrap_or_else(|e| panic!("{e:?}"));
+        let (ea, eb) = (enc(a), enc(b));
+        let tenth = Rational::new(1, 10).unwrap_or_else(|e| panic!("{e}"));
+        assert!(ea.contains(tenth) && eb.contains(tenth));
+        let threshold = Rational::new(1, 9).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ea.decide(threshold), super::super::Decision::Below);
+        assert_eq!(eb.decide(threshold), ea.decide(threshold));
+        assert_eq!(Measured::<f64>::enclose_relative(f64::NAN, 0.0), Err(MeasuredRefusal::ValueNotFinite));
     }
 }

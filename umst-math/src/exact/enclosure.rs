@@ -119,7 +119,7 @@ impl Enclosure {
     /// `[lo, hi]` for endpoints fixed at compile time: `None` for a reversed pair, or one whose ends are too large
     /// to order by cross-multiplication in `i128`.
     #[must_use]
-    pub const fn pinned(lo: Rational, hi: Rational) -> Option<Self> {
+    pub(crate) const fn pinned(lo: Rational, hi: Rational) -> Option<Self> {
         // Exact order of two pinned endpoints: `lo.num · hi.den ≤ hi.num · lo.den`, checked without overflow.
         match (lo.num().checked_mul(hi.den()), hi.num().checked_mul(lo.den())) {
             (Some(a), Some(b)) if a <= b => Some(Self { lo, hi }),
@@ -192,7 +192,9 @@ impl Enclosure {
     /// The decision of every point of the enclosure against `threshold` (decision invariance: a decision that is
     /// not [`Decision::Straddles`] is the decision of each point).
     #[must_use]
-    pub fn decide(&self, threshold: Rational) -> Decision {
+    // pub(crate) until its first production reader, a gate cell (GATE-EXACT-ADMISSION), restores pub with it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first production reader: GATE-EXACT-ADMISSION"))]
+    pub(crate) fn decide(&self, threshold: Rational) -> Decision {
         if self.hi < threshold {
             Decision::Below
         } else if threshold <= self.lo {
@@ -217,7 +219,8 @@ impl Enclosure {
     ///
     /// # Errors
     /// [`EnclosureRefusal::NonPositive`] when a lower end is negative; [`EnclosureRefusal::Arithmetic`] on overflow.
-    pub fn checked_mul_nonneg(&self, other: &Self) -> Result<Self, EnclosureRefusal> {
+    // pub(crate) until its first production reader, LANDAUER-300K-ENCLOSED-ACROSS-TARGETS, restores pub with it.
+    pub(crate) fn checked_mul_nonneg(&self, other: &Self) -> Result<Self, EnclosureRefusal> {
         for e in [self.lo, other.lo] {
             if e.is_negative() {
                 return Err(EnclosureRefusal::NonPositive(e));
@@ -347,5 +350,48 @@ impl Enclosure {
 impl fmt::Display for Enclosure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}, {}]", self.lo, self.hi)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(n: i128, d: i128) -> Rational {
+        Rational::new(n, d).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_decision_over_two_points_of_one_enclosure_agrees() {
+        let e = Enclosure::new(q(1, 3), q(1, 2)).unwrap_or_else(|e| panic!("{e}"));
+        for theta in [q(1, 4), q(1, 3), q(2, 5), q(1, 2), q(3, 5)] {
+            let d = e.decide(theta);
+            for x in [q(1, 3), q(5, 12), q(1, 2)] {
+                assert!(e.contains(x));
+                match d {
+                    Decision::Below => assert!(x < theta),
+                    Decision::AtOrAbove => assert!(theta <= x),
+                    Decision::Straddles => {}
+                }
+            }
+        }
+        assert_eq!(e.decide(q(3, 5)), Decision::Below);
+        assert_eq!(e.decide(q(1, 3)), Decision::AtOrAbove);
+        assert_eq!(e.decide(q(2, 5)), Decision::Straddles);
+        // A refinement keeps the decision of the coarser enclosure.
+        let fine = Enclosure::new(q(2, 5), q(9, 20)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(e.encloses(&fine));
+        assert_eq!(fine.decide(q(3, 5)), Decision::Below);
+    }
+
+    #[test]
+    fn the_nonnegative_product_is_exact_and_refuses_a_negative_end() {
+        let (a, b) = (
+            Enclosure::new(q(1, 2), q(1, 1)).unwrap_or_else(|e| panic!("{e}")),
+            Enclosure::new(q(2, 1), q(3, 1)).unwrap_or_else(|e| panic!("{e}")),
+        );
+        assert_eq!(a.checked_mul_nonneg(&b), Enclosure::new(q(1, 1), q(3, 1)));
+        let neg = Enclosure::new(q(-1, 1), q(1, 1)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(neg.checked_mul_nonneg(&a), Err(EnclosureRefusal::NonPositive(q(-1, 1))));
     }
 }
