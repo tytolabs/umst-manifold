@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The one exact rational of the ecosystem: `num / den` over `i128`, in lowest terms with `den > 0`, so structural
 //! equality is numerical equality and every target computes the same value bit for bit.
 //!

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The exact-number kernel: one [`Rational`], one [`Enclosure`], one [`LnTwoEnclosure`] and one entry for floats,
 //! [`Measured`].
 //!

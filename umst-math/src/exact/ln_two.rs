@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! ln 2 and k_B on the exact carrier, pinned from the umst-constants rows.
 //!
 //! [`LnTwoEnclosure::PINNED`] is `[ln2_lo, ln2_hi]` of the rows `logTwoEnclosureLower` and `logTwoEnclosureUpper`

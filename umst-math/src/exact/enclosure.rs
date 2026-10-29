@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The one enclosure of the ecosystem: a closed interval `[lo, hi]` of exact [`Rational`]s with `lo ≤ hi`, an
 //! illegal reversed interval being unrepresentable (every constructor checks the order).
 //!

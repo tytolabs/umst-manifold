@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! FLOAT-ROUTES-COMPARED-BY-ENCLOSURE: one exact-number kernel. The former rational and interval types of umst-math
 //! are the kernel's types (type identity), a decision taken over two points of one enclosure agrees, a float enters
 //! only through `Measured::enclose` with its stated bound and a non-finite one is refused, and the ln 2 enclosure and

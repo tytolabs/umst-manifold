@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The one way a float enters the exact carrier: a [`Measured`] value carries its stated absolute error bound, and
 //! becomes an [`Enclosure`] only through [`Measured::enclose`], which reads both floats exactly (every finite `f64` is
 //! a dyadic rational) and rounds outward only where `i128` cannot hold the exact dyadic. A decision, a gate or a
