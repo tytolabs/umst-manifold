@@ -23,12 +23,6 @@ pub enum RatRefusal {
     Overflow,
 }
 
-#[allow(non_upper_case_globals)]
-impl RatRefusal {
-    /// The name `umst_model_core::ArithmeticRefusal` gives [`RatRefusal::ZeroDenominator`]; usable in patterns.
-    pub const DivisionByZero: Self = Self::ZeroDenominator;
-}
-
 impl fmt::Display for RatRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -363,46 +357,47 @@ impl Rational {
     /// `umst_constants::ROWS` row. A string that is not a decimal integer in range fails the build (the evaluation
     /// of a `const` that names it panics), so a pinned endpoint is never a defaulted value.
     #[must_use]
-    pub const fn from_decimal_strs(num: &str, den: &str) -> Self {
-        Self::pinned_ratio(parse_decimal(num), parse_decimal(den))
+    pub const fn from_decimal_strs(num: &str, den: &str) -> Option<Self> {
+        match (parse_decimal(num), parse_decimal(den)) {
+            (Some(n), Some(d)) => Self::pinned_ratio(n, d),
+            _ => None,
+        }
     }
 
-    /// `num / den` in lowest terms for operands fixed at compile time; a zero denominator or an operand of
-    /// `i128::MIN` fails the build. Total over the remaining operands: `|num|, |den| ≤ i128::MAX`, so the gcd and
-    /// the sign move stay in range.
-    pub(crate) const fn pinned_ratio(num: i128, den: i128) -> Self {
-        assert!(den != 0, "a pinned rational has a zero denominator");
-        assert!(num != i128::MIN && den != i128::MIN, "a pinned rational has an operand of i128::MIN");
+    /// `num / den` in lowest terms, at compile time: `None` for a zero denominator or an operand of `i128::MIN`.
+    /// Total over the remaining operands: `|num|, |den| ≤ i128::MAX`, so the gcd and the sign move stay in range.
+    pub(crate) const fn pinned_ratio(num: i128, den: i128) -> Option<Self> {
+        if den == 0 || num == i128::MIN || den == i128::MIN {
+            return None;
+        }
         let g = gcd(num.unsigned_abs(), den.unsigned_abs()) as i128;
         let (n, d) = (num / g, den / g);
-        if d < 0 {
-            Self { num: -n, den: -d }
-        } else {
-            Self { num: n, den: d }
-        }
+        Some(if d < 0 { Self { num: -n, den: -d } } else { Self { num: n, den: d } })
     }
 }
 
-/// A decimal integer (an optional leading `-` and the digits `0`–`9`) as an `i128`, at compile time.
-const fn parse_decimal(s: &str) -> i128 {
+/// A decimal integer (an optional leading `-` and the digits `0`–`9`) as an `i128`, at compile time: `None` for an
+/// empty string, a bare sign, a non-digit or a value beyond `i128`.
+const fn parse_decimal(s: &str) -> Option<i128> {
     let b = s.as_bytes();
-    assert!(!b.is_empty(), "an empty decimal string");
+    if b.is_empty() {
+        return None;
+    }
     let (neg, mut i) = if b[0] == b'-' { (true, 1) } else { (false, 0) };
-    assert!(i < b.len(), "a sign with no digits");
+    if i == b.len() {
+        return None;
+    }
     let mut v: i128 = 0;
     while i < b.len() {
         let d = b[i];
-        assert!(d >= b'0' && d <= b'9', "a non-digit in a decimal string");
         // v · 10 + 9 stays in range exactly when v ≤ (i128::MAX − 9) / 10.
-        assert!(v <= (i128::MAX - 9) / 10, "a decimal string beyond i128");
+        if !d.is_ascii_digit() || v > (i128::MAX - 9) / 10 {
+            return None;
+        }
         v = v * 10 + (d - b'0') as i128;
         i += 1;
     }
-    if neg {
-        -v
-    } else {
-        v
-    }
+    Some(if neg { -v } else { v })
 }
 
 /// Compares `a/b` with `c/d` for `b, d > 0` without overflow, by the Euclidean expansion of the two fractions.

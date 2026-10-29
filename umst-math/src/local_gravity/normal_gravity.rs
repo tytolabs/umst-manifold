@@ -222,7 +222,7 @@ const MICRO_SCALE: i128 = 1_000_000;
 /// An enclosure of `10^k · x` on the `1e-12` grid for a rational `x ≥ 0`, by long division (the exact product
 /// `num · 10^(12+k)` would leave `i128` for the standard's magnitudes).
 fn scaled_enclosure(x: ExactRat, k: u32) -> Result<RatInterval, NormalGravityRefusal> {
-    let overflow = || NormalGravityRefusal::Interval(IntervalRefusal::Overflow);
+    let overflow = || NormalGravityRefusal::Interval(IntervalRefusal::Arithmetic(RatRefusal::Overflow));
     if x.sign() == Ordering::Less {
         return Err(overflow());
     }

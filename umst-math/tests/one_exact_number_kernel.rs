@@ -78,7 +78,7 @@ fn a_float_enters_only_with_a_finite_stated_bound() {
     let tiny = Measured::new(f64::from_bits(1), 0.0).enclose().expect("finite");
     assert!(tiny.lo() < tiny.hi() && !tiny.lo().is_negative());
     // Zero is read exactly.
-    assert_eq!(Measured::new(0.0, 0.0).enclose(), Ok(Enclosure::point(Rational::ZERO)));
+    assert_eq!(Measured::new(0.0, 0.0).enclose(), Ok(Enclosure::point(q(0, 1))));
 }
 
 #[test]
@@ -90,7 +90,8 @@ fn ln_two_and_boltzmann_are_the_constants_rows() {
     };
     assert_eq!(LnTwoEnclosure::PINNED.lower, exact("logTwoEnclosureLower"));
     assert_eq!(LnTwoEnclosure::PINNED.upper, exact("logTwoEnclosureUpper"));
-    assert_eq!(BOLTZMANN, exact("boltzmann"));
+    // k_B = 1.380649e-23 J/K exactly: a defining constant of the 2019 SI (BIPM, SI Brochure, 9th edition, 2019, Table 1).
+    assert_eq!(BOLTZMANN, q(1_380_649, 100_000_000_000_000_000_000_000_000_000));
     let series = LnTwoEnclosure::series().expect("series");
     assert!(series.refines(&LnTwoEnclosure::PINNED));
     assert!(series.contains_f64(std::f64::consts::LN_2));

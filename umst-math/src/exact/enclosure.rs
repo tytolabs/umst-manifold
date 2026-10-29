@@ -39,12 +39,6 @@ pub enum EnclosureRefusal {
     Arithmetic(RatRefusal),
 }
 
-#[allow(non_upper_case_globals)]
-impl EnclosureRefusal {
-    /// The overflow refusal (the name the umst-math interval refusal gave it); usable in patterns.
-    pub const Overflow: Self = Self::Arithmetic(RatRefusal::Overflow);
-}
-
 impl From<RatRefusal> for EnclosureRefusal {
     fn from(r: RatRefusal) -> Self {
         Self::Arithmetic(r)
@@ -122,16 +116,15 @@ impl Enclosure {
         Self::new(lo.into(), hi.into())
     }
 
-    /// `[lo, hi]` for endpoints fixed at compile time; a reversed pair fails the build.
+    /// `[lo, hi]` for endpoints fixed at compile time: `None` for a reversed pair, or one whose ends are too large
+    /// to order by cross-multiplication in `i128`.
     #[must_use]
-    pub const fn pinned(lo: Rational, hi: Rational) -> Self {
+    pub const fn pinned(lo: Rational, hi: Rational) -> Option<Self> {
         // Exact order of two pinned endpoints: `lo.num · hi.den ≤ hi.num · lo.den`, checked without overflow.
-        let ordered = match (lo.num().checked_mul(hi.den()), hi.num().checked_mul(lo.den())) {
-            (Some(a), Some(b)) => a <= b,
-            _ => false,
-        };
-        assert!(ordered, "a pinned enclosure is reversed, or its ends are too large to order at compile time");
-        Self { lo, hi }
+        match (lo.num().checked_mul(hi.den()), hi.num().checked_mul(lo.den())) {
+            (Some(a), Some(b)) if a <= b => Some(Self { lo, hi }),
+            _ => None,
+        }
     }
 
     /// The degenerate interval `[x, x]`.
@@ -183,16 +176,17 @@ impl Enclosure {
     /// # Errors
     /// [`Disagreement`] when the enclosures share no point.
     pub fn glue(&self, other: &Self) -> Result<Self, Box<Disagreement>> {
-        let lo = self.lo.max(other.lo);
-        let hi = self.hi.min(other.hi);
-        if lo <= hi {
-            Ok(Self { lo, hi })
-        } else {
-            Err(Box::new(Disagreement {
+        if !self.meets(other) {
+            return Err(Box::new(Disagreement {
                 left: *self,
                 right: *other,
-            }))
+            }));
         }
+        // The two share a point, so the greater lower end lies at or below the lesser upper end.
+        Ok(Self {
+            lo: self.lo.max(other.lo),
+            hi: self.hi.min(other.hi),
+        })
     }
 
     /// The decision of every point of the enclosure against `threshold` (decision invariance: a decision that is
@@ -263,7 +257,7 @@ impl Enclosure {
         const GRID: i128 = 1_000_000_000;
         let e = super::Measured::new(x, radius)
             .enclose()
-            .map_err(|_| EnclosureRefusal::Overflow)?;
+            .map_err(|_| EnclosureRefusal::Arithmetic(RatRefusal::Overflow))?;
         Self::new(e.lo.floor_to_scale(GRID)?, e.hi.ceil_to_scale(GRID)?)
     }
 

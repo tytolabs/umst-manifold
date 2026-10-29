@@ -30,7 +30,7 @@ pub mod rational;
 
 pub use enclosure::{Decision, Disagreement, Enclosure, EnclosureRefusal, SCALE};
 pub use ln_two::{
-    ExactEndpoint, LnTwoEnclosure, LnTwoRefuse, BOLTZMANN, BOLTZMANN_QUECTOJOULES_PER_KELVIN, LN_TWO_DERIVATION,
+    RationalEndpoint, LnTwoEnclosure, LnTwoRefuse, BOLTZMANN, BOLTZMANN_QUECTOJOULES_PER_KELVIN, LN_TWO_DERIVATION,
     LN_TWO_MAX_WIDTH_DEN, LN_TWO_SCALE, LN_TWO_TERMS,
 };
 pub use measured::{Measured, MeasuredRefusal};

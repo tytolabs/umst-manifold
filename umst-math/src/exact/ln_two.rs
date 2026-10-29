@@ -10,7 +10,7 @@
 //! `1 / ((n + 1) 2^n)`), an integer computation; it refines the pinned enclosure ([`LnTwoEnclosure::refines`]), so
 //! every point of it inherits the proof. [`BOLTZMANN`] is `k_B` of the row `boltzmann` (exact by the 2019 SI).
 //!
-//! The enclosure is generic in its endpoint carrier ([`ExactEndpoint`]) so that `umst_algebra::ln_two::LnTwoEnclosure`
+//! The enclosure is generic in its endpoint carrier ([`RationalEndpoint`]) so that `umst_algebra::ln_two::LnTwoEnclosure`
 //! is this type at the algebra's `i64` rational (`LnTwoEnclosure<Rat>`), one definition, until that rational retires
 //! into [`Rational`] (ALGEBRA-CONSUMES-UMST-MATH-EXACT-RAT).
 
@@ -27,15 +27,17 @@ pub const LN_TWO_MAX_WIDTH_DEN: i64 = 1_000_000_000_000;
 pub const LN_TWO_DERIVATION: &str =
     "Derived: ln 2 = sum_{k>=1} 1/(k 2^k), 48 terms over 10^15 with floor/ceiling sums and tail bound 1/((n+1) 2^n)";
 
-/// The `umst_constants::ROWS` row `id`, found at compile time; an absent id fails the build.
-const fn row(id: &str) -> umst_constants::Row {
+/// The `umst_constants::ROWS` row `id`, found at compile time; `None` when the table has no such row.
+const fn row(id: &str) -> Option<umst_constants::Row> {
     let rows = umst_constants::ROWS;
     let mut i = 0;
-    while i < rows.len() && !str_eq(rows[i].id, id) {
+    while i < rows.len() {
+        if str_eq(rows[i].id, id) {
+            return Some(rows[i]);
+        }
         i += 1;
     }
-    assert!(i < rows.len(), "a pinned constants row is absent from umst_constants::ROWS");
-    rows[i]
+    None
 }
 
 const fn str_eq(a: &str, b: &str) -> bool {
@@ -53,21 +55,42 @@ const fn str_eq(a: &str, b: &str) -> bool {
     true
 }
 
-/// The exact rational of a constants row.
-const fn row_rational(id: &str) -> Rational {
-    let r = row(id);
-    Rational::from_decimal_strs(r.exact_num, r.exact_den)
+/// The exact rational of a constants row, `None` when the row is absent or its decimal pair is not a rational.
+const fn row_rational(id: &str) -> Option<Rational> {
+    match row(id) {
+        Some(r) => Rational::from_decimal_strs(r.exact_num, r.exact_den),
+        None => None,
+    }
 }
 
+/// The compile-time pins, read from umst-constants. Each `const _: () = assert!(…)` below is evaluated by the
+/// compiler: a row that is absent or does not read as a rational fails the build, so the `None` arms of the public
+/// constants are never taken and no pinned value is a default.
+const BOLTZMANN_PIN: Option<Rational> = row_rational("boltzmann");
+const TEN_30: i128 = 1_000_000_000_000_000_000_000_000_000_000;
+const BOLTZMANN_QJ_PIN: Option<Rational> = match BOLTZMANN_PIN {
+    Some(k) if k.num() <= i128::MAX / TEN_30 => Rational::pinned_ratio(k.num() * TEN_30, k.den()),
+    _ => None,
+};
+const LN_TWO_PIN: Option<Enclosure> = match (row_rational("logTwoEnclosureLower"), row_rational("logTwoEnclosureUpper")) {
+    (Some(lo), Some(hi)) => Enclosure::pinned(lo, hi),
+    _ => None,
+};
+const _: () = assert!(BOLTZMANN_PIN.is_some(), "umst_constants::ROWS has no exact boltzmann row");
+const _: () = assert!(BOLTZMANN_QJ_PIN.is_some(), "k_B in quectojoules per kelvin leaves i128");
+const _: () = assert!(LN_TWO_PIN.is_some(), "the ln 2 enclosure rows are absent, unreadable or reversed");
+
 /// `k_B` in J/K, exact by the 2019 SI: the `boltzmann` row of umst-constants.
-pub const BOLTZMANN: Rational = row_rational("boltzmann");
+pub const BOLTZMANN: Rational = match BOLTZMANN_PIN {
+    Some(k) => k,
+    None => Rational::ZERO,
+};
 
 /// `k_B` in quectojoules (10^-30 J) per kelvin, `BOLTZMANN · 10^30`: an integer, so products with a temperature and
 /// the ln 2 enclosure stay inside `i128`.
-pub const BOLTZMANN_QUECTOJOULES_PER_KELVIN: Rational = {
-    const TEN_30: i128 = 1_000_000_000_000_000_000_000_000_000_000;
-    assert!(BOLTZMANN.num() <= i128::MAX / TEN_30, "k_B in quectojoules per kelvin leaves i128");
-    Rational::pinned_ratio(BOLTZMANN.num() * TEN_30, BOLTZMANN.den())
+pub const BOLTZMANN_QUECTOJOULES_PER_KELVIN: Rational = match BOLTZMANN_QJ_PIN {
+    Some(k) => k,
+    None => Rational::ZERO,
 };
 
 /// Why a pair of rationals is not an acceptable ln 2 enclosure.
@@ -84,7 +107,7 @@ pub enum LnTwoRefuse {
 }
 
 /// An exact rational endpoint carrier: its reduced parts in `i128` and the inverse, refused when out of its range.
-pub trait ExactEndpoint: Copy + PartialOrd {
+pub trait RationalEndpoint: Copy + PartialOrd {
     /// The carrier's refusal; an `i128` overflow of the kernel converts into it.
     type Refusal: From<RatRefusal>;
     /// `(num, den)` in lowest terms with `den > 0`.
@@ -96,7 +119,7 @@ pub trait ExactEndpoint: Copy + PartialOrd {
     fn from_parts(num: i128, den: i128) -> Result<Self, Self::Refusal>;
 }
 
-impl ExactEndpoint for Rational {
+impl RationalEndpoint for Rational {
     type Refusal = RatRefusal;
     fn parts(self) -> (i128, i128) {
         (self.num(), self.den())
@@ -106,7 +129,7 @@ impl ExactEndpoint for Rational {
     }
 }
 
-fn exact<R: ExactEndpoint>(r: R) -> Result<Rational, RatRefusal> {
+fn exact<R: RationalEndpoint>(r: R) -> Result<Rational, RatRefusal> {
     let (n, d) = r.parts();
     Rational::new(n, d)
 }
@@ -137,15 +160,15 @@ fn cmp_positive_f64(x: f64, r: Rational) -> Option<core::cmp::Ordering> {
 
 impl LnTwoEnclosure<Rational> {
     /// The proved enclosure of the umst-constants rows `logTwoEnclosureLower` and `logTwoEnclosureUpper`.
-    pub const PINNED: Self = {
-        let e = Enclosure::pinned(
-            row_rational("logTwoEnclosureLower"),
-            row_rational("logTwoEnclosureUpper"),
-        );
-        Self {
+    pub const PINNED: Self = match LN_TWO_PIN {
+        Some(e) => Self {
             lower: e.lo(),
             upper: e.hi(),
-        }
+        },
+        None => Self {
+            lower: Rational::ZERO,
+            upper: Rational::ZERO,
+        },
     };
 
     /// The enclosure of the series (see the module documentation), computed in integers.
@@ -169,12 +192,12 @@ impl LnTwoEnclosure<Rational> {
     }
 }
 
-impl<R: ExactEndpoint> LnTwoEnclosure<R> {
+impl<R: RationalEndpoint> LnTwoEnclosure<R> {
     /// The same enclosure over another endpoint carrier.
     ///
     /// # Errors
     /// The target carrier's refusal when an end is out of its range.
-    pub fn convert<S: ExactEndpoint>(self) -> Result<LnTwoEnclosure<S>, S::Refusal> {
+    pub fn convert<S: RationalEndpoint>(self) -> Result<LnTwoEnclosure<S>, S::Refusal> {
         let (ln, ld) = self.lower.parts();
         let (un, ud) = self.upper.parts();
         Ok(LnTwoEnclosure {
@@ -195,7 +218,7 @@ impl<R: ExactEndpoint> LnTwoEnclosure<R> {
     /// `true` when `self` lies inside `coarser`: every point of `self` is a point of `coarser` (monotone
     /// refinement), so a proof about `coarser` holds for `self`. An inverted claim refines nothing.
     #[must_use]
-    pub fn refines<S: ExactEndpoint>(&self, coarser: &LnTwoEnclosure<S>) -> bool {
+    pub fn refines<S: RationalEndpoint>(&self, coarser: &LnTwoEnclosure<S>) -> bool {
         match (self.enclosure(), coarser.enclosure()) {
             (Ok(fine), Ok(coarse)) => coarse.encloses(&fine),
             _ => false,
