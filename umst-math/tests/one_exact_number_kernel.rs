@@ -9,7 +9,6 @@ use core::any::TypeId;
 
 use umst_math::exact::{
     Enclosure, EnclosureRefusal, LnTwoEnclosure, LnTwoRefuse, Measured, MeasuredRefusal, RatRefusal, Rational,
-    LN_TWO_SCALE, LN_TWO_TERMS,
 };
 
 fn q(n: i128, d: i128) -> Rational {
@@ -51,18 +50,13 @@ fn the_series_enclosure_contains_the_edge_value() {
 
 #[test]
 fn the_series_refuses_an_enclosure_its_check_refuses() {
-    // One term over the series scale is far wider than 1 / LN_TWO_MAX_WIDTH_DEN: series_with refuses it itself.
-    assert_eq!(LnTwoEnclosure::series_with(1, LN_TWO_SCALE), Err(LnTwoRefuse::TooWide));
-    // A zero scale names no rational; a negative scale swaps the floor and ceiling sums, so the enclosure is empty
-    // or misses the edge value.
+    // Fixture scales of this test, independent of the production series constants, chosen so each sum is exact.
+    // One term over 4: floor sums 2/4, ceiling and tail 3/4, so [1/2, 3/4], a quarter wide: refused by series_with.
+    assert_eq!(LnTwoEnclosure::series_with(1, 4), Err(LnTwoRefuse::TooWide));
+    // A zero scale names no rational.
     assert_eq!(LnTwoEnclosure::series_with(1, 0), Err(LnTwoRefuse::Arithmetic(RatRefusal::ZeroDenominator)));
-    assert!(matches!(
-        LnTwoEnclosure::series_with(LN_TWO_TERMS, -LN_TWO_SCALE),
-        Err(LnTwoRefuse::Empty | LnTwoRefuse::ExcludesEdgeValue)
-    ));
-    // A term count whose denominators leave i128 is refused, never wrapped.
-    assert_eq!(
-        LnTwoEnclosure::series_with(u32::MAX, LN_TWO_SCALE),
-        Err(LnTwoRefuse::Arithmetic(RatRefusal::Overflow))
-    );
+    // A negative scale swaps the floor and ceiling sums: two terms over -3 give [-3/-3, -1/-3] = [1, 1/3], empty.
+    assert_eq!(LnTwoEnclosure::series_with(2, -3), Err(LnTwoRefuse::Empty));
+    // Term denominators k 2^k leave i128 before the last term: refused, never wrapped.
+    assert_eq!(LnTwoEnclosure::series_with(u32::MAX, 1), Err(LnTwoRefuse::Arithmetic(RatRefusal::Overflow)));
 }
