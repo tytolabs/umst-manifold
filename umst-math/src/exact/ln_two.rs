@@ -173,24 +173,48 @@ impl LnTwoEnclosure<Rational> {
         },
     };
 
-    /// The enclosure of the series (see the module documentation), computed in integers.
+    /// The enclosure of the series (see the module documentation) at [`LN_TWO_TERMS`] over [`LN_TWO_SCALE`],
+    /// accepted by [`LnTwoEnclosure::check`] before it is returned.
     ///
     /// # Errors
-    /// [`RatRefusal::Overflow`] when a sum leaves `i128` (it does not for the constants above).
-    pub fn series() -> Result<Self, RatRefusal> {
-        let d = i128::from(LN_TWO_SCALE);
+    /// As [`LnTwoEnclosure::series_with`] (none for the constants above).
+    pub fn series() -> Result<Self, LnTwoRefuse> {
+        Self::series_with(LN_TWO_TERMS, LN_TWO_SCALE)
+    }
+
+    /// The series enclosure of `terms` terms over the denominator `scale`, computed in integers (floor sums below,
+    /// ceiling sums and the tail bound `1 / ((terms + 1) 2^terms)` above), then judged by [`LnTwoEnclosure::check`]:
+    /// an enclosure the check refuses never leaves this function.
+    ///
+    /// # Errors
+    /// [`LnTwoRefuse::Arithmetic`] when a term denominator or a sum leaves `i128` or `scale` is zero; otherwise the
+    /// refusal of [`LnTwoEnclosure::check`] (`TooWide` for too few terms or too coarse a scale, `Empty` or
+    /// `ExcludesEdgeValue` for a negative scale).
+    pub fn series_with(terms: u32, scale: i64) -> Result<Self, LnTwoRefuse> {
+        let overflow = LnTwoRefuse::Arithmetic(RatRefusal::Overflow);
+        let d = i128::from(scale);
+        // floor(d / t) and ceil(d / t) for t > 0, without forming d + t − 1.
+        let floor_ceil = |t: i128| -> Result<(i128, i128), LnTwoRefuse> {
+            let q = d.checked_div_euclid(t).ok_or(overflow)?;
+            let r = d.checked_rem_euclid(t).ok_or(overflow)?;
+            Ok((q, if r == 0 { q } else { q.checked_add(1).ok_or(overflow)? }))
+        };
+        let pow2 = |n: u32| 2_i128.checked_pow(n).ok_or(overflow);
         let (mut lower, mut upper) = (0_i128, 0_i128);
-        for k in 1..=LN_TWO_TERMS {
-            let term_den = i128::from(k) << k;
-            lower += d / term_den;
-            upper += (d + term_den - 1) / term_den;
+        for k in 1..=terms {
+            let term_den = i128::from(k).checked_mul(pow2(k)?).ok_or(overflow)?;
+            let (lo, hi) = floor_ceil(term_den)?;
+            lower = lower.checked_add(lo).ok_or(overflow)?;
+            upper = upper.checked_add(hi).ok_or(overflow)?;
         }
-        let tail_den = i128::from(LN_TWO_TERMS + 1) << LN_TWO_TERMS;
-        upper += (d + tail_den - 1) / tail_den;
-        Ok(Self {
-            lower: Rational::new(lower, d)?,
-            upper: Rational::new(upper, d)?,
-        })
+        let tail_den = i128::from(terms).checked_add(1).ok_or(overflow)?.checked_mul(pow2(terms)?).ok_or(overflow)?;
+        upper = upper.checked_add(floor_ceil(tail_den)?.1).ok_or(overflow)?;
+        let e = Self {
+            lower: Rational::new(lower, d).map_err(LnTwoRefuse::Arithmetic)?,
+            upper: Rational::new(upper, d).map_err(LnTwoRefuse::Arithmetic)?,
+        };
+        e.check()?;
+        Ok(e)
     }
 }
 
@@ -302,7 +326,7 @@ mod tests {
     fn the_pinned_enclosure_is_the_constants_rows_and_the_series_lies_inside_it() {
         let pinned = LnTwoEnclosure::PINNED;
         assert_eq!((pinned.lower, pinned.upper), (row_q("logTwoEnclosureLower"), row_q("logTwoEnclosureUpper")));
-        let series = LnTwoEnclosure::series().unwrap_or_else(|e| panic!("{e}"));
+        let series = LnTwoEnclosure::series().unwrap_or_else(|e| panic!("{e:?}"));
         let (inner, outer) = (series.enclosure(), pinned.enclosure());
         match (inner, outer) {
             (Ok(i), Ok(o)) => assert!(o.encloses(&i) && !i.encloses(&o)),
