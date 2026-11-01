@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Proof of SEMANTIC-CBF-CARRIES-THE-SIGNED-NET-DISSIPATION: the hot semantic gate judges the signed net dissipation
 //! into a typed entropy debit. A net dissipation inside the tolerance band below zero is admitted as
 //! `WithinTolerance` carrying its signed value and deducts no entropy; a non-negative one is deducted unchanged; one
