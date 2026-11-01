@@ -37,6 +37,11 @@ pub enum SemanticCbfReject {
         net_dissipation: f64,
         tolerance: f64,
     },
+    /// The net dissipation or the tolerance is NaN or infinite, so no margin can be judged.
+    NonFiniteMargin {
+        net_dissipation: f64,
+        tolerance: f64,
+    },
 }
 
 impl core::fmt::Display for SemanticCbfReject {
@@ -66,6 +71,14 @@ impl core::fmt::Display for SemanticCbfReject {
                 f,
                 "REJECTED [{SEMANTIC_CBF_CATALOG_ID}]: semantic net dissipation \
                  {net_dissipation} < -{tolerance}"
+            ),
+            Self::NonFiniteMargin {
+                net_dissipation,
+                tolerance,
+            } => write!(
+                f,
+                "REJECTED [{SEMANTIC_CBF_CATALOG_ID}]: semantic net dissipation \
+                 {net_dissipation} or tolerance {tolerance} is not finite"
             ),
         }
     }
@@ -138,10 +151,115 @@ pub fn verify_cold_witness_digest(
     }
 }
 
-/// Hot semantic gate: witness lookup → semantic margin → thermodynamic CBF debit.
+/// The entropy a semantic step debits from the thermodynamic CBF, judged once from the signed net dissipation and
+/// the tolerance: a non-negative net dissipation is deducted unchanged, and one inside the tolerance band below zero
+/// deducts no entropy and keeps its signed value, so the record says which happened (BARRIER-CBF-ONE-LAW).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SemanticEntropyDebit {
+    /// A non-negative net dissipation, deducted as entropy joules.
+    Deducted {
+        /// The entropy deducted [J].
+        entropy_joules: f64,
+    },
+    /// A net dissipation in `[-tolerance, 0)`: admitted, no entropy deducted, the signed value kept.
+    WithinTolerance {
+        /// The signed net dissipation [J].
+        net: f64,
+        /// The tolerance it lies within [J].
+        tolerance: f64,
+    },
+}
+
+impl SemanticEntropyDebit {
+    /// The debit of `net_dissipation` under `tolerance`.
+    ///
+    /// # Errors
+    ///
+    /// [`SemanticCbfReject::NonFiniteMargin`] for a NaN or infinite input and
+    /// [`SemanticCbfReject::SemanticInadmissible`] below `-tolerance`.
+    pub fn of(net_dissipation: f64, tolerance: f64) -> Result<Self, SemanticCbfReject> {
+        if !(net_dissipation.is_finite() && tolerance.is_finite()) {
+            return Err(SemanticCbfReject::NonFiniteMargin {
+                net_dissipation,
+                tolerance,
+            });
+        }
+        if net_dissipation < -tolerance {
+            return Err(SemanticCbfReject::SemanticInadmissible {
+                net_dissipation,
+                tolerance,
+            });
+        }
+        if net_dissipation >= 0.0 {
+            Ok(Self::Deducted {
+                entropy_joules: net_dissipation,
+            })
+        } else {
+            Ok(Self::WithinTolerance {
+                net: net_dissipation,
+                tolerance,
+            })
+        }
+    }
+}
+
+/// What the hot semantic gate recorded: the entropy debit it judged and the credit the thermodynamic CBF returned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SemanticHotDebit {
+    /// The judged entropy debit.
+    pub debit: SemanticEntropyDebit,
+    /// The thermodynamic CBF's result of the update [J].
+    pub cbf_result_joules: f64,
+}
+
+/// Hot semantic gate with its record: witness lookup, the semantic margin judged into a [`SemanticEntropyDebit`],
+/// then the thermodynamic CBF update. A debit within tolerance passes the Landauer branch (`bits_resolved`) with no
+/// entropy production; only a deducted debit passes its entropy joules.
 ///
-/// `net_dissipation` is the semantic admissibility margin (negative ⇒ reject).
+/// # Errors
+///
+/// [`SemanticCbfReject`] for a missing or mismatched witness, a margin the debit refuses, or a thermodynamic
+/// rejection.
+pub fn gate_semantic_hot_debit(
+    cbf: &mut SemanticCBF,
+    lock: &CatalogLock,
+    net_dissipation: f64,
+    bits_resolved: f64,
+    tolerance: f64,
+    cited_digest_hex: Option<&str>,
+) -> Result<SemanticHotDebit, SemanticCbfReject> {
+    let proof = hot_gate_lookup_cold_witness(lock, &cbf.cold_witness_id)?;
+    if let Some(cited) = cited_digest_hex {
+        verify_cold_witness_digest(proof, cited)?;
+    }
+    let debit = SemanticEntropyDebit::of(net_dissipation, tolerance)?;
+    let cbf_result_joules = match debit {
+        SemanticEntropyDebit::Deducted { entropy_joules } => cbf
+            .thermodynamic
+            .verify_and_deduct_update(entropy_joules, bits_resolved),
+        SemanticEntropyDebit::WithinTolerance { .. } => cbf
+            .thermodynamic
+            .verify_and_deduct_update(NO_ENTROPY_PRODUCTION_J, bits_resolved),
+    }
+    .map_err(SemanticCbfReject::Thermodynamic)?;
+    Ok(SemanticHotDebit {
+        debit,
+        cbf_result_joules,
+    })
+}
+
+/// The entropy production a within-tolerance semantic step passes to the thermodynamic CBF: none (Definition; the
+/// signed value stays in [`SemanticEntropyDebit::WithinTolerance`]).
+pub const NO_ENTROPY_PRODUCTION_J: f64 = 0.0;
+
+/// Hot semantic gate: [`gate_semantic_hot_debit`] reduced to the thermodynamic CBF's result.
+///
+/// `net_dissipation` is the semantic admissibility margin (below `-tolerance` ⇒ reject).
 /// `bits_resolved` feeds the Landauer branch of the underlying thermodynamic CBF.
+///
+/// # Errors
+///
+/// As [`gate_semantic_hot_debit`].
 pub fn gate_semantic_hot(
     cbf: &mut SemanticCBF,
     lock: &CatalogLock,
@@ -150,20 +268,15 @@ pub fn gate_semantic_hot(
     tolerance: f64,
     cited_digest_hex: Option<&str>,
 ) -> Result<f64, SemanticCbfReject> {
-    let proof = hot_gate_lookup_cold_witness(lock, &cbf.cold_witness_id)?;
-    if let Some(cited) = cited_digest_hex {
-        verify_cold_witness_digest(proof, cited)?;
-    }
-    if net_dissipation < -tolerance {
-        return Err(SemanticCbfReject::SemanticInadmissible {
-            net_dissipation,
-            tolerance,
-        });
-    }
-    let entropy_joules = net_dissipation.max(0.0);
-    cbf.thermodynamic
-        .verify_and_deduct_update(entropy_joules, bits_resolved)
-        .map_err(SemanticCbfReject::Thermodynamic)
+    gate_semantic_hot_debit(
+        cbf,
+        lock,
+        net_dissipation,
+        bits_resolved,
+        tolerance,
+        cited_digest_hex,
+    )
+    .map(|record| record.cbf_result_joules)
 }
 
 /// Bundled-lock convenience for tests and gateway stubs.
