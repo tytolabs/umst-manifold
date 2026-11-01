@@ -11,11 +11,20 @@
 //! the beta-function integral in that chapter. Exact print equation number is
 //! typed **Absent** until the book is consulted at the operator desk).
 //!
-//! Hunt–Crossley damping: `F = n δ^{3/2} (1 + (3/2) χ δ̇)` while `δ > 0`.
-//! Restitution `e = v_out / v_in` with `e > 1` refused by typed [`PhysicsError`].
+//! Hunt–Crossley damping: `F = n δ^{3/2} (1 + (3/2) χ δ̇)` while `δ > 0`. Its damping part is passive: with
+//! `c(δ) = (3/2) χ n δ^{3/2} ≥ 0` the dissipation potential `φ(δ̇) = ½ c δ̇²` is convex with `φ(0) = 0`, so the
+//! dissipation rate `δ̇ ∂φ/∂δ̇ = c δ̇² ≥ 0` on the inward and the outward leg alike (the passive route of the second
+//! law, `ConvexPhiDissipation.gsmCartridge_passive_secondLaw` of umst-formal).
+//! Restitution `e = v_out / v_in` with `e > 1` refused by typed [`PhysicsError`]; the energy split
+//! `kinetic_out + dissipated = kinetic_in` is checked on both sides.
+//!
+//! The sphere meets a rigid plane: the integration carries no modal degree of freedom, so the energy the impact
+//! puts into the plate's modes is a typed absence ([`ModalEnergy::NotCoupled`]), never a number invented from the
+//! modes' pressure amplitudes.
 
 use crate::physics::modal_loss::ImpactSoundMode;
 use crate::physics::PhysicsError;
+use umst_cartridge_api::convex_phi::PassivePhi;
 
 /// Johnson (1985) Ch. 11 elastic Hertz impact duration coefficient (**Cited**).
 ///
@@ -73,14 +82,25 @@ pub struct HertzImpactParams {
     pub hunt_crossley_chi_s_per_m: f64,
 }
 
+/// The energy an impact puts into the modes of the struck body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalEnergy {
+    /// The contact integration has no modal degree of freedom (a rigid plane): the modes given, `modes` of them,
+    /// are not driven by the contact force, so no energy is drawn from the impact into them. The coupling needs the
+    /// mode shapes at the contact point and the modal masses, which [`ImpactSoundMode`] does not carry (a pressure
+    /// amplitude, a frequency and a loss factor).
+    NotCoupled { modes: usize },
+}
+
 /// Integrated impact outcome.
 #[derive(Debug, Clone, Copy)]
 pub struct HertzImpactOutcome {
     pub contact_duration_s: f64,
     pub v_out_m_s: f64,
     pub kinetic_out_j: f64,
+    /// Work of the Hunt–Crossley damping force over the whole contact ([`hunt_crossley_dissipation_rate`]).
     pub dissipated_j: f64,
-    pub modal_j: f64,
+    pub modal: ModalEnergy,
     pub restitution: f64,
     /// Johnson (1985) Ch. 11 duration citation pin carried on every outcome (**Cited**).
     pub johnson_duration_citation: &'static str,
@@ -105,12 +125,49 @@ pub fn refuse_restitution_above_one(e: f64) -> Result<(), PhysicsError> {
     Ok(())
 }
 
+/// The Hunt–Crossley dissipation rate `c(δ) v²` [W] with `c(δ) = (3/2) χ n δ^{3/2}` at compression `delta` and
+/// compression rate `v`: the rate `v ∂φ/∂v` of the convex potential `φ(v) = ½ c v²`, non-negative on both legs of the
+/// contact; zero out of contact.
+///
+/// # Errors
+/// [`PhysicsError::Domain`] for a non-finite or negative rate (a negative χ or stiffness), never clamped.
+pub fn hunt_crossley_dissipation_rate(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, PhysicsError> {
+    if delta <= 0.0 {
+        return Ok(0.0);
+    }
+    let c = hunt_crossley_damping_coefficient(hertz_elastic_force(n, delta), chi);
+    // φ(v) = ½ c v² as the API's passive quadratic on one rate; its dissipation g·v at v is c v²
+    let phi = PassivePhi::quad(1, &[0.5 * c]).map_err(|e| PhysicsError::Domain {
+        detail: format!("hertz: Hunt–Crossley potential refused: {e}"),
+    })?;
+    let rate = phi.dissipation(&[v]).map_err(|e| PhysicsError::Domain {
+        detail: format!("hertz: Hunt–Crossley dissipation refused: {e}"),
+    })?;
+    if !(rate.is_finite() && rate >= 0.0) {
+        return Err(PhysicsError::Domain {
+            detail: format!("hertz: Hunt–Crossley dissipation rate {rate} is not a finite non-negative power"),
+        });
+    }
+    Ok(rate)
+}
+
+/// The elastic Hertz force `n δ^{3/2}` at compression `delta`.
+fn hertz_elastic_force(n: f64, delta: f64) -> f64 {
+    n * delta.powf(1.5)
+}
+
+/// The Hunt–Crossley damping coefficient `c(δ) = (3/2) χ n δ^{3/2}` from the elastic force `n δ^{3/2}`, so the
+/// contact force is `F = n δ^{3/2} + c(δ) δ̇`.
+fn hunt_crossley_damping_coefficient(elastic_force: f64, chi: f64) -> f64 {
+    1.5 * chi * elastic_force
+}
+
 fn contact_force(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, PhysicsError> {
     if delta <= 0.0 {
         return Ok(0.0);
     }
-    let damp = 1.0 + 1.5 * chi * v;
-    let f = n * delta.powf(1.5) * damp;
+    let f_el = hertz_elastic_force(n, delta);
+    let f = f_el + hunt_crossley_damping_coefficient(f_el, chi) * v;
     if !f.is_finite() {
         return Err(PhysicsError::Domain {
             detail: "hertz: non-finite contact force".into(),
@@ -152,14 +209,8 @@ pub fn integrate_hertz_impact(
 
     for _ in 0..max_steps {
         let f = contact_force(n, delta, v, chi)?;
-        let f_el = if delta > 0.0 {
-            n * delta.powf(1.5)
-        } else {
-            0.0
-        };
-        // Outward restitution (v < 0) can make Hunt–Crossley f < f_el; dissipative work is then zero.
-        let f_damp = if f >= f_el { f - f_el } else { 0.0 };
-        work_damp += f_damp * v.abs() * dt_s;
+        // the damping force opposes the compression rate on both legs, so its work is c(δ) v² dt in and out
+        work_damp += hunt_crossley_dissipation_rate(n, delta, v, chi)? * dt_s;
 
         let a = -f / m;
         v += a * dt_s;
@@ -201,38 +252,41 @@ pub fn integrate_hertz_impact(
     refuse_restitution_above_one(e)?;
 
     let kinetic_out = 0.5 * m * v_out * v_out;
-    let modal_j: f64 = modal
-        .iter()
-        .map(|mode| 0.5 * mode.amplitude * mode.amplitude)
-        .sum();
 
     Ok(HertzImpactOutcome {
         contact_duration_s: t,
         v_out_m_s: v_out,
         kinetic_out_j: kinetic_out,
         dissipated_j: work_damp,
-        modal_j,
+        modal: ModalEnergy::NotCoupled { modes: modal.len() },
         restitution: e,
         johnson_duration_citation: JOHNSON_1985_DURATION_CITATION,
     })
 }
 
-/// Energy split: kinetic_out + dissipated + modal equals kinetic_in within `rel_tol`.
-#[must_use]
-pub fn energy_split_closes(
-    kinetic_in_j: f64,
-    outcome: &HertzImpactOutcome,
-    rel_tol: f64,
-) -> bool {
-    let sum = outcome.kinetic_out_j + outcome.dissipated_j + outcome.modal_j;
+/// The relative residual of the energy split, `(kinetic_out + dissipated − kinetic_in) / kinetic_in`: negative for a
+/// shortfall, positive for a surplus (the modes take no energy, [`ModalEnergy::NotCoupled`]).
+///
+/// # Errors
+/// [`PhysicsError::Domain`] for a kinetic energy in that is not finite and positive, or a non-finite sum.
+pub fn energy_split_residual(kinetic_in_j: f64, outcome: &HertzImpactOutcome) -> Result<f64, PhysicsError> {
+    let sum = outcome.kinetic_out_j + outcome.dissipated_j;
     if !(kinetic_in_j.is_finite() && kinetic_in_j > 0.0 && sum.is_finite()) {
-        return false;
+        return Err(PhysicsError::Domain {
+            detail: format!("hertz: energy split unreadable (kinetic in {kinetic_in_j}, out plus dissipated {sum})"),
+        });
     }
-    (sum - kinetic_in_j).abs() <= rel_tol * kinetic_in_j
+    Ok((sum - kinetic_in_j) / kinetic_in_j)
+}
+
+/// Energy split: kinetic_out + dissipated equals kinetic_in within `rel_tol` on both sides.
+#[must_use]
+pub fn energy_split_closes(kinetic_in_j: f64, outcome: &HertzImpactOutcome, rel_tol: f64) -> bool {
+    energy_split_residual(kinetic_in_j, outcome).is_ok_and(|r| r.abs() <= rel_tol)
 }
 
 /// Production contact path: integrate impact, refuse e>1, and require the energy split
-/// to close within `rel_tol` when Hunt–Crossley damping is active (χ > 0).
+/// to close within `rel_tol` on both sides, a shortfall as much as a surplus.
 ///
 /// Elastic (χ = 0) paths still require the numeric duration within 2 % of
 /// [`johnson_hertz_contact_duration_s`].
@@ -262,15 +316,15 @@ pub fn admit_hertz_sphere_plane_impact(
                 ),
             });
         }
-    } else {
-        let kinetic_in = 0.5 * params.mass_kg * params.v_in_m_s * params.v_in_m_s;
-        if !energy_split_closes(kinetic_in, &outcome, energy_rel_tol)
-            && (outcome.kinetic_out_j + outcome.dissipated_j) > kinetic_in * (1.0 + energy_rel_tol)
-        {
-            return Err(PhysicsError::Domain {
-                detail: "hertz: Hunt–Crossley energy split does not close".into(),
-            });
-        }
+    }
+    let kinetic_in = 0.5 * params.mass_kg * params.v_in_m_s * params.v_in_m_s;
+    let residual = energy_split_residual(kinetic_in, &outcome)?;
+    if residual.abs() > energy_rel_tol {
+        return Err(PhysicsError::Domain {
+            detail: format!(
+                "hertz: energy split does not close: out plus dissipated differs from kinetic in by {residual} of it (tolerance {energy_rel_tol})"
+            ),
+        });
     }
     Ok(outcome)
 }
