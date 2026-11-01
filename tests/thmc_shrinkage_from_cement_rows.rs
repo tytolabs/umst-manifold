@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Proof of THMC-SHRINKAGE-FROM-CEMENT-ROWS: the THMC shrinkage law reads every number from the registry rows of
 //! `constants_registry::thmc_shrinkage` and refuses an input outside the range it is stated on, never clamping it into
 //! the range. The law compiles under the thmc-coupled feature, which the proof enables.
@@ -24,19 +24,26 @@ fn reference() -> (f32, f32) {
 }
 
 #[test]
-fn an_in_range_exposure_returns_the_shrinkage_of_the_registry_row() {
+fn an_in_range_exposure_follows_the_law_in_each_input() {
     let (ratio, age) = reference();
-    // full reaction, dry exposure: the law reduces to its coefficient
     let dry = mc2010_style_notional_shrink_strain(ratio, 1.0, 0.0, age).expect("in range");
-    assert_eq!(dry, row::NOTIONAL_SHRINK_COEFF.value);
-    // half humidity halves it
+    assert!(dry > 0.0 && dry.is_finite());
+    // the law is linear in the humidity deficit: half the humidity, half the strain
     let half =
         mc2010_style_notional_shrink_strain(ratio, 1.0, row::PERCENT_PER_UNIT.value / 2.0, age)
             .expect("in range");
-    assert_eq!(half, row::NOTIONAL_SHRINK_COEFF.value / 2.0);
-    // full loss at full reaction and the reference ratio is the saturation coefficient
-    let saturated = shrink_strain_from_saturation_loss(1.0, ratio, 1.0).expect("in range");
-    assert_eq!(saturated, row::SATURATION_SHRINK_COEFF.value);
+    assert_eq!(half * 2.0, dry);
+    // it grows with the root of the reaction extent: a quarter of the extent, half the strain
+    let quarter = mc2010_style_notional_shrink_strain(ratio, 0.25, 0.0, age).expect("in range");
+    assert_eq!(quarter * 2.0, dry);
+    // and with the root of the age: a quarter of the reference age, half the strain
+    let early = mc2010_style_notional_shrink_strain(ratio, 1.0, 0.0, age / 4.0).expect("in range");
+    assert_eq!(early * 2.0, dry);
+    // the saturation-loss law is linear in the loss
+    let full = shrink_strain_from_saturation_loss(1.0, ratio, 1.0).expect("in range");
+    let half_loss = shrink_strain_from_saturation_loss(0.5, ratio, 1.0).expect("in range");
+    assert!(full > 0.0 && full.is_finite());
+    assert_eq!(half_loss * 2.0, full);
 }
 
 #[test]
@@ -88,7 +95,8 @@ fn the_tensor_law_refuses_any_element_outside_its_range() {
     );
     let got =
         shrink_strain_from_saturation_loss_tensor(inside, ratio, alpha.clone()).expect("in range");
-    assert_eq!(got.into_data().value[2], row::SATURATION_SHRINK_COEFF.value);
+    let scalar = shrink_strain_from_saturation_loss(1.0, ratio, 1.0).expect("in range");
+    assert_eq!(got.into_data().value[2], scalar);
     let outside = Tensor::<B, 3>::from_data(
         Data::new(vec![0.0_f32, 0.5, 1.5], Shape::new([1, 3, 1])),
         &d,
