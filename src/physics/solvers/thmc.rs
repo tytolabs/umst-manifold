@@ -89,7 +89,7 @@
 //! Not physics GREEN, not `PRODUCTION_WIRED`, not `MASTER`, not OP-5.
 
 /// W29 deepen cell — THMC solver honest fence bundle.
-pub const W29_THMC_DEEPEN_CELL: &str = "W29-081-THMC";
+pub const THMC_POSTURE_FENCE_PROVENANCE: &str = "W29-081-THMC";
 
 /// Honest posture tag — operator-split / capped dense Newton research lane.
 pub const THMC_POSTURE_TAG: &str = "honest-thmc-operator-split-research-lane";
@@ -137,7 +137,7 @@ pub fn thmc_honest_posture_bundle() -> ThmcPostureProbe {
         solver_surface_landed: THMC_SOLVER_SURFACE_LANDED,
         honest_fence: THMC_HONEST_FENCE,
         posture_tag: THMC_POSTURE_TAG,
-        deepen_cell: W29_THMC_DEEPEN_CELL,
+        deepen_cell: THMC_POSTURE_FENCE_PROVENANCE,
     }
 }
 
@@ -1408,7 +1408,7 @@ pub fn shrink_strain_from_saturation_loss_tensor<B: Backend<FloatElem = f32>>(
 }
 
 #[cfg(test)]
-mod w29_081_thmc_deepen_tests {
+mod thmc_posture_fence_tests {
     use super::*;
 
     #[test]
@@ -1420,7 +1420,7 @@ mod w29_081_thmc_deepen_tests {
         assert!(!probe.master);
         assert!(!probe.op5_claimed);
         assert!(probe.solver_surface_landed);
-        assert_eq!(probe.deepen_cell, W29_THMC_DEEPEN_CELL);
+        assert_eq!(probe.deepen_cell, THMC_POSTURE_FENCE_PROVENANCE);
         assert_eq!(probe.posture_tag, THMC_POSTURE_TAG);
         assert!(probe.honest_fence.contains("dense_newton_capped=true"));
     }

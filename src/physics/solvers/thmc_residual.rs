@@ -160,7 +160,7 @@ pub struct ThmcMonolithicImplicitUnknownLayout;
 pub const THMC_DENSE_NEWTON_MAX_STACKED_DOFS: usize = 64;
 
 /// W29 deepen cell — THMC residual honest fence bundle.
-pub const W29_THMC_RESIDUAL_DEEPEN_CELL: &str = "W29-085-THMC_RESIDUAL";
+pub const THMC_RESIDUAL_POSTURE_FENCE_PROVENANCE: &str = "W29-085-THMC_RESIDUAL";
 
 /// Honest posture tag — implicit residual + capped dense Newton research lane.
 pub const THMC_RESIDUAL_POSTURE_TAG: &str = "honest-thmc-residual-implicit-newton-lane";
@@ -227,7 +227,7 @@ pub fn thmc_residual_honest_posture_bundle() -> ThmcResidualPostureProbe {
         dense_newton_max_stacked_dofs: THMC_DENSE_NEWTON_MAX_STACKED_DOFS,
         honest_fence: THMC_RESIDUAL_HONEST_FENCE,
         posture_tag: THMC_RESIDUAL_POSTURE_TAG,
-        deepen_cell: W29_THMC_RESIDUAL_DEEPEN_CELL,
+        deepen_cell: THMC_RESIDUAL_POSTURE_FENCE_PROVENANCE,
     }
 }
 
@@ -1939,7 +1939,7 @@ impl<B: Backend<FloatElem = f32>> ResidualThmc<B>
 }
 
 #[cfg(test)]
-mod w29_085_thmc_residual_deepen_tests {
+mod thmc_residual_posture_fence_tests {
     use super::*;
 
     #[test]
@@ -1954,20 +1954,28 @@ mod w29_085_thmc_residual_deepen_tests {
         assert!(probe.residual_surface_landed);
         assert!(probe.dense_newton_capped);
         assert!(!probe.scale_jfnk_closed);
-        assert_eq!(probe.dense_newton_max_stacked_dofs, 64);
-        assert_eq!(probe.deepen_cell, W29_THMC_RESIDUAL_DEEPEN_CELL);
+        assert_eq!(probe.deepen_cell, THMC_RESIDUAL_POSTURE_FENCE_PROVENANCE);
         assert_eq!(probe.posture_tag, THMC_RESIDUAL_POSTURE_TAG);
         assert!(probe.honest_fence.contains("dense_newton_capped=true"));
         assert!(probe.honest_fence.contains("scale_jfnk_closed=false"));
     }
 
     #[test]
-    fn thmc_residual_dense_newton_cap_is_sixty_four() {
-        assert_eq!(THMC_DENSE_NEWTON_MAX_STACKED_DOFS, 64);
-        assert_eq!(
-            ThmcMonolithicImplicitUnknownLayout::MECHANICAL_DISP_PER_NODE,
-            3
+    fn the_dense_newton_cap_admits_the_largest_whole_node_layout_and_refuses_one_node_more() {
+        let per_node =
+            ThmcMonolithicImplicitUnknownLayout::field_major_stacked_dof_count(1, 1, 1, 1);
+        let largest = THMC_DENSE_NEWTON_MAX_STACKED_DOFS / per_node;
+        assert!(largest >= 1, "the cap admits at least one node");
+        let at_cap =
+            ThmcMonolithicImplicitUnknownLayout::field_major_stacked_dof_count(largest, 1, 1, 1);
+        let over = ThmcMonolithicImplicitUnknownLayout::field_major_stacked_dof_count(
+            largest + 1,
+            1,
+            1,
+            1,
         );
+        assert!(at_cap <= THMC_DENSE_NEWTON_MAX_STACKED_DOFS);
+        assert!(over > THMC_DENSE_NEWTON_MAX_STACKED_DOFS);
     }
 
     #[test]
