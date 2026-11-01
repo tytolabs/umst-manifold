@@ -610,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn w8e14_semantic_cbf_tolerance_is_positive_finite() {
+    fn semantic_cbf_tolerance_is_positive_finite() {
         assert!(TOLERANCE.is_finite());
     }
 }
