@@ -410,13 +410,14 @@ impl LdltFactor {
         self.d.len()
     }
 
-    /// Negative and positive pivot counts (Sylvester's law of inertia).
+    /// Negative and positive pivot counts (Sylvester's law of inertia), read from the [`pivots`](Self::pivots).
     #[must_use]
     pub fn inertia(&self) -> Inertia {
-        let negative = self.d.iter().filter(|&&p| p < 0.0).count();
+        let pivots = self.pivots();
+        let negative = pivots.iter().filter(|&&p| p < 0.0).count();
         Inertia {
             negative,
-            positive: self.d.len() - negative,
+            positive: pivots.len() - negative,
         }
     }
 
