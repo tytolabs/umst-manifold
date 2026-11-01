@@ -48,6 +48,13 @@ struct PenalizedTransition {
     pub explanation: ConstraintExplanation,
 }
 
+/// The witness a refused carrier holds (read by pattern; the carrier exposes its variants).
+fn witness_of<A: Clone>(m: &Admissible<A>) -> Option<&A> {
+    match m {
+        Admissible::Refused { witness, .. } => witness.as_ref(),
+        Admissible::Admitted { .. } => None,
+    }
+}
 fn scalar_tensor(dev: &NdArrayDevice, values: &[f32]) -> Tensor<B, 1> {
     let batch = values.len();
     Tensor::<B, 1>::from_data(Data::new(values.to_vec(), Shape::new([batch])), dev)
@@ -196,8 +203,7 @@ fn kleisli_gate_pipeline_e2e_inadmissible_psi_spike_rejects_at_penalize() {
     let penalized = penalize(pair);
     assert!(!penalized.result().is_admissible());
     assert!(
-        penalized
-            .witness()
+        witness_of(&penalized)
             .expect("the refusing arrow keeps the value it judged")
             .explanation
             .violation
@@ -208,7 +214,7 @@ fn kleisli_gate_pipeline_e2e_inadmissible_psi_spike_rejects_at_penalize() {
     // the refusal at penalize reaches no later arrow: the witness never runs, and the refusal names penalize
     let out = penalize_then_witness(pair);
     assert!(!out.result().is_admissible());
-    assert!(out.value().is_none() && out.witness().is_none());
+    assert!(out.value().is_none() && witness_of(&out).is_none());
     assert_eq!(
         out.result().violation.as_deref(),
         Some("constraint_loss_violation")
@@ -232,8 +238,8 @@ fn kleisli_gate_pipeline_e2e_penalize_witness_agree_on_token() {
     };
 
     let pen = penalize(pair);
-    let penalized = pen
-        .into_value()
+    let penalized = *pen
+        .value()
         .expect("the identity transition admits at penalize");
     let explanation = penalized.explanation;
     let wit = witness(penalized);

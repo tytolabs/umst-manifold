@@ -41,6 +41,13 @@ struct PenalizedTransition {
     pub explanation: ConstraintExplanation,
 }
 
+/// The witness a refused carrier holds (read by pattern; the carrier exposes its variants).
+fn witness_of<A: Clone>(m: &Admissible<A>) -> Option<&A> {
+    match m {
+        Admissible::Refused { witness, .. } => witness.as_ref(),
+        Admissible::Admitted { .. } => None,
+    }
+}
 fn propose(intent: TransitionIntent) -> Admissible<TransitionPair> {
     let scalars = TransitionScalars {
         binder_liquid_ratio: intent.binder_liquid_ratio,
@@ -159,8 +166,7 @@ fn kleisli_gate_pipeline_inadmissible_short_circuits_penalize() {
     let penalized = penalize(pair);
     assert!(!penalized.result().is_admissible());
     assert!(
-        penalized
-            .witness()
+        witness_of(&penalized)
             .expect("the refusing arrow keeps the value it judged")
             .explanation
             .violation
@@ -171,7 +177,7 @@ fn kleisli_gate_pipeline_inadmissible_short_circuits_penalize() {
     // the refusal at penalize reaches no later arrow: the witness never runs
     let out = penalize_then_witness(pair);
     assert!(!out.result().is_admissible());
-    assert!(out.value().is_none() && out.witness().is_none());
+    assert!(out.value().is_none() && witness_of(&out).is_none());
 }
 
 #[test]
@@ -191,8 +197,8 @@ fn kleisli_gate_pipeline_penalize_witness_agree_on_token() {
     };
 
     let pen = penalize(pair);
-    let penalized = pen
-        .into_value()
+    let penalized = *pen
+        .value()
         .expect("the identity transition admits at penalize");
     let explanation = penalized.explanation;
     let wit = witness(penalized);

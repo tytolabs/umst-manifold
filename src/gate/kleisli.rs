@@ -152,25 +152,6 @@ impl<A: Clone> Admissible<A> {
         }
     }
 
-    /// The admitted value, owned; none for a refusal.
-    #[must_use]
-    pub fn into_value(self) -> Option<A> {
-        match self {
-            Self::Admitted { value, .. } => Some(value),
-            Self::Refused { .. } => None,
-        }
-    }
-
-    /// The witness of a refusal: the value its refusing arrow judged; none for an admitted carrier or a refusal
-    /// carried across a bind.
-    #[must_use]
-    pub fn witness(&self) -> Option<&A> {
-        match self {
-            Self::Admitted { .. } => None,
-            Self::Refused { witness, .. } => witness.as_ref(),
-        }
-    }
-
     /// Bind: an admitted value is passed to `f`; a refusal is returned without calling `f`, carrying no witness of
     /// another type.
     pub fn bind<B: Clone, F>(self, f: F) -> Admissible<B>
@@ -384,6 +365,14 @@ mod tests {
     };
 
     use super::*;
+
+    /// The witness a refused carrier holds (read by pattern; the carrier exposes its variants).
+    fn witness_of<A: Clone>(m: &Admissible<A>) -> Option<&A> {
+        match m {
+            Admissible::Refused { witness, .. } => witness.as_ref(),
+            Admissible::Admitted { .. } => None,
+        }
+    }
     use crate::gate::route::canonical_transition_outcome;
     use crate::gate::transition_proposal::{ThermodynamicStateSnapshot, TRANSITION_TOLERANCE};
 
@@ -430,10 +419,10 @@ mod tests {
                 Some("blocked".into()),
             ),
         );
-        assert_eq!(inadmissible.witness(), Some(&7));
+        assert_eq!(witness_of(&inadmissible), Some(&7));
         let out = inadmissible.bind(|x| Admissible::pure(x * 10));
         assert_eq!(out.value(), None, "a refusal reaches no later arrow");
-        assert_eq!(out.witness(), None);
+        assert_eq!(witness_of(&out), None);
         assert!(!out.result().is_admissible());
         assert_eq!(out.result().violation.as_deref(), Some("blocked"));
     }
@@ -469,7 +458,7 @@ mod tests {
         let flat = Admissible::join(nested);
         assert!(!flat.result().is_admissible());
         assert_eq!(flat.value(), None);
-        assert_eq!(flat.witness(), Some(&99));
+        assert_eq!(witness_of(&flat), Some(&99));
     }
 
     #[test]
@@ -517,7 +506,7 @@ mod tests {
         assert!(!seq.result().is_admissible());
         assert_eq!(seq.value(), None);
         assert_eq!(
-            seq.witness(),
+            witness_of(&seq),
             Some(&1),
             "the refusing arrow's judged value is its witness"
         );
@@ -812,7 +801,7 @@ mod tests {
         let flat = Admissible::join(nested);
         assert!(!flat.result().is_admissible());
         assert_eq!(flat.value(), None);
-        assert_eq!(flat.witness(), Some(&42));
+        assert_eq!(witness_of(&flat), Some(&42));
         assert_eq!(flat.result().dissipation, 2.0);
         assert_eq!(flat.result().violation.as_deref(), Some("inner_blocked"));
     }
