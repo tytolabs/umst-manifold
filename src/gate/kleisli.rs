@@ -862,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn w8e14_kleisli_unit_evaluator_catalog_id_stable() {
+    fn kleisli_unit_evaluator_catalog_id_is_stable() {
         let ev = KleisliUnitEvaluator;
         assert_eq!(ev.catalog_id(), KleisliUnitEvaluator::CATALOG_ID);
     }
