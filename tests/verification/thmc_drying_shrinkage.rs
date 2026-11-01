@@ -212,8 +212,10 @@ fn thmc_drying_shrinkage_within_mc2010_notional_band() {
     let loss = (h_init - h_surf).max(0.0_f32);
     let wc = 0.4_f32;
     let alpha = 0.7_f32;
-    let est = shrink_strain_from_saturation_loss(loss, wc, alpha);
-    let ref_s = mc2010_style_notional_shrink_strain(wc, alpha, 50.0_f32, 28.0_f32);
+    let est = shrink_strain_from_saturation_loss(loss, wc, alpha)
+        .expect("the surface saturation loss lies in the law's range");
+    let ref_s = mc2010_style_notional_shrink_strain(wc, alpha, 50.0_f32, 28.0_f32)
+        .expect("the reference exposure lies in the law's range");
     let rel = (est - ref_s).abs() / ref_s.max(1e-9_f32);
     assert!(
         rel < 0.30_f32,
@@ -987,11 +989,13 @@ fn shrink_strain_from_saturation_loss_tensor_matches_scalar() {
         &d,
     );
     let alpha = Tensor::<B, 3>::full([1, 3, 1], 0.68_f32, &d);
-    let got = shrink_strain_from_saturation_loss_tensor(loss.clone(), 0.42_f32, alpha);
+    let got = shrink_strain_from_saturation_loss_tensor(loss.clone(), 0.42_f32, alpha)
+        .expect("every element lies in the law's range");
     let gv = got.into_data().value;
     let lv = loss.into_data().value;
     for i in 0..3 {
-        let want = shrink_strain_from_saturation_loss(lv[i], 0.42_f32, 0.68_f32);
+        let want = shrink_strain_from_saturation_loss(lv[i], 0.42_f32, 0.68_f32)
+            .expect("the element lies in the law's range");
         assert!(
             (gv[i] - want).abs() < 2e-7_f32,
             "i={i} got {} want {}",

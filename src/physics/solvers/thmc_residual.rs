@@ -924,10 +924,19 @@ impl<B: Backend<FloatElem = f32>> ThmcImplicitEulerThermalHumidityReactionExtent
             }
             let ones_h = Tensor::<B, 3>::ones(h.dims(), &device);
             let ones_hn = Tensor::<B, 3>::ones(h_n.dims(), &device);
-            let loss_t = ones_h.sub(h).clamp(0.0_f32, 1.0_f32);
-            let loss_n = ones_hn.sub(h_n).clamp(0.0_f32, 1.0_f32);
-            let eps_t = shrink_strain_from_saturation_loss_tensor(loss_t, wc, alpha_bn1.clone());
-            let eps_n = shrink_strain_from_saturation_loss_tensor(loss_n, wc, alpha_bn1.clone());
+            // the saturation loss enters the shrinkage law as it is; a loss outside the law's range is refused there
+            let loss_t = ones_h.sub(h);
+            let loss_n = ones_hn.sub(h_n);
+            let shrinkage_refused =
+                |side: &str, refusal: super::thmc::ShrinkageInputRefused| PhysicsError::Domain {
+                    detail: format!(
+                        "evaluate_quasi_static_r_u: {side} shrinkage refused: {refusal}"
+                    ),
+                };
+            let eps_t = shrink_strain_from_saturation_loss_tensor(loss_t, wc, alpha_bn1.clone())
+                .map_err(|r| shrinkage_refused("trial", r))?;
+            let eps_n = shrink_strain_from_saturation_loss_tensor(loss_n, wc, alpha_bn1.clone())
+                .map_err(|r| shrinkage_refused("step-n", r))?;
             let delta_node = eps_t.sub(eps_n);
             Some(DecEdgeOperators::arithmetic_mean_on_edges(
                 delta_node,

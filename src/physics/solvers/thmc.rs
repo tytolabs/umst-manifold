@@ -1214,50 +1214,197 @@ fn reaction_extent_arrhenius_rate<B: Backend<FloatElem = f32>>(
         .mul_scalar(k.arrhenius_prefactor_s)
 }
 
+/// Why the shrinkage law refuses an input: it lies outside the range the law is stated on, or it is not finite.
+#[cfg(feature = "thmc-coupled")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ShrinkageInputRefused {
+    /// The input lies outside its stated range (the registry row named).
+    OutsideRange {
+        /// The input, by name.
+        input: &'static str,
+        /// The value refused.
+        value: f32,
+        /// The registry row of the range.
+        range: &'static str,
+        /// Its inclusive bounds.
+        bounds: [f32; 2],
+    },
+    /// The input is NaN or infinite.
+    NonFinite {
+        /// The input, by name.
+        input: &'static str,
+        /// The value refused.
+        value: f32,
+    },
+}
+
+#[cfg(feature = "thmc-coupled")]
+impl core::fmt::Display for ShrinkageInputRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::OutsideRange {
+                input,
+                value,
+                range,
+                bounds,
+            } => write!(
+                f,
+                "shrinkage input {input} = {value} lies outside [{}, {}] ({range})",
+                bounds[0], bounds[1]
+            ),
+            Self::NonFinite { input, value } => {
+                write!(f, "shrinkage input {input} = {value} is not finite")
+            }
+        }
+    }
+}
+
+/// `value` when it is finite and inside the inclusive range of `row`.
+#[cfg(feature = "thmc-coupled")]
+fn shrinkage_input_in_range(
+    input: &'static str,
+    value: f32,
+    row: crate::constants_registry::GroundedConst<[f32; 2]>,
+) -> Result<f32, ShrinkageInputRefused> {
+    if !value.is_finite() {
+        return Err(ShrinkageInputRefused::NonFinite { input, value });
+    }
+    let [low, high] = row.value;
+    if value < low || value > high {
+        return Err(ShrinkageInputRefused::OutsideRange {
+            input,
+            value,
+            range: row.name,
+            bounds: row.value,
+        });
+    }
+    Ok(value)
+}
+
+/// The least and greatest element of a nodal tensor, read through its data.
+#[cfg(feature = "thmc-coupled")]
+fn tensor_bounds<B: Backend<FloatElem = f32>>(t: &Tensor<B, 3>) -> [f32; 2] {
+    [t.clone().min().into_scalar(), t.clone().max().into_scalar()]
+}
+
+/// Every element of a nodal tensor inside the range of `row`, judged on its least and greatest element.
+#[cfg(feature = "thmc-coupled")]
+fn shrinkage_tensor_in_range<B: Backend<FloatElem = f32>>(
+    input: &'static str,
+    t: &Tensor<B, 3>,
+    row: crate::constants_registry::GroundedConst<[f32; 2]>,
+) -> Result<(), ShrinkageInputRefused> {
+    let [least, greatest] = tensor_bounds(t);
+    shrinkage_input_in_range(input, least, row)?;
+    shrinkage_input_in_range(input, greatest, row)?;
+    Ok(())
+}
+
 /// Order-of-magnitude **notional** total shrinkage strain (dimensionless) aligned to CEB-FIP MC2010-style
-/// reporting for bulk binder (drying + autogenous trend; not a certified structural design value).
+/// reporting for bulk binder (drying + autogenous trend; not a certified structural design value). Every number is a
+/// row of [`crate::constants_registry::thmc_shrinkage`].
 ///
 /// `ambient_rh_percent` is exterior RH in percent (e.g. `50.0`); `age_days` is equivalent exposure duration.
+///
+/// # Errors
+///
+/// [`ShrinkageInputRefused`] for an input outside the range the law is stated on, never clamped into it.
 #[cfg(feature = "thmc-coupled")]
 pub fn mc2010_style_notional_shrink_strain(
     binder_liquid_ratio: f32,
     reaction_extent: f32,
     ambient_rh_percent: f32,
     age_days: f32,
-) -> f32 {
-    let rh = (ambient_rh_percent / 100.0_f32).clamp(0.0_f32, 1.0_f32);
-    let t = (age_days / 28.0_f32).sqrt().clamp(0.0_f32, 1.5_f32);
-    let w = (binder_liquid_ratio / 0.4_f32).clamp(0.5_f32, 1.2_f32);
-    let a = reaction_extent.clamp(0.1_f32, 1.0_f32);
-    1.05e-3_f32 * w * a.sqrt() * (1.0 - rh) * t
+) -> Result<f32, ShrinkageInputRefused> {
+    use crate::constants_registry::thmc_shrinkage as row;
+    let rh = shrinkage_input_in_range(
+        "ambient relative humidity",
+        ambient_rh_percent / row::PERCENT_PER_UNIT.value,
+        row::UNIT_FRACTION_RANGE,
+    )?;
+    let t = shrinkage_input_in_range(
+        "root of age over the reference age",
+        (age_days / row::REFERENCE_AGE_DAYS.value).sqrt(),
+        row::AGE_ROOT_RANGE,
+    )?;
+    let w = shrinkage_input_in_range(
+        "binder-liquid ratio over the reference ratio",
+        binder_liquid_ratio / row::REFERENCE_BINDER_LIQUID_RATIO.value,
+        row::NORMALISED_RATIO_RANGE,
+    )?;
+    let a = shrinkage_input_in_range(
+        "reaction extent",
+        reaction_extent,
+        row::NOTIONAL_REACTION_EXTENT_RANGE,
+    )?;
+    Ok(row::NOTIONAL_SHRINK_COEFF.value * w * a.sqrt() * (1.0 - rh) * t)
 }
 
 /// Maps **saturation deficit** \((h_{\mathrm{init}}-h)\in\[0,1\]\) on an exposed facet to a shrink strain
 /// increment scale used with the THMC humidity proxy (verification hook — coefficients track
-/// [`mc2010_style_notional_shrink_strain`] order of magnitude).
+/// [`mc2010_style_notional_shrink_strain`] order of magnitude). Every number is a row of
+/// [`crate::constants_registry::thmc_shrinkage`].
+///
+/// # Errors
+///
+/// [`ShrinkageInputRefused`] for an input outside the range the law is stated on, never clamped into it.
 #[cfg(feature = "thmc-coupled")]
 pub fn shrink_strain_from_saturation_loss(
     humidity_loss_01: f32,
     binder_liquid_ratio: f32,
     reaction_extent: f32,
-) -> f32 {
-    let coeff = 1.1e-3_f32
-        * (binder_liquid_ratio / 0.4_f32).clamp(0.5_f32, 1.2_f32)
-        * reaction_extent.sqrt().clamp(0.2_f32, 1.0_f32);
-    coeff * humidity_loss_01.clamp(0.0_f32, 1.0_f32)
+) -> Result<f32, ShrinkageInputRefused> {
+    use crate::constants_registry::thmc_shrinkage as row;
+    let w = shrinkage_input_in_range(
+        "binder-liquid ratio over the reference ratio",
+        binder_liquid_ratio / row::REFERENCE_BINDER_LIQUID_RATIO.value,
+        row::NORMALISED_RATIO_RANGE,
+    )?;
+    let root = shrinkage_input_in_range(
+        "root of the reaction extent",
+        reaction_extent.sqrt(),
+        row::SATURATION_REACTION_ROOT_RANGE,
+    )?;
+    let loss = shrinkage_input_in_range(
+        "saturation loss",
+        humidity_loss_01,
+        row::UNIT_FRACTION_RANGE,
+    )?;
+    Ok(row::SATURATION_SHRINK_COEFF.value * w * root * loss)
 }
 
-/// Nodal tensor analogue of [`shrink_strain_from_saturation_loss`] (same clamps, elementwise).
+/// Nodal tensor analogue of [`shrink_strain_from_saturation_loss`] (same rows and ranges, elementwise): a tensor with
+/// any element outside its range is refused.
+///
+/// # Errors
+///
+/// [`ShrinkageInputRefused`] naming the input whose least or greatest element lies outside its range.
 #[cfg(feature = "thmc-coupled")]
 pub fn shrink_strain_from_saturation_loss_tensor<B: Backend<FloatElem = f32>>(
     humidity_loss_01: Tensor<B, 3>,
     binder_liquid_ratio: f32,
     reaction_extent: Tensor<B, 3>,
-) -> Tensor<B, 3> {
-    let w = (binder_liquid_ratio / 0.4_f32).clamp(0.5_f32, 1.2_f32);
-    let alpha_term = reaction_extent.sqrt().clamp(0.2_f32, 1.0_f32);
-    let coeff = alpha_term.mul_scalar(1.1e-3_f32 * w);
-    coeff.mul(humidity_loss_01.clamp(0.0_f32, 1.0_f32))
+) -> Result<Tensor<B, 3>, ShrinkageInputRefused> {
+    use crate::constants_registry::thmc_shrinkage as row;
+    let w = shrinkage_input_in_range(
+        "binder-liquid ratio over the reference ratio",
+        binder_liquid_ratio / row::REFERENCE_BINDER_LIQUID_RATIO.value,
+        row::NORMALISED_RATIO_RANGE,
+    )?;
+    let alpha_root = reaction_extent.sqrt();
+    shrinkage_tensor_in_range(
+        "root of the reaction extent",
+        &alpha_root,
+        row::SATURATION_REACTION_ROOT_RANGE,
+    )?;
+    shrinkage_tensor_in_range(
+        "saturation loss",
+        &humidity_loss_01,
+        row::UNIT_FRACTION_RANGE,
+    )?;
+    Ok(alpha_root
+        .mul_scalar(row::SATURATION_SHRINK_COEFF.value * w)
+        .mul(humidity_loss_01))
 }
 
 #[cfg(test)]

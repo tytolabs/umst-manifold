@@ -67,6 +67,119 @@ pub const THMC_DENSE_NEWTON_MAX_STACKED_DOFS_GROUNDED: GroundedConst<usize> = Gr
     }),
 };
 
+/// The notional shrinkage law of the THMC step (`thmc::mc2010_style_notional_shrink_strain`,
+/// `thmc::shrink_strain_from_saturation_loss`): its two coefficients, its normalisations and the ranges its inputs are
+/// stated on. The binder-liquid ratio it normalises is the w/c of Powers' cement rows (FORMAL-CONSTANTS-POWERS-QHYD).
+#[cfg(feature = "thmc-coupled")]
+pub mod thmc_shrinkage {
+    use super::{Derivation, GroundedConst};
+
+    /// Coefficient of the notional total shrinkage strain at the reference ratio, full reaction, dry exposure and
+    /// the reference age (dimensionless).
+    pub const NOTIONAL_SHRINK_COEFF: GroundedConst<f32> = GroundedConst {
+        name: "thmc_notional_shrink_coeff",
+        value: 1.05e-3,
+        evidence: "src/physics/solvers/thmc.rs mc2010_style_notional_shrink_strain; order of magnitude of the CEB-FIP MC2010 notional drying and autogenous shrinkage of a bulk binder at the reference w/c of Powers' cement rows",
+        derivation: Some(Derivation::Absent {
+            reason: "A legacy calibration of the THMC notional shrinkage, carried for parity; no published source fixes the value. Follow-up cell THMC-SHRINKAGE-COEFFICIENTS-SOURCED: cite the shrinkage law (author, title, year, equation or table) with the mapping to this scalar coefficient, or commit a fit receipt over a shrinkage dataset",
+        }),
+    };
+
+    /// Coefficient of the shrinkage strain per unit saturation loss on an exposed facet (dimensionless).
+    pub const SATURATION_SHRINK_COEFF: GroundedConst<f32> = GroundedConst {
+        name: "thmc_saturation_shrink_coeff",
+        value: 1.1e-3,
+        evidence: "src/physics/solvers/thmc.rs shrink_strain_from_saturation_loss; the order of magnitude of NOTIONAL_SHRINK_COEFF per unit saturation deficit, at the reference w/c of Powers' cement rows",
+        derivation: Some(Derivation::Absent {
+            reason: "A legacy calibration of the THMC saturation-loss shrinkage, carried for parity; no published source fixes the value. Follow-up cell THMC-SHRINKAGE-COEFFICIENTS-SOURCED: cite the shrinkage law (author, title, year, equation or table) with the mapping to this scalar coefficient, or commit a fit receipt over a shrinkage dataset",
+        }),
+    };
+
+    /// Binder-liquid ratio the law normalises by (dimensionless).
+    pub const REFERENCE_BINDER_LIQUID_RATIO: GroundedConst<f32> = GroundedConst {
+        name: "thmc_shrink_reference_binder_liquid_ratio",
+        value: 0.4,
+        evidence: "src/physics/solvers/thmc.rs; the w/c at which the coefficients are stated, within the range of Powers' cement rows",
+        derivation: Some(Derivation::Policy {
+            rationale: "normalisation of the shrinkage law: the binder-liquid ratio at which its coefficients are stated; a choice of reference, not a property of a material",
+        }),
+    };
+
+    /// Exposure age the law normalises by [days].
+    pub const REFERENCE_AGE_DAYS: GroundedConst<f32> = GroundedConst {
+        name: "thmc_shrink_reference_age_days",
+        value: 28.0,
+        evidence: "src/physics/solvers/thmc.rs; the conventional 28-day reference age of concrete properties",
+        derivation: Some(Derivation::Policy {
+            rationale: "normalisation of the shrinkage law's time function at the conventional 28-day reference age; a choice of reference, not a property of a material",
+        }),
+    };
+
+    /// Per cent per unit fraction, the unit of the ambient relative humidity input.
+    pub const PERCENT_PER_UNIT: GroundedConst<f32> = GroundedConst {
+        name: "percent_per_unit",
+        value: 100.0,
+        evidence: "the unit per cent",
+        derivation: Some(Derivation::Policy {
+            rationale: "the input unit of ambient relative humidity: one hundred per cent per unit fraction",
+        }),
+    };
+
+    /// The ranges the law's inputs are stated on: an input outside its range is refused, never clamped into it.
+    const RANGE_RATIONALE: &str = "the domain the shrinkage law is stated on; an input outside it is a typed refusal of the step";
+
+    /// Binder-liquid ratio over the reference ratio, inclusive bounds.
+    pub const NORMALISED_RATIO_RANGE: GroundedConst<[f32; 2]> = GroundedConst {
+        name: "thmc_shrink_normalised_ratio_range",
+        value: [0.5, 1.2],
+        evidence:
+            "src/physics/solvers/thmc.rs, the former clamp of the normalised binder-liquid ratio",
+        derivation: Some(Derivation::Policy {
+            rationale: RANGE_RATIONALE,
+        }),
+    };
+
+    /// Reaction extent of the notional law, inclusive bounds.
+    pub const NOTIONAL_REACTION_EXTENT_RANGE: GroundedConst<[f32; 2]> = GroundedConst {
+        name: "thmc_shrink_notional_reaction_extent_range",
+        value: [0.1, 1.0],
+        evidence: "src/physics/solvers/thmc.rs, the former clamp of the reaction extent of the notional law",
+        derivation: Some(Derivation::Policy {
+            rationale: RANGE_RATIONALE,
+        }),
+    };
+
+    /// Square root of the reaction extent in the saturation-loss law, inclusive bounds.
+    pub const SATURATION_REACTION_ROOT_RANGE: GroundedConst<[f32; 2]> = GroundedConst {
+        name: "thmc_shrink_saturation_reaction_root_range",
+        value: [0.2, 1.0],
+        evidence: "src/physics/solvers/thmc.rs, the former clamp of the root of the reaction extent in the saturation-loss law",
+        derivation: Some(Derivation::Policy {
+            rationale: RANGE_RATIONALE,
+        }),
+    };
+
+    /// Square root of the age over the reference age, inclusive bounds.
+    pub const AGE_ROOT_RANGE: GroundedConst<[f32; 2]> = GroundedConst {
+        name: "thmc_shrink_age_root_range",
+        value: [0.0, 1.5],
+        evidence: "src/physics/solvers/thmc.rs, the former clamp of the time function",
+        derivation: Some(Derivation::Policy {
+            rationale: RANGE_RATIONALE,
+        }),
+    };
+
+    /// A unit fraction (relative humidity, saturation loss), inclusive bounds.
+    pub const UNIT_FRACTION_RANGE: GroundedConst<[f32; 2]> = GroundedConst {
+        name: "thmc_shrink_unit_fraction_range",
+        value: [0.0, 1.0],
+        evidence: "src/physics/solvers/thmc.rs, the former clamps of relative humidity and saturation loss",
+        derivation: Some(Derivation::Policy {
+            rationale: RANGE_RATIONALE,
+        }),
+    };
+}
+
 /// Boltzmann constant (J/K), SI 2019 exact — re-export from `umst-math` when `math-constants` is on;
 /// `umst_math::landauer::K_B` reads the generated formal table (`umst_constants::BOLTZMANN`).
 #[cfg(feature = "math-constants")]
