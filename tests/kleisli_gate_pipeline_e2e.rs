@@ -65,13 +65,13 @@ fn propose(intent: TransitionIntent) -> Admissible<TransitionPair> {
         TRANSITION_TOLERANCE,
     );
     let mass_ok = outcome.is_mass_conserved();
-    Admissible {
-        value: TransitionPair {
+    Admissible::judged(
+        TransitionPair {
             old,
             new,
             dt: intent.dt,
         },
-        result: KleisliAdmissibilityResult::from_verdict(
+        KleisliAdmissibilityResult::from_verdict(
             if mass_ok {
                 AdmissibilityVerdict::Accepted
             } else {
@@ -84,7 +84,7 @@ fn propose(intent: TransitionIntent) -> Admissible<TransitionPair> {
                 Some("propose_mass_violation".into())
             },
         ),
-    }
+    )
 }
 
 fn penalize(pair: TransitionPair) -> Admissible<PenalizedTransition> {
@@ -97,9 +97,9 @@ fn penalize(pair: TransitionPair) -> Admissible<PenalizedTransition> {
         scalar_tensor(&dev, &[pair.dt as f32]),
     );
     let admissible = explanation.admissibility == AdmissibilityToken::Admissible;
-    Admissible {
-        value: PenalizedTransition { pair, explanation },
-        result: KleisliAdmissibilityResult::from_verdict(
+    Admissible::judged(
+        PenalizedTransition { pair, explanation },
+        KleisliAdmissibilityResult::from_verdict(
             if admissible {
                 AdmissibilityVerdict::Accepted
             } else {
@@ -112,16 +112,16 @@ fn penalize(pair: TransitionPair) -> Admissible<PenalizedTransition> {
                 Some("constraint_loss_violation".into())
             },
         ),
-    }
+    )
 }
 
 fn witness(pen: PenalizedTransition) -> Admissible<TransitionEvidence> {
     let evidence =
         CdTransitionCartridge.transition_evidence(&pen.pair.old, &pen.pair.new, pen.pair.dt);
     let admissible = evidence.admissibility == AdmissibilityToken::Admissible;
-    Admissible {
-        value: evidence,
-        result: KleisliAdmissibilityResult::from_verdict(
+    Admissible::judged(
+        evidence,
+        KleisliAdmissibilityResult::from_verdict(
             if admissible {
                 AdmissibilityVerdict::Accepted
             } else {
@@ -134,7 +134,7 @@ fn witness(pen: PenalizedTransition) -> Admissible<TransitionEvidence> {
                 Some("witness_inadmissible".into())
             },
         ),
-    }
+    )
 }
 
 fn penalize_then_witness(pair: TransitionPair) -> Admissible<TransitionEvidence> {
@@ -165,11 +165,14 @@ fn kleisli_gate_pipeline_e2e_admissible_identity_transition() {
 
     let out = pipeline().run(intent);
     assert!(
-        out.result.is_admissible(),
+        out.result().is_admissible(),
         "identity transition must admit through full pipeline"
     );
-    assert_eq!(out.value.admissibility, AdmissibilityToken::Admissible);
-    assert_eq!(out.value.catalog_id, CD_TRANSITION_CATALOG_ID);
+    let evidence = out
+        .value()
+        .expect("an admitted pipeline carries its evidence");
+    assert_eq!(evidence.admissibility, AdmissibilityToken::Admissible);
+    assert_eq!(evidence.catalog_id, CD_TRANSITION_CATALOG_ID);
 }
 
 #[test]
@@ -191,16 +194,25 @@ fn kleisli_gate_pipeline_e2e_inadmissible_psi_spike_rejects_at_penalize() {
         dt: 1.0,
     };
     let penalized = penalize(pair);
-    assert!(!penalized.result.is_admissible());
+    assert!(!penalized.result().is_admissible());
     assert!(
-        penalized.value.explanation.violation > 0.0,
+        penalized
+            .witness()
+            .expect("the refusing arrow keeps the value it judged")
+            .explanation
+            .violation
+            > 0.0,
         "ψ spike must incur positive constraint_loss slack"
     );
 
+    // the refusal at penalize reaches no later arrow: the witness never runs, and the refusal names penalize
     let out = penalize_then_witness(pair);
-    assert!(!out.result.is_admissible());
-    assert_eq!(out.value.admissibility, AdmissibilityToken::Inadmissible);
-    assert_eq!(out.value.catalog_id, CD_TRANSITION_CATALOG_ID);
+    assert!(!out.result().is_admissible());
+    assert!(out.value().is_none() && out.witness().is_none());
+    assert_eq!(
+        out.result().violation.as_deref(),
+        Some("constraint_loss_violation")
+    );
 }
 
 #[test]
@@ -220,9 +232,16 @@ fn kleisli_gate_pipeline_e2e_penalize_witness_agree_on_token() {
     };
 
     let pen = penalize(pair);
-    let wit = witness(pen.value);
+    let penalized = pen
+        .into_value()
+        .expect("the identity transition admits at penalize");
+    let explanation = penalized.explanation;
+    let wit = witness(penalized);
     assert_eq!(
-        pen.value.explanation.admissibility, wit.value.admissibility,
+        explanation.admissibility,
+        wit.value()
+            .expect("the identity transition admits at witness")
+            .admissibility,
         "constraint_loss host mirror and GateCartridge witness must agree"
     );
 }

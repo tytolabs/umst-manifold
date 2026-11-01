@@ -82,46 +82,123 @@ fn kleisli_result_from_verdict(
     AdmissibilityResult::from_verdict(verdict, dissipation, violation)
 }
 
-/// The admissibility monad wraps a value with its gate status: `M(A) = (A, AdmissibilityResult)`.
+/// The admissibility monad: a value admitted with its gate status, or a refusal. A refused carrier holds no value a
+/// later arrow could read: an arrow's own refusal keeps the value it judged as a read-only witness, and a refusal
+/// carried across a bind holds none, so a refused intermediate never drives a later computation
+/// (FORMAL-UNFOLD-KLEISLI-LAWS; the Kleisli laws of `umst_algebra::kleisli`).
 #[derive(Debug, Clone)]
-pub struct Admissible<A: Clone> {
-    pub value: A,
-    pub result: AdmissibilityResult,
+pub enum Admissible<A: Clone> {
+    /// The gate admitted the value.
+    Admitted {
+        /// The admitted value.
+        value: A,
+        /// The admitting result (its dissipation and verdict).
+        result: AdmissibilityResult,
+    },
+    /// The gate refused.
+    Refused {
+        /// The refusing result.
+        refusal: AdmissibilityResult,
+        /// The value the refusing arrow judged, kept for the record; none once the refusal crosses a bind.
+        witness: Option<A>,
+    },
 }
 
 impl<A: Clone> Admissible<A> {
     /// Monadic unit (η): lift a value — trivial self-transition is admissible.
     #[must_use]
     pub fn pure(value: A) -> Self {
-        Admissible {
+        Self::Admitted {
             value,
             result: kleisli_result_from_verdict(AdmissibilityVerdict::Accepted, 0.0, None),
         }
     }
 
-    /// Bind (short-circuit on inadmissible intermediate carriers).
+    /// The carrier of an arrow's judgement of `value`: admitted when `result` admits it, else refused with `value` as
+    /// its witness.
+    #[must_use]
+    pub fn judged(value: A, result: AdmissibilityResult) -> Self {
+        if result.is_admissible() {
+            Self::Admitted { value, result }
+        } else {
+            Self::Refused {
+                refusal: result,
+                witness: Some(value),
+            }
+        }
+    }
+
+    /// The gate result: the admitting result or the refusal.
+    #[must_use]
+    pub fn result(&self) -> &AdmissibilityResult {
+        match self {
+            Self::Admitted { result, .. } => result,
+            Self::Refused { refusal, .. } => refusal,
+        }
+    }
+
+    /// Whether the carrier is admitted.
+    #[must_use]
+    pub fn is_admissible(&self) -> bool {
+        matches!(self, Self::Admitted { .. })
+    }
+
+    /// The admitted value; none for a refusal.
+    #[must_use]
+    pub fn value(&self) -> Option<&A> {
+        match self {
+            Self::Admitted { value, .. } => Some(value),
+            Self::Refused { .. } => None,
+        }
+    }
+
+    /// The admitted value, owned; none for a refusal.
+    #[must_use]
+    pub fn into_value(self) -> Option<A> {
+        match self {
+            Self::Admitted { value, .. } => Some(value),
+            Self::Refused { .. } => None,
+        }
+    }
+
+    /// The witness of a refusal: the value its refusing arrow judged; none for an admitted carrier or a refusal
+    /// carried across a bind.
+    #[must_use]
+    pub fn witness(&self) -> Option<&A> {
+        match self {
+            Self::Admitted { .. } => None,
+            Self::Refused { witness, .. } => witness.as_ref(),
+        }
+    }
+
+    /// Bind: an admitted value is passed to `f`; a refusal is returned without calling `f`, carrying no witness of
+    /// another type.
     pub fn bind<B: Clone, F>(self, f: F) -> Admissible<B>
     where
         F: FnOnce(A) -> Admissible<B>,
     {
-        if !self.result.is_admissible() {
-            return Admissible {
-                value: f(self.value).value,
-                result: self.result,
-            };
+        match self {
+            Self::Admitted { value, .. } => f(value),
+            Self::Refused { refusal, .. } => Admissible::Refused {
+                refusal,
+                witness: None,
+            },
         }
-        f(self.value)
     }
 
+    /// Join: an admitted outer carrier is its inner carrier; an outer refusal stays a refusal, its witness the inner
+    /// carrier's admitted value or witness.
     #[must_use]
     pub fn join(nested: Admissible<Admissible<A>>) -> Admissible<A> {
-        if !nested.result.is_admissible() {
-            Admissible {
-                value: nested.value.value,
-                result: nested.result,
-            }
-        } else {
-            nested.value
+        match nested {
+            Admissible::Admitted { value, .. } => value,
+            Admissible::Refused { refusal, witness } => Self::Refused {
+                refusal,
+                witness: witness.and_then(|inner| match inner {
+                    Self::Admitted { value, .. } => Some(value),
+                    Self::Refused { witness, .. } => witness,
+                }),
+            },
         }
     }
 }
@@ -188,7 +265,7 @@ impl KleisliPipeline {
     {
         let mut current = Admissible::pure(initial);
         for arrow in arrows {
-            if !current.result.is_admissible() {
+            if !current.is_admissible() {
                 break;
             }
             current = current.bind(|state| arrow.run(state));
@@ -220,7 +297,7 @@ impl KleisliUnitEvaluator {
     /// Map a lifted carrier to REST-stable [`AdmissibilityVerdict`].
     #[must_use]
     pub fn verdict_for_lift<A: Clone>(&self, value: A) -> AdmissibilityVerdict {
-        self.lift(value).result.admissibility_verdict()
+        self.lift(value).result().admissibility_verdict()
     }
 
     /// Reflexive thermodynamic snapshot step (`AdmissibleN n s s` / `admissibleNRefl`).
@@ -261,14 +338,14 @@ pub fn gate_arrow_generic<A: Clone>(
 ) -> KleisliArrow<A, A> {
     KleisliArrow::new(name, move |state: A| {
         let (ok, dissipation, violation) = check(&state);
-        Admissible {
-            value: state,
-            result: kleisli_result_from_verdict(
+        Admissible::judged(
+            state,
+            kleisli_result_from_verdict(
                 kleisli_verdict_from_admissible(ok),
                 dissipation,
                 violation,
             ),
-        }
+        )
     })
 }
 
@@ -282,9 +359,9 @@ pub fn gate_arrow_canonical_transition(
     KleisliArrow::new(name, move |new_state: ThermodynamicStateSnapshot| {
         let outcome = canonical_transition_outcome(&old_state, &new_state, dt_s);
         let verdict = outcome.verdict();
-        Admissible {
-            value: new_state,
-            result: kleisli_result_from_verdict(
+        Admissible::judged(
+            new_state,
+            kleisli_result_from_verdict(
                 verdict,
                 outcome.dissipation as f32,
                 if verdict == AdmissibilityVerdict::Accepted {
@@ -293,7 +370,7 @@ pub fn gate_arrow_canonical_transition(
                     Some("canonical_transition_reject".into())
                 },
             ),
-        }
+        )
     })
 }
 
@@ -337,34 +414,36 @@ mod tests {
     #[test]
     fn admissible_pure_lift_is_admissible_with_zero_dissipation() {
         let carrier = Admissible::pure(42_i32);
-        assert!(carrier.result.is_admissible());
-        assert_eq!(carrier.value, 42);
-        assert_eq!(carrier.result.dissipation, 0.0);
-        assert!(carrier.result.violation.is_none());
+        assert!(carrier.result().is_admissible());
+        assert_eq!(carrier.value(), Some(&42));
+        assert_eq!(carrier.result().dissipation, 0.0);
+        assert!(carrier.result().violation.is_none());
     }
 
     #[test]
     fn admissible_bind_short_circuits_on_inadmissible_intermediate() {
-        let inadmissible = Admissible {
-            value: 7_i32,
-            result: AdmissibilityResult::from_verdict(
+        let inadmissible = Admissible::judged(
+            7_i32,
+            AdmissibilityResult::from_verdict(
                 AdmissibilityVerdict::Unknown,
                 -1.0,
                 Some("blocked".into()),
             ),
-        };
+        );
+        assert_eq!(inadmissible.witness(), Some(&7));
         let out = inadmissible.bind(|x| Admissible::pure(x * 10));
-        assert_eq!(out.value, 70);
-        assert!(!out.result.is_admissible());
-        assert_eq!(out.result.violation.as_deref(), Some("blocked"));
+        assert_eq!(out.value(), None, "a refusal reaches no later arrow");
+        assert_eq!(out.witness(), None);
+        assert!(!out.result().is_admissible());
+        assert_eq!(out.result().violation.as_deref(), Some("blocked"));
     }
 
     #[test]
     fn admissible_bind_chains_when_admissible() {
         let start = Admissible::pure(3_i32);
         let out = start.bind(|x| Admissible::pure(x + 4));
-        assert!(out.result.is_admissible());
-        assert_eq!(out.value, 7);
+        assert!(out.result().is_admissible());
+        assert_eq!(out.value(), Some(&7));
     }
 
     #[test]
@@ -372,24 +451,25 @@ mod tests {
         let inner = Admissible::pure("inner".to_string());
         let nested = Admissible::pure(inner);
         let flat = Admissible::join(nested);
-        assert!(flat.result.is_admissible());
-        assert_eq!(flat.value, "inner");
+        assert!(flat.result().is_admissible());
+        assert_eq!(flat.value().map(String::as_str), Some("inner"));
     }
 
     #[test]
     fn admissible_join_short_circuits_on_inadmissible_outer() {
         let inner = Admissible::pure(99_i32);
-        let nested = Admissible {
-            value: inner,
-            result: AdmissibilityResult::from_verdict(
+        let nested = Admissible::judged(
+            inner,
+            AdmissibilityResult::from_verdict(
                 AdmissibilityVerdict::Unknown,
                 0.0,
                 Some("outer_fail".into()),
             ),
-        };
+        );
         let flat = Admissible::join(nested);
-        assert!(!flat.result.is_admissible());
-        assert_eq!(flat.value, 99);
+        assert!(!flat.result().is_admissible());
+        assert_eq!(flat.value(), None);
+        assert_eq!(flat.witness(), Some(&99));
     }
 
     #[test]
@@ -401,27 +481,29 @@ mod tests {
         );
         assert_eq!(composed.name, "inc_then_double");
         let out = composed.run(5);
-        assert!(out.result.is_admissible());
-        assert_eq!(out.value, 12);
+        assert!(out.result().is_admissible());
+        assert_eq!(out.value(), Some(&12));
     }
 
     #[test]
     fn kleisli_compose_pair_short_circuits_when_first_arrow_fails() {
         let fail_then_pure = kleisli_compose_pair(
-            |_x: i32| Admissible {
-                value: 0,
-                result: AdmissibilityResult::from_verdict(
-                    AdmissibilityVerdict::Unknown,
-                    -1.0,
-                    Some("first_fail".into()),
-                ),
+            |_x: i32| {
+                Admissible::judged(
+                    0,
+                    AdmissibilityResult::from_verdict(
+                        AdmissibilityVerdict::Unknown,
+                        -1.0,
+                        Some("first_fail".into()),
+                    ),
+                )
             },
             |y: i32| Admissible::pure(y + 100),
             "fail_then_pure",
         );
         let out = fail_then_pure.run(1);
-        assert!(!out.result.is_admissible());
-        assert_eq!(out.value, 100);
+        assert!(!out.result().is_admissible());
+        assert_eq!(out.value(), None, "the second arrow never runs");
     }
 
     #[test]
@@ -432,8 +514,13 @@ mod tests {
             (false, -2.0, Some("reject".into()))
         });
         let seq = pipe.run_sequence(1, &[&ok, &bad, &ok]);
-        assert!(!seq.result.is_admissible());
-        assert_eq!(seq.value, 1);
+        assert!(!seq.result().is_admissible());
+        assert_eq!(seq.value(), None);
+        assert_eq!(
+            seq.witness(),
+            Some(&1),
+            "the refusing arrow's judged value is its witness"
+        );
     }
 
     #[test]
@@ -442,8 +529,8 @@ mod tests {
         assert_eq!(eval.catalog_id(), KleisliUnitEvaluator::CATALOG_ID);
         assert_eq!(eval.gate_family(), "kleisli_admissibility_unit");
         let lifted = eval.lift(2.5_f64);
-        assert!(lifted.result.is_admissible());
-        assert_eq!(lifted.value, 2.5);
+        assert!(lifted.result().is_admissible());
+        assert_eq!(lifted.value(), Some(&2.5));
         assert_eq!(
             eval.verdict_for_lift(2.5_f64),
             AdmissibilityVerdict::Accepted
@@ -516,8 +603,8 @@ mod tests {
             }
         });
         let ok = arrow.run(std::f64::consts::PI);
-        assert!(ok.result.is_admissible());
-        assert_eq!(ok.value, std::f64::consts::PI);
+        assert!(ok.result().is_admissible());
+        assert_eq!(ok.value(), Some(&std::f64::consts::PI));
     }
 
     #[test]
@@ -530,12 +617,12 @@ mod tests {
             }
         });
         let bad = arrow.run(-1.0_f64);
-        assert!(!bad.result.is_admissible());
+        assert!(!bad.result().is_admissible());
         assert_eq!(
-            bad.result.admissibility_verdict(),
+            bad.result().admissibility_verdict(),
             AdmissibilityVerdict::Unknown
         );
-        assert_eq!(bad.result.violation.as_deref(), Some("non_positive"));
+        assert_eq!(bad.result().violation.as_deref(), Some("non_positive"));
     }
 
     #[test]
@@ -555,14 +642,14 @@ mod tests {
         let dt = 28.0 * 24.0 * 3600.0;
         let arrow = gate_arrow_canonical_transition("hydration_step", old, dt);
         let out = arrow.run(new);
-        assert!(out.result.is_admissible());
+        assert!(out.result().is_admissible());
         assert_eq!(
-            out.result.admissibility_verdict(),
+            out.result().admissibility_verdict(),
             AdmissibilityVerdict::Accepted
         );
-        assert!(out.result.violation.is_none());
+        assert!(out.result().violation.is_none());
         let expected = canonical_transition_outcome(&old, &new, dt);
-        assert!((out.result.dissipation - expected.dissipation as f32).abs() < 1e-3);
+        assert!((out.result().dissipation - expected.dissipation as f32).abs() < 1e-3);
     }
 
     #[test]
@@ -578,13 +665,13 @@ mod tests {
         let dt = 1.0;
         let arrow = gate_arrow_canonical_transition("extent_guard", old, dt);
         let out = arrow.run(new);
-        assert!(!out.result.is_admissible());
+        assert!(!out.result().is_admissible());
         assert_eq!(
-            out.result.violation.as_deref(),
+            out.result().violation.as_deref(),
             Some("canonical_transition_reject")
         );
         let outcome = canonical_transition_outcome(&old, &new, dt);
-        assert_eq!(out.result.admissibility_verdict(), outcome.verdict());
+        assert_eq!(out.result().admissibility_verdict(), outcome.verdict());
         assert_ne!(outcome.verdict(), AdmissibilityVerdict::Accepted);
     }
 
@@ -606,7 +693,7 @@ mod tests {
         let arrow = gate_arrow_canonical_transition("material_step", old, dt);
         let out = arrow.run(new);
         let routed = canonical_transition_outcome(&old, &new, dt);
-        assert_eq!(out.result.admissibility_verdict(), routed.verdict());
+        assert_eq!(out.result().admissibility_verdict(), routed.verdict());
         assert!(TRANSITION_TOLERANCE.is_finite());
     }
 
@@ -706,27 +793,28 @@ mod tests {
         let pipe = KleisliPipeline::new("ok_chain");
         let ok = gate_arrow_generic("noop_ok", |_x: &i32| (true, 0.0, None));
         let seq = pipe.run_sequence(5, &[&ok, &ok]);
-        assert!(seq.result.is_admissible());
-        assert_eq!(seq.value, 5);
-        assert_eq!(seq.result.dissipation, 0.0);
+        assert!(seq.result().is_admissible());
+        assert_eq!(seq.value(), Some(&5));
+        assert_eq!(seq.result().dissipation, 0.0);
     }
 
     #[test]
     fn admissible_join_short_circuits_on_inadmissible_inner() {
-        let inner = Admissible {
-            value: 42_i32,
-            result: AdmissibilityResult::from_verdict(
+        let inner = Admissible::judged(
+            42_i32,
+            AdmissibilityResult::from_verdict(
                 AdmissibilityVerdict::Unknown,
                 2.0,
                 Some("inner_blocked".into()),
             ),
-        };
+        );
         let nested = Admissible::pure(inner);
         let flat = Admissible::join(nested);
-        assert!(!flat.result.is_admissible());
-        assert_eq!(flat.value, 42);
-        assert_eq!(flat.result.dissipation, 2.0);
-        assert_eq!(flat.result.violation.as_deref(), Some("inner_blocked"));
+        assert!(!flat.result().is_admissible());
+        assert_eq!(flat.value(), None);
+        assert_eq!(flat.witness(), Some(&42));
+        assert_eq!(flat.result().dissipation, 2.0);
+        assert_eq!(flat.result().violation.as_deref(), Some("inner_blocked"));
     }
 
     #[test]
@@ -749,10 +837,10 @@ mod tests {
         let arrow = gate_arrow_canonical_transition("strength_guard", old, dt);
         let out = arrow.run(new);
         let outcome = canonical_transition_outcome(&old, &new, dt);
-        assert_eq!(out.result.admissibility_verdict(), outcome.verdict());
+        assert_eq!(out.result().admissibility_verdict(), outcome.verdict());
         assert_ne!(outcome.verdict(), AdmissibilityVerdict::Accepted);
         assert_eq!(
-            out.result.violation.as_deref(),
+            out.result().violation.as_deref(),
             Some("canonical_transition_reject")
         );
     }
@@ -761,9 +849,9 @@ mod tests {
     fn gate_arrow_generic_propagates_dissipation_on_admit() {
         let arrow = gate_arrow_generic("thermal_sink", |_x: &f64| (true, 3.5, None));
         let out = arrow.run(2.0_f64);
-        assert!(out.result.is_admissible());
-        assert_eq!(out.result.dissipation, 3.5);
-        assert_eq!(out.value, 2.0);
+        assert!(out.result().is_admissible());
+        assert_eq!(out.result().dissipation, 3.5);
+        assert_eq!(out.value(), Some(&2.0));
     }
 
     #[test]
@@ -775,10 +863,11 @@ mod tests {
             "dissipation_then_identity",
         );
         let out = composed.run(std::f64::consts::E);
-        assert!(out.result.is_admissible());
-        assert_eq!(out.value, std::f64::consts::E);
+        assert!(out.result().is_admissible());
+        assert_eq!(out.value(), Some(&std::f64::consts::E));
         assert_eq!(
-            out.result.dissipation, 0.0,
+            out.result().dissipation,
+            0.0,
             "bind replaces intermediate result when second arrow is pure"
         );
     }
