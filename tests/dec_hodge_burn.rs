@@ -5,7 +5,7 @@
 use approx::assert_abs_diff_eq;
 use burn::tensor::{Data, Shape, Tensor};
 use burn_ndarray::{NdArray, NdArrayDevice};
-use umst_manifold::dec::exact_twin::{
+use umst_manifold::dec::backend_free_integer_dec::{
     canonical_tetrahedron_complex, flip_edge_orientation, witness_dd_zero, DdZeroWitness,
 };
 use umst_manifold::dec::hodge_burn::{

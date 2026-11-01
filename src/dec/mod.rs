@@ -5,5 +5,5 @@
 //! Integer incidence twin and metric Hodge star on Burn tensors, checked against
 //! the backend-free operators of DEC-OPERATORS-PURE.
 
-pub mod exact_twin;
+pub mod backend_free_integer_dec;
 pub mod hodge_burn;
