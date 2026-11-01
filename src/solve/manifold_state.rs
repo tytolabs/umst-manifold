@@ -21,9 +21,10 @@ pub struct RotationState {
 impl RotationState {
     /// Retract a tangent increment `dθ` (same as group multiply for SO(2)).
     pub fn retract(self, delta: Rational) -> Result<Self, ManifoldStateRefusal> {
-        if delta < Rational::new(-314159265, 100_000_000).expect("pi")
-            || Rational::new(314159265, 100_000_000).expect("pi") < delta
-        {
+        let pi = Rational::new(314_159_265, 100_000_000)
+            .map_err(|_| ManifoldStateRefusal::StepTooLarge)?;
+        let neg_pi = pi.checked_neg().map_err(|_| ManifoldStateRefusal::StepTooLarge)?;
+        if delta < neg_pi || pi < delta {
             return Err(ManifoldStateRefusal::StepTooLarge);
         }
         Ok(Self {
