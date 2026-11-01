@@ -15,11 +15,12 @@ use ordered_float::NotNan;
 use umst_manifold::solve::{
     solve_then_sensitivity, AdjointRefuse, ForwardSolve, ImplicitModel, ImplicitSensitivity,
 };
+use umst_manifold::solve::implicit_adjoint::sensitivity_at;
 use umst_math::solve_combinator::{
     CombinatorRefuse, EnergyBudget, FixedJouleMeter, ProblemProgressWindow, ProblemTolerance,
     StrategyRung, UnfoldStop,
 };
-use umst_math::solve_kleisli::{nested_unfold, Nested, NestedRefuse};
+use umst_math::solve_kleisli::{nested_unfold, Converged, Nested, NestedRefuse};
 
 type B = Autodiff<NdArray<f64>>;
 
@@ -223,6 +224,21 @@ fn a_singular_jacobian_is_refused() {
         &NdArrayDevice::default(),
     );
     assert_eq!(out, Err(AdjointRefuse::SingularJacobian { column: 0 }));
+}
+
+#[test]
+fn an_uncertified_converged_witness_is_refused() {
+    let unit = Ok(Converged::unit(vec![0.8761]));
+    let out = sensitivity_at::<B, _, _>(
+        &unit,
+        &ImplicitModel {
+            theta: &THETA,
+            residual: residual_t,
+            target: component(0),
+        },
+        &NdArrayDevice::default(),
+    );
+    assert_eq!(out, Err(AdjointRefuse::Uncertified));
 }
 
 #[test]

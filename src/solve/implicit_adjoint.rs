@@ -198,6 +198,23 @@ where
     })
 }
 
+/// Adjoint sensitivity at a converged composite (including certificate refusals).
+///
+/// Production callers use [`solve_then_sensitivity`]; tests reach [`AdjointRefuse::Uncertified`]
+/// through this entry when the composite carries no tolerance chain.
+pub fn sensitivity_at<B, R, J>(
+    state: &Nested<Vec<f64>>,
+    model: &ImplicitModel<'_, R, J>,
+    device: &B::Device,
+) -> Result<ImplicitSensitivity, AdjointRefuse>
+where
+    B: AutodiffBackend,
+    R: Fn(Tensor<B, 1>, Tensor<B, 1>) -> Tensor<B, 1>,
+    J: Fn(Tensor<B, 1>) -> Tensor<B, 1>,
+{
+    implicit_sensitivity(state, model, device)
+}
+
 /// The only public route to a sensitivity: the Kleisli composite of the forward solve and
 /// the adjoint, [`nested_unfold`] under
 /// its own sub-meter, then [`implicit_sensitivity`] at its converged state.

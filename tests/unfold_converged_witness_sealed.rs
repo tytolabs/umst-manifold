@@ -11,6 +11,7 @@ use burn::tensor::Tensor;
 use burn_ndarray::{NdArray, NdArrayDevice};
 use ordered_float::NotNan;
 use umst_manifold::solve::{solve_then_sensitivity, AdjointRefuse, ForwardSolve, ImplicitModel};
+use umst_manifold::solve::implicit_adjoint::sensitivity_at;
 use umst_math::solve_combinator::{
     CombinatorRefuse, EnergyBudget, FixedJouleMeter, ProblemProgressWindow, ProblemTolerance,
     StrategyRung, UnfoldStop,
@@ -95,12 +96,18 @@ where
 
 #[test]
 fn a_state_no_solve_produced_carries_no_certificate() {
-    // The exact root of u³ + 1.5u − 2 is near 0.8761; a unit state there was never solved.
     let unit = Converged::unit(vec![0.8761]);
     assert!(unit.chain().links().is_empty());
-    // The adjoint is reachable only through solve_then_sensitivity (the compile_fail
-    // doctest of umst_manifold::solve::implicit_adjoint pins that), so this state has no
-    // route to a sensitivity.
+    let out = sensitivity_at::<B, _, _>(
+        &Ok(unit),
+        &ImplicitModel {
+            theta: &THETA,
+            residual: residual_t,
+            target: |u: Tensor<B, 1>| u,
+        },
+        &NdArrayDevice::default(),
+    );
+    assert_eq!(out, Err(AdjointRefuse::Uncertified));
 }
 
 #[test]
