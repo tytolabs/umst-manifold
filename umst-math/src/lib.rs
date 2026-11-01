@@ -82,6 +82,10 @@ pub mod solver_refusal;
 pub mod solve_combinator;
 /// Nested solves composed as Kleisli arrows under `unfold`: budget shares, sub-meters, tolerance chain.
 pub mod solve_kleisli;
+pub mod solve_reversible_step;
+pub mod solve_strategy;
+pub mod solve_variational_sweep;
+pub mod solve_vector_residual;
 /// n_unknowns is escalation evidence for unfold, not a stop.
 pub mod problem_size_escalation;
 /// CG stall window: median gap between strict residual improvements.

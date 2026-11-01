@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: MIT
 pub mod ai;
+pub mod autodiff_bridge;
 pub mod constants;
 pub mod constants_registry;
 #[cfg(feature = "math-constants")]

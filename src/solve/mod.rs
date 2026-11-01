@@ -11,8 +11,10 @@ pub mod combinator_posture;
 pub mod control_flow_iterate_budget;
 pub mod dissipation_step;
 pub mod implicit_adjoint;
+pub mod manifold_state;
 pub mod package_energy_meter;
 pub mod scalar_residual_unfold;
+pub mod tensor_state_certificate;
 
 pub use calibration_fit::{calibrate, CalibrationModel, CalibrationRefuse};
 pub use cap_migration::{CapMigrationDisposition, CapMigrationSite, CAP_MIGRATION_SITES};
