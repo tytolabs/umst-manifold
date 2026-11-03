@@ -22,6 +22,8 @@ use umst_gate::{
     core_gate, gate, AdmissibilityResponse, ConjunctVerdict, CoreGateOutcome, GateRejectReason,
 };
 
+use umst_web::InformationalResponse;
+
 /// Default complexity weight λ in `𝒟_web_int`.
 pub const DEFAULT_COMPLEXITY_WEIGHT: f64 = 1.0;
 
@@ -143,35 +145,12 @@ impl WebTransitionWitness {
     }
 }
 
-/// Gate-checkable informational constitutive response (Core `gate<R>` input).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WebConstitutiveResponse {
-    /// ΔIntentFidelity leg.
-    pub intent_fidelity: f64,
-    /// ΔComplexityCost leg.
-    pub complexity_cost: f64,
-    /// Landauer rendering cost leg.
-    pub landauer_rendering: f64,
-    /// Complexity weight λ.
-    pub complexity_weight: f64,
-    /// Landauer weight μ.
-    pub landauer_weight: f64,
-}
-
-impl AdmissibilityResponse for WebConstitutiveResponse {
-    fn dissipation(&self) -> f64 {
-        self.intent_fidelity
-    }
-
-    fn power_input(&self) -> f64 {
-        self.complexity_weight * self.complexity_cost
-            + self.landauer_weight * self.landauer_rendering
-    }
-}
+/// Gate-checkable informational constitutive response — typed adapter to canonical [`InformationalResponse`].
+pub type WebConstitutiveResponse = InformationalResponse;
 
 impl From<WebConstitutiveQuantities> for WebConstitutiveResponse {
     fn from(q: WebConstitutiveQuantities) -> Self {
-        Self {
+        InformationalResponse {
             intent_fidelity: q.intent_fidelity,
             complexity_cost: q.complexity_cost,
             landauer_rendering: q.landauer_rendering,
