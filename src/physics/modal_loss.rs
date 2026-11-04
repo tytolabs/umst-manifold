@@ -1,38 +1,152 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Modal loss factor from element strain-energy weighting and impact-sound modal sums.
+//! Modal loss factor from element strain-energy weighting, the impact sound as a damped modal sum, its band
+//! energies, and the modal dissipation on the passive route.
 //!
-//! For one mode with element strain energies `U_e` and element loss factors `eta_e >= 0`,
-//! the modal loss factor is the energy-weighted average
-//! `eta_r = sum(eta_e U_e) / sum(U_e)`. The impact sound pressure uses that factor in the
-//! modal sum `p(t) = sum_r a_r exp(-eta_r omega_r t / 2) sin(omega_r t)`.
+//! For one mode with element strain energies `U_e >= 0` and element loss factors `eta_e >= 0`, the modal loss
+//! factor is the energy-weighted mean `eta_r = sum(eta_e U_e) / sum(U_e)`, so it lies in `[min eta_e, max eta_e]`.
+//! The impact sound pressure is the modal sum `p(t) = sum_r a_r exp(-eta_r omega_r t / 2) sin(omega_r t)`. Its
+//! energy `int_0^inf p^2 dt` has the closed form [`impact_sound_energy`]: with `s = (eta_r omega_r + eta_q omega_q)
+//! / 2` each pair of modes contributes `a_r a_q / 2 [s / (s^2 + (omega_r - omega_q)^2) - s / (s^2 + (omega_r +
+//! omega_q)^2)]`, from `int_0^inf exp(-s t) cos(c t) dt = s / (s^2 + c^2)`. The energy of a band is the energy of
+//! the sub-sum of the modes whose frequency falls in it, so a mode's damping orders the band energies.
 //!
-//! Fractional-octave band edges for impact-sound analysis (`lo_hz`, `hi_hz`, `per_octave`);
-//! `step_hz` is the Goertzel bin spacing for spectral stepping on that layout.
+//! The modal energy envelope decays as `exp(-eta_r omega_r t)`, so the dissipation `D = eta_r omega_r E_r` is the
+//! rate of its loss and is non-negative for admissible inputs: the passive route of the `transition` case
+//! (`ConvexPhiDissipation.gsmCartridge_passive_secondLaw`), with a linear viscous phi per mode. A violation is a
+//! typed [`ModalLossRefusal`], never a zero, a clamp or a NaN.
 
+use crate::physics::solvers::finite_cell::real;
 use crate::physics::PhysicsError;
 
-/// Lowest band edge (Hz) for the pinned fractional-octave impact-sound layout.
-pub const IMPACT_SOUND_BANDS_LO_HZ: f64 = 300.0;
-/// Highest band edge (Hz) for the pinned fractional-octave impact-sound layout.
-pub const IMPACT_SOUND_BANDS_HI_HZ: f64 = 2400.0;
-/// Bands per octave for the pinned fractional-octave impact-sound layout.
-pub const IMPACT_SOUND_BANDS_PER_OCTAVE: f64 = 6.0;
-/// Goertzel bin spacing (Hz) for the pinned impact-sound spectral layout.
-pub const IMPACT_SOUND_BANDS_STEP_HZ: f64 = 10.0;
-
-/// Number of fractional-octave bands between [`IMPACT_SOUND_BANDS_LO_HZ`] and [`IMPACT_SOUND_BANDS_HI_HZ`].
-#[must_use]
-pub fn impact_sound_band_count() -> usize {
-    ((IMPACT_SOUND_BANDS_HI_HZ / IMPACT_SOUND_BANDS_LO_HZ).log2() * IMPACT_SOUND_BANDS_PER_OCTAVE)
-        .round() as usize
+/// A fractional-octave band layout: band `b` covers `[lo_hz 2^(b / per_octave), lo_hz 2^((b + 1) / per_octave))`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImpactSoundBands {
+    /// Lowest band edge (Hz).
+    pub lo_hz: f64,
+    /// Highest band edge (Hz).
+    pub hi_hz: f64,
+    /// Bands per octave.
+    pub per_octave: f64,
+    /// Goertzel bin spacing (Hz) of the spectral stepping on this layout.
+    pub step_hz: f64,
 }
 
-/// Goertzel bin count for the pinned band span (matches the pinned impact-sound spectral stepping).
+impl ImpactSoundBands {
+    /// Number of bands between [`Self::lo_hz`] and [`Self::hi_hz`].
+    #[must_use]
+    pub fn band_count(&self) -> usize {
+        ((self.hi_hz / self.lo_hz).log2() * self.per_octave).round() as usize
+    }
+
+    /// The band holding frequency `f_hz`, or `None` outside `[lo_hz, hi_hz)` or for a non-finite frequency. The
+    /// index is `floor(per_octave log2(f / lo))`, the assignment of the impact signature's Goertzel bins.
+    #[must_use]
+    pub fn band_of_hz(&self, f_hz: f64) -> Option<usize> {
+        if !f_hz.is_finite() || f_hz < self.lo_hz || f_hz >= self.hi_hz {
+            return None;
+        }
+        let b = ((f_hz / self.lo_hz).log2() * self.per_octave).floor() as usize;
+        (b < self.band_count()).then_some(b)
+    }
+
+    /// Goertzel bin count over the band span at [`Self::step_hz`].
+    #[must_use]
+    pub fn spectral_bin_count(&self) -> usize {
+        ((self.hi_hz - self.lo_hz) / self.step_hz).ceil() as usize + 1
+    }
+}
+
+/// Lowest band edge (Hz) of the pinned impact-sound layout (Policy: the band default of the impact signature).
+pub const IMPACT_SOUND_BANDS_LO_HZ: f64 = 300.0;
+/// Highest band edge (Hz) of the pinned impact-sound layout (Policy: the band default of the impact signature).
+pub const IMPACT_SOUND_BANDS_HI_HZ: f64 = 2400.0;
+/// Bands per octave of the pinned impact-sound layout (Policy: the band default of the impact signature).
+pub const IMPACT_SOUND_BANDS_PER_OCTAVE: f64 = 6.0;
+/// Goertzel bin spacing (Hz) of the pinned impact-sound layout (Policy: the band default of the impact signature).
+pub const IMPACT_SOUND_BANDS_STEP_HZ: f64 = 10.0;
+
+/// The pinned impact-sound band layout, equal field by field to the impact signature's band default.
+pub const IMPACT_SOUND_BANDS: ImpactSoundBands = ImpactSoundBands {
+    lo_hz: IMPACT_SOUND_BANDS_LO_HZ,
+    hi_hz: IMPACT_SOUND_BANDS_HI_HZ,
+    per_octave: IMPACT_SOUND_BANDS_PER_OCTAVE,
+    step_hz: IMPACT_SOUND_BANDS_STEP_HZ,
+};
+
+/// Number of bands of [`IMPACT_SOUND_BANDS`].
+#[must_use]
+pub fn impact_sound_band_count() -> usize {
+    IMPACT_SOUND_BANDS.band_count()
+}
+
+/// Goertzel bin count of [`IMPACT_SOUND_BANDS`].
 #[must_use]
 pub fn impact_spectral_bin_count_for_band_layout() -> usize {
-    let span = IMPACT_SOUND_BANDS_HI_HZ - IMPACT_SOUND_BANDS_LO_HZ;
-    (span / IMPACT_SOUND_BANDS_STEP_HZ).ceil() as usize + 1
+    IMPACT_SOUND_BANDS.spectral_bin_count()
+}
+
+/// A refusal of the modal loss, impact-sound and dissipation functions, naming the offending input.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModalLossRefusal {
+    /// The loss factor and strain energy slices differ in length.
+    LengthMismatch {
+        /// Number of element loss factors.
+        eta: usize,
+        /// Number of element strain energies.
+        energy: usize,
+    },
+    /// A loss factor is negative: the dissipation it implies would be negative.
+    NegativeLossFactor {
+        /// Index of the element or mode.
+        index: usize,
+        /// The refused value.
+        value: f64,
+    },
+    /// An element strain energy is negative.
+    NegativeStrainEnergy {
+        /// Index of the element.
+        index: usize,
+    },
+    /// Every element strain energy is zero (or there is no element): the weighted mean is undefined.
+    NoStrainEnergy,
+    /// An input is NaN or infinite.
+    NonFinite {
+        /// Index of the element or mode.
+        index: usize,
+        /// Which input.
+        what: &'static str,
+    },
+    /// A mode's circular frequency is not positive.
+    NonPositiveFrequency {
+        /// Index of the mode.
+        index: usize,
+    },
+    /// A mode with zero loss factor rings forever, so its energy is unbounded.
+    UndampedMode {
+        /// Index of the mode.
+        index: usize,
+    },
+    /// The time of a pressure sample is NaN or infinite.
+    NonFiniteTime,
+    /// A modal energy is negative.
+    NegativeModalEnergy,
+}
+
+impl core::fmt::Display for ModalLossRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "modal_loss refused: {self:?}")
+    }
+}
+
+impl std::error::Error for ModalLossRefusal {}
+
+impl From<ModalLossRefusal> for PhysicsError {
+    fn from(r: ModalLossRefusal) -> Self {
+        PhysicsError::Domain {
+            detail: r.to_string(),
+        }
+    }
 }
 
 /// One damped mode in the impact-sound modal sum.
@@ -42,98 +156,187 @@ pub struct ImpactSoundMode {
     pub amplitude: f64,
     /// Circular frequency `omega_r` [rad/s].
     pub omega_rad_s: f64,
-    /// Modal loss factor `eta_r` (non-negative after [`modal_loss_factor_by_strain_energy`]).
+    /// Modal loss factor `eta_r`, from [`modal_loss_factor_by_strain_energy`].
     pub eta: f64,
 }
 
-/// Refuse when any element loss factor is negative or non-finite.
-pub fn refuse_negative_element_loss_factor(eta_e: &[f64]) -> Result<(), PhysicsError> {
-    if eta_e.iter().any(|&e| !e.is_finite() || e < 0.0) {
-        return Err(PhysicsError::Domain {
-            detail: "modal_loss: element loss factor eta_e must be finite and >= 0".into(),
-        });
+fn finite(index: usize, what: &'static str, v: f64) -> Result<f64, ModalLossRefusal> {
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(ModalLossRefusal::NonFinite { index, what })
     }
+}
+
+fn loss_factor(index: usize, eta: f64) -> Result<f64, ModalLossRefusal> {
+    let eta = finite(index, "loss factor", eta)?;
+    if eta < 0.0 {
+        return Err(ModalLossRefusal::NegativeLossFactor { index, value: eta });
+    }
+    Ok(eta)
+}
+
+fn admitted_mode(index: usize, m: &ImpactSoundMode) -> Result<(), ModalLossRefusal> {
+    finite(index, "amplitude", m.amplitude)?;
+    if finite(index, "circular frequency", m.omega_rad_s)? <= 0.0 {
+        return Err(ModalLossRefusal::NonPositiveFrequency { index });
+    }
+    loss_factor(index, m.eta)?;
     Ok(())
+}
+
+/// Refuse when any element loss factor is negative or non-finite.
+///
+/// # Errors
+///
+/// [`ModalLossRefusal::NonFinite`] or [`ModalLossRefusal::NegativeLossFactor`] naming the first offending index.
+pub fn refuse_negative_element_loss_factor(eta_e: &[f64]) -> Result<(), ModalLossRefusal> {
+    eta_e
+        .iter()
+        .enumerate()
+        .try_for_each(|(i, &e)| loss_factor(i, e).map(|_| ()))
 }
 
 /// Modal loss factor `eta_r = sum(eta_e U_e) / sum(U_e)` for one mode.
 ///
-/// Refuses negative or non-finite `eta_e`, negative or non-finite `U_e`, length mismatch, or `sum(U_e) <= 0`.
-pub fn modal_loss_factor_by_strain_energy(eta_e: &[f64], u_e: &[f64]) -> Result<f64, PhysicsError> {
-    let _layout = impact_spectral_bin_count_for_band_layout();
+/// # Errors
+///
+/// A [`ModalLossRefusal`] for a length mismatch, a negative or non-finite `eta_e` or `U_e`, or `sum(U_e) = 0`.
+pub fn modal_loss_factor_by_strain_energy(
+    eta_e: &[f64],
+    u_e: &[f64],
+) -> Result<f64, ModalLossRefusal> {
     if eta_e.len() != u_e.len() {
-        return Err(PhysicsError::BufferLength {
-            context: "modal_loss_factor_by_strain_energy",
-            expected: eta_e.len(),
-            got: u_e.len(),
+        return Err(ModalLossRefusal::LengthMismatch {
+            eta: eta_e.len(),
+            energy: u_e.len(),
         });
     }
     refuse_negative_element_loss_factor(eta_e)?;
     let mut sum_u = 0.0_f64;
     let mut sum_eta_u = 0.0_f64;
-    for (&eta, &u) in eta_e.iter().zip(u_e.iter()) {
-        if !u.is_finite() || u < 0.0 {
-            return Err(PhysicsError::Domain {
-                detail: "modal_loss: element strain energy U_e must be finite and >= 0".into(),
-            });
+    for (i, (&eta, &u)) in eta_e.iter().zip(u_e).enumerate() {
+        if finite(i, "strain energy", u)? < 0.0 {
+            return Err(ModalLossRefusal::NegativeStrainEnergy { index: i });
         }
         sum_u += u;
         sum_eta_u += eta * u;
     }
     if sum_u <= 0.0 {
-        return Err(PhysicsError::Domain {
-            detail: "modal_loss: sum(U_e) must be positive for modal loss factor".into(),
-        });
+        return Err(ModalLossRefusal::NoStrainEnergy);
     }
     Ok(sum_eta_u / sum_u)
 }
 
-/// Impact sound pressure at time `t_s` from damped modal superposition.
-#[must_use]
-pub fn impact_sound_pressure_at(modes: &[ImpactSoundMode], t_s: f64) -> f64 {
-    let _bands = impact_sound_band_count();
-    if !t_s.is_finite() {
-        return f64::NAN;
-    }
-    modes
-        .iter()
-        .map(|m| {
-            if !m.amplitude.is_finite() || !m.omega_rad_s.is_finite() || !m.eta.is_finite() {
-                return 0.0;
-            }
-            let damp = (-0.5 * m.eta * m.omega_rad_s * t_s).exp();
-            m.amplitude * damp * (m.omega_rad_s * t_s).sin()
-        })
-        .sum()
-}
-
-/// Mean-square pressure over `[0, t_end_s]` by uniform sampling (passive dissipation witness).
-#[must_use]
-pub fn impact_sound_mean_square_pressure(
+/// Impact sound pressure at time `t_s` from the damped modal sum.
+///
+/// # Errors
+///
+/// [`ModalLossRefusal::NonFiniteTime`] for a non-finite time, or the refusal of the first ill-formed mode.
+pub fn impact_sound_pressure_at(
     modes: &[ImpactSoundMode],
-    t_end_s: f64,
-    samples: usize,
-) -> f64 {
-    if !(t_end_s.is_finite() && t_end_s > 0.0) || samples < 2 {
-        return f64::NAN;
+    t_s: f64,
+) -> Result<f64, ModalLossRefusal> {
+    if !t_s.is_finite() {
+        return Err(ModalLossRefusal::NonFiniteTime);
     }
-    let dt = t_end_s / (samples - 1) as f64;
-    let mut acc = 0.0_f64;
-    for i in 0..samples {
-        let t = dt * i as f64;
-        let p = impact_sound_pressure_at(modes, t);
-        acc += p * p;
-    }
-    let ms = acc / samples as f64;
-    let _dissipation = modal_dissipation_power(0.0, 0.0, ms);
-    ms
+    modes.iter().enumerate().try_fold(0.0_f64, |acc, (i, m)| {
+        admitted_mode(i, m)?;
+        let damp = (-(m.eta * m.omega_rad_s * t_s) / real(2)).exp();
+        Ok(acc + m.amplitude * damp * (m.omega_rad_s * t_s).sin())
+    })
 }
 
-/// Instantaneous modal dissipation power proxy `D = eta_r * omega_r * E_r` (non-negative when inputs are admissible).
-#[must_use]
-pub fn modal_dissipation_power(eta_r: f64, omega_rad_s: f64, modal_energy_j: f64) -> f64 {
-    if eta_r < 0.0 || omega_rad_s < 0.0 || modal_energy_j < 0.0 {
-        return f64::NAN;
+/// The energy `int_0^inf p(t)^2 dt` of the modal sum over the modes named by `members`, in closed form.
+fn energy_of(modes: &[ImpactSoundMode], members: &[usize]) -> f64 {
+    let mut e = 0.0_f64;
+    for &r in members {
+        for &q in members {
+            let (mr, mq) = (&modes[r], &modes[q]);
+            let s = (mr.eta * mr.omega_rad_s + mq.eta * mq.omega_rad_s) / real(2);
+            let dm = mr.omega_rad_s - mq.omega_rad_s;
+            let sm = mr.omega_rad_s + mq.omega_rad_s;
+            e += mr.amplitude * mq.amplitude * (s / (s * s + dm * dm) - s / (s * s + sm * sm))
+                / real(2);
+        }
     }
-    eta_r * omega_rad_s * modal_energy_j
+    e
+}
+
+fn admitted_damped(modes: &[ImpactSoundMode]) -> Result<(), ModalLossRefusal> {
+    modes.iter().enumerate().try_for_each(|(i, m)| {
+        admitted_mode(i, m)?;
+        if m.eta == 0.0 {
+            return Err(ModalLossRefusal::UndampedMode { index: i });
+        }
+        Ok(())
+    })
+}
+
+/// The energy `int_0^inf p(t)^2 dt` of the impact sound, in closed form over every pair of modes.
+///
+/// # Errors
+///
+/// The refusal of the first ill-formed mode, or [`ModalLossRefusal::UndampedMode`] for a mode with `eta = 0`.
+pub fn impact_sound_energy(modes: &[ImpactSoundMode]) -> Result<f64, ModalLossRefusal> {
+    admitted_damped(modes)?;
+    let all: Vec<usize> = (0..modes.len()).collect();
+    Ok(energy_of(modes, &all))
+}
+
+/// Band energies of the impact sound over a band layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImpactBandEnergies {
+    /// Energy of each band: the closed-form energy of the sub-sum of the modes whose frequency falls in it.
+    pub bands: Vec<f64>,
+    /// Indices of the modes whose frequency lies outside the layout, named rather than dropped.
+    pub outside_modes: Vec<usize>,
+}
+
+/// The band energies of the impact sound over `layout`: each mode joins the band of `omega_r / 2 pi`, and each
+/// band carries the closed-form energy of its modes, so at equal amplitude the less damped mode's band is louder.
+///
+/// # Errors
+///
+/// The refusal of the first ill-formed mode, or [`ModalLossRefusal::UndampedMode`] for a mode with `eta = 0`.
+pub fn impact_sound_band_energies(
+    modes: &[ImpactSoundMode],
+    layout: &ImpactSoundBands,
+) -> Result<ImpactBandEnergies, ModalLossRefusal> {
+    admitted_damped(modes)?;
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); layout.band_count()];
+    let mut outside_modes = Vec::new();
+    for (i, m) in modes.iter().enumerate() {
+        match layout.band_of_hz(m.omega_rad_s / (real(2) * std::f64::consts::PI)) {
+            Some(b) => members[b].push(i),
+            None => outside_modes.push(i),
+        }
+    }
+    let bands = members.iter().map(|ms| energy_of(modes, ms)).collect();
+    Ok(ImpactBandEnergies {
+        bands,
+        outside_modes,
+    })
+}
+
+/// Modal dissipation power `D = eta_r omega_r E_r`, the decay rate of the modal energy envelope
+/// `E_r exp(-eta_r omega_r t)`; non-negative on admitted inputs (passive route).
+///
+/// # Errors
+///
+/// [`ModalLossRefusal::NegativeLossFactor`], [`ModalLossRefusal::NonPositiveFrequency`],
+/// [`ModalLossRefusal::NegativeModalEnergy`] or [`ModalLossRefusal::NonFinite`].
+pub fn modal_dissipation_power(
+    eta_r: f64,
+    omega_rad_s: f64,
+    modal_energy_j: f64,
+) -> Result<f64, ModalLossRefusal> {
+    let eta = loss_factor(0, eta_r)?;
+    if finite(0, "circular frequency", omega_rad_s)? <= 0.0 {
+        return Err(ModalLossRefusal::NonPositiveFrequency { index: 0 });
+    }
+    if finite(0, "modal energy", modal_energy_j)? < 0.0 {
+        return Err(ModalLossRefusal::NegativeModalEnergy);
+    }
+    Ok(eta * omega_rad_s * modal_energy_j)
 }

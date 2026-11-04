@@ -1,86 +1,225 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! PB-B9: modal loss factor by element strain energy and impact-sound modal sum.
+//! PB-B9: the modal loss factor by element strain energy, the impact sound as a damped modal sum, its
+//! band energies over the pinned fractional-octave layout, and the passive modal dissipation.
 
 use umst_manifold::physics::modal_loss::{
-    impact_sound_band_count, impact_sound_mean_square_pressure, impact_sound_pressure_at,
-    modal_dissipation_power, modal_loss_factor_by_strain_energy, ImpactSoundMode,
+    impact_sound_band_energies, impact_sound_energy, impact_sound_pressure_at,
+    modal_dissipation_power, modal_loss_factor_by_strain_energy, ImpactSoundMode, ModalLossRefusal,
+    IMPACT_SOUND_BANDS,
 };
-use umst_manifold::physics::PhysicsError;
 
-#[test]
-fn impact_sound_band_count_matches_fractional_octave_layout() {
-    // Pinned fractional-octave impact-sound layout: 300–2400 Hz, 6 bands/octave.
-    let expected = ((2400.0_f64 / 300.0_f64).log2() * 6.0_f64).round() as usize;
-    assert_eq!(impact_sound_band_count(), expected);
+/// Relative tolerance of a weighted mean of a handful of terms: a few rounding steps of f64 (Policy).
+const MEAN_RTOL: f64 = 16.0 * f64::EPSILON;
+/// Relative tolerance of the trapezoid at 64 samples a period against the closed form (Policy: the rule's
+/// error term (omega dt)^2 / 12 is below it, and p(0)^2 has zero slope, so the end correction vanishes).
+const QUADRATURE_RTOL: f64 = 1e-3;
+
+fn mode_at_hz(amplitude: f64, f_hz: f64, eta: f64) -> ImpactSoundMode {
+    ImpactSoundMode {
+        amplitude,
+        omega_rad_s: 2.0 * std::f64::consts::PI * f_hz,
+        eta,
+    }
+}
+
+/// The centre frequency of band `b` of the pinned layout, on the geometric scale of its edges.
+fn band_centre_hz(b: usize) -> f64 {
+    let l = IMPACT_SOUND_BANDS;
+    l.lo_hz * ((b as f64 + 0.5) / l.per_octave).exp2()
 }
 
 #[test]
-fn modal_loss_factor_uniform_eta_equals_eta() {
+fn uniform_element_loss_factor_returns_itself() {
     let eta = 0.042_f64;
     let eta_e = vec![eta; 4];
     let u_e = vec![1.0, 2.0, 3.0, 4.0];
     let eta_r = modal_loss_factor_by_strain_energy(&eta_e, &u_e).expect("uniform eta");
-    assert!((eta_r - eta).abs() < 1e-12, "eta_r={eta_r} eta={eta}");
+    assert!(
+        (eta_r - eta).abs() <= MEAN_RTOL * eta,
+        "eta_r={eta_r} eta={eta}"
+    );
 }
 
 #[test]
-fn modal_loss_factor_lies_between_min_and_max_eta() {
+fn modal_loss_factor_lies_between_the_element_extremes() {
     let eta_e = vec![0.01, 0.05, 0.12, 0.03];
     let u_e = vec![2.0, 5.0, 1.0, 8.0];
-    let eta_r = modal_loss_factor_by_strain_energy(&eta_e, &u_e).expect("weighted average");
-    let min_eta = eta_e.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_eta = eta_e.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    assert!(eta_r >= min_eta - 1e-12);
-    assert!(eta_r <= max_eta + 1e-12);
-    assert!(eta_r >= 0.0);
+    let eta_r = modal_loss_factor_by_strain_energy(&eta_e, &u_e).expect("weighted mean");
+    let lo = eta_e.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = eta_e.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        eta_r >= lo && eta_r <= hi && eta_r >= 0.0,
+        "eta_r={eta_r} not in [{lo}, {hi}]"
+    );
+    // The weight moves the mean: all energy in the stiffest-loss element returns its factor.
+    let eta_one =
+        modal_loss_factor_by_strain_energy(&eta_e, &[0.0, 0.0, 1.0, 0.0]).expect("one element");
+    assert_eq!(eta_one, 0.12);
 }
 
 #[test]
-fn negative_element_loss_factor_is_refused() {
+fn negative_element_loss_factor_is_refused_with_its_index() {
     let err =
         modal_loss_factor_by_strain_energy(&[0.1, -0.01], &[1.0, 1.0]).expect_err("negative eta_e");
-    assert!(matches!(err, PhysicsError::Domain { .. }));
+    assert!(
+        matches!(err, ModalLossRefusal::NegativeLossFactor { index: 1, .. }),
+        "{err:?}"
+    );
 }
 
 #[test]
-fn zero_total_strain_energy_is_refused() {
-    let err =
+fn ill_formed_strain_energies_are_refused() {
+    let zero =
         modal_loss_factor_by_strain_energy(&[0.1, 0.2], &[0.0, 0.0]).expect_err("sum U_e = 0");
-    assert!(matches!(err, PhysicsError::Domain { .. }));
-}
-
-#[test]
-fn impact_sound_modal_sum_uses_modal_loss_in_decay() {
-    let omega = 2.0 * std::f64::consts::PI * 800.0;
-    let low_damp = ImpactSoundMode {
-        amplitude: 1.0,
-        omega_rad_s: omega,
-        eta: 0.01,
-    };
-    let high_damp = ImpactSoundMode {
-        amplitude: 1.0,
-        omega_rad_s: omega,
-        eta: 0.2,
-    };
-    let t_late = 0.02;
-    let p_low = impact_sound_pressure_at(&[low_damp], t_late).abs();
-    let p_high = impact_sound_pressure_at(&[high_damp], t_late).abs();
+    assert!(matches!(zero, ModalLossRefusal::NoStrainEnergy), "{zero:?}");
+    let nan =
+        modal_loss_factor_by_strain_energy(&[0.1, 0.2], &[1.0, f64::NAN]).expect_err("NaN U_e");
     assert!(
-        p_high < p_low,
-        "higher eta_r must damp faster: |p_high|={p_high} |p_low|={p_low}"
+        matches!(nan, ModalLossRefusal::NonFinite { index: 1, .. }),
+        "{nan:?}"
     );
-    let ms_low = impact_sound_mean_square_pressure(&[low_damp], 0.05, 512);
-    let ms_high = impact_sound_mean_square_pressure(&[high_damp], 0.05, 512);
+    let neg =
+        modal_loss_factor_by_strain_energy(&[0.1, 0.2], &[1.0, -1.0]).expect_err("negative U_e");
     assert!(
-        ms_high < ms_low,
-        "mean-square pressure must drop with higher modal loss: ms_high={ms_high} ms_low={ms_low}"
+        matches!(neg, ModalLossRefusal::NegativeStrainEnergy { index: 1 }),
+        "{neg:?}"
+    );
+    let len = modal_loss_factor_by_strain_energy(&[0.1], &[1.0, 1.0]).expect_err("length mismatch");
+    assert!(
+        matches!(len, ModalLossRefusal::LengthMismatch { eta: 1, energy: 2 }),
+        "{len:?}"
     );
 }
 
 #[test]
-fn modal_dissipation_power_is_nonnegative_for_admissible_inputs() {
+fn band_layout_edges_close_on_the_top_edge() {
+    let l = IMPACT_SOUND_BANDS;
+    let n = l.band_count();
+    assert!(n > 0);
+    let top = l.lo_hz * (n as f64 / l.per_octave).exp2();
+    assert!(
+        (top - l.hi_hz).abs() <= MEAN_RTOL * l.hi_hz,
+        "top edge {top} against {}",
+        l.hi_hz
+    );
+    assert_eq!(l.band_of_hz(l.lo_hz), Some(0));
+    assert_eq!(l.band_of_hz(band_centre_hz(n - 1)), Some(n - 1));
+    assert_eq!(l.band_of_hz(l.hi_hz), None);
+    assert_eq!(l.band_of_hz(l.lo_hz / 2.0), None);
+}
+
+#[test]
+fn closed_form_energy_matches_a_resolved_quadrature() {
+    let modes = [mode_at_hz(1.0, 800.0, 0.05), mode_at_hz(0.6, 900.0, 0.03)];
+    let exact = impact_sound_energy(&modes).expect("damped modes");
+    // Trapezoid over 40 decay times of the slower mode at 64 samples per period of the faster one.
+    let beta_min = modes
+        .iter()
+        .map(|m| m.eta * m.omega_rad_s)
+        .fold(f64::INFINITY, f64::min);
+    let omega_max = modes.iter().map(|m| m.omega_rad_s).fold(0.0, f64::max);
+    let t_end = 40.0 / beta_min;
+    let dt = 2.0 * std::f64::consts::PI / omega_max / 64.0;
+    let n = (t_end / dt).ceil() as usize;
+    let mut acc = 0.0;
+    for k in 0..=n {
+        let p = impact_sound_pressure_at(&modes, k as f64 * dt).expect("finite");
+        let w = if k == 0 || k == n { 0.5 } else { 1.0 };
+        acc += w * p * p;
+    }
+    let quad = acc * dt;
+    assert!(
+        (quad - exact).abs() <= QUADRATURE_RTOL * exact,
+        "quadrature {quad} against closed form {exact}"
+    );
+}
+
+#[test]
+fn band_energies_follow_the_modal_damping() {
+    let l = IMPACT_SOUND_BANDS;
+    let (b_lo, b_hi) = (4_usize, 5_usize);
+    let (f_lo, f_hi) = (band_centre_hz(b_lo), band_centre_hz(b_hi));
+    let light = 0.01;
+    let heavy = 0.2;
+    // The lightly damped mode rings longer, so its band carries more energy at equal amplitude.
+    let a = impact_sound_band_energies(
+        &[mode_at_hz(1.0, f_lo, heavy), mode_at_hz(1.0, f_hi, light)],
+        &l,
+    )
+    .expect("in-layout modes");
+    assert!(a.bands[b_hi] > a.bands[b_lo], "{:?}", a.bands);
+    // Swapping the damping swaps the order: the order is the damping's, not the band's.
+    let b = impact_sound_band_energies(
+        &[mode_at_hz(1.0, f_lo, light), mode_at_hz(1.0, f_hi, heavy)],
+        &l,
+    )
+    .expect("in-layout modes");
+    assert!(b.bands[b_lo] > b.bands[b_hi], "{:?}", b.bands);
+    // Every other band is silent, nothing falls outside, and the bands sum to the band-wise energies.
+    assert!(a.outside_modes.is_empty());
+    let silent: f64 = a
+        .bands
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != b_lo && *i != b_hi)
+        .map(|(_, e)| *e)
+        .sum();
+    assert_eq!(silent, 0.0);
+    let solo = impact_sound_energy(&[mode_at_hz(1.0, f_hi, light)]).expect("one mode");
+    assert_eq!(a.bands[b_hi], solo);
+    // A mode above the layout is named, not dropped.
+    let c =
+        impact_sound_band_energies(&[mode_at_hz(1.0, l.hi_hz * 2.0, light)], &l).expect("outside");
+    assert_eq!(c.outside_modes, vec![0]);
+}
+
+#[test]
+fn ill_formed_modes_are_refused_never_zeroed() {
+    let undamped = impact_sound_energy(&[mode_at_hz(1.0, 800.0, 0.0)]).expect_err("eta = 0");
+    assert!(
+        matches!(undamped, ModalLossRefusal::UndampedMode { index: 0 }),
+        "{undamped:?}"
+    );
+    let nan = impact_sound_pressure_at(&[mode_at_hz(f64::NAN, 800.0, 0.05)], 0.01)
+        .expect_err("NaN amplitude");
+    assert!(
+        matches!(nan, ModalLossRefusal::NonFinite { index: 0, .. }),
+        "{nan:?}"
+    );
+    let neg =
+        impact_sound_pressure_at(&[mode_at_hz(1.0, 800.0, -0.05)], 0.01).expect_err("negative eta");
+    assert!(
+        matches!(neg, ModalLossRefusal::NegativeLossFactor { index: 0, .. }),
+        "{neg:?}"
+    );
+    let t =
+        impact_sound_pressure_at(&[mode_at_hz(1.0, 800.0, 0.05)], f64::NAN).expect_err("NaN time");
+    assert!(matches!(t, ModalLossRefusal::NonFiniteTime), "{t:?}");
+}
+
+#[test]
+fn modal_dissipation_is_non_negative_and_refuses_violations() {
     let eta_r = modal_loss_factor_by_strain_energy(&[0.02, 0.08], &[3.0, 1.0]).expect("eta_r");
-    let d = modal_dissipation_power(eta_r, 500.0, 0.25);
+    let d = modal_dissipation_power(eta_r, 500.0, 0.25).expect("admissible");
     assert!(d >= 0.0 && d.is_finite());
+    // D is the decay rate of the modal energy envelope exp(-eta omega t): E(0) - E(t) > 0 for t > 0.
+    let (omega, e0, t) = (500.0, 0.25, 1e-3);
+    let e_t = e0 * (-eta_r * omega * t).exp();
+    assert!(
+        e0 - e_t > 0.0 && (e0 - e_t) <= d * t,
+        "envelope loss {} against D t {}",
+        e0 - e_t,
+        d * t
+    );
+    let err = modal_dissipation_power(-0.01, 500.0, 0.25).expect_err("negative eta");
+    assert!(
+        matches!(err, ModalLossRefusal::NegativeLossFactor { .. }),
+        "{err:?}"
+    );
+    let err = modal_dissipation_power(0.01, 500.0, -0.25).expect_err("negative energy");
+    assert!(
+        matches!(err, ModalLossRefusal::NegativeModalEnergy),
+        "{err:?}"
+    );
 }
