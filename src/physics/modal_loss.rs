@@ -11,13 +11,17 @@
 //! omega_q)^2)]`, from `int_0^inf exp(-s t) cos(c t) dt = s / (s^2 + c^2)`. The energy of a band is the energy of
 //! the sub-sum of the modes whose frequency falls in it, so a mode's damping orders the band energies.
 //!
-//! The modal energy envelope decays as `exp(-eta_r omega_r t)`, so the dissipation `D = eta_r omega_r E_r` is the
-//! rate of its loss and is non-negative for admissible inputs: the passive route of the `transition` case
-//! (`ConvexPhiDissipation.gsmCartridge_passive_secondLaw`), with a linear viscous phi per mode. A violation is a
-//! typed [`ModalLossRefusal`], never a zero, a clamp or a NaN.
+//! The modal dissipation is computed on the passive route of the `transition` case
+//! (`ConvexPhiDissipation.gsmCartridge_passive_secondLaw`): a mass-normalised mode carries the linear viscous
+//! potential `phi(v) = c v^2 / 2` with `c = eta_r omega_r`, built as an umst-cartridge-api [`PassivePhi`] (convex,
+//! `phi(0) = 0`, so its dissipation `<dphi(v), v> = c v^2` is non-negative), and evaluated at the cycle-mean square
+//! rate `<v^2> = E_r`. Its value equals the decay rate `eta_r omega_r E_r` of the envelope `E_r exp(-eta_r omega_r
+//! t)`. A coefficient the potential refuses, or a dissipation that leaves the finite range, is a typed
+//! [`ModalLossRefusal`], never a zero, a clamp or a NaN.
 
 use crate::physics::solvers::finite_cell::real;
 use crate::physics::PhysicsError;
+use umst_cartridge_api::convex_phi::{ConvexPhiEvalError, PassivePhi, PassivePhiBuildError};
 
 /// A fractional-octave band layout: band `b` covers `[lo_hz 2^(b / per_octave), lo_hz 2^((b + 1) / per_octave))`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -131,6 +135,11 @@ pub enum ModalLossRefusal {
     NonFiniteTime,
     /// A modal energy is negative.
     NegativeModalEnergy,
+    /// The mode's viscous potential is not passive: its coefficient `eta_r omega_r` is not a finite non-negative
+    /// number.
+    PotentialRefused(PassivePhiBuildError),
+    /// The passive potential's dissipation at the mode's rate leaves the finite range.
+    DissipationRefused(ConvexPhiEvalError),
 }
 
 impl core::fmt::Display for ModalLossRefusal {
@@ -319,13 +328,17 @@ pub fn impact_sound_band_energies(
     })
 }
 
-/// Modal dissipation power `D = eta_r omega_r E_r`, the decay rate of the modal energy envelope
-/// `E_r exp(-eta_r omega_r t)`; non-negative on admitted inputs (passive route).
+/// Modal dissipation power on the passive route: the dissipation of the viscous [`PassivePhi`]
+/// `phi(v) = eta_r omega_r v^2 / 2` of a mass-normalised mode at its cycle-mean square rate `<v^2> = E_r`, equal to
+/// the decay rate `eta_r omega_r E_r` of the envelope `E_r exp(-eta_r omega_r t)` and non-negative by convexity
+/// with `phi(0) = 0`.
 ///
 /// # Errors
 ///
 /// [`ModalLossRefusal::NegativeLossFactor`], [`ModalLossRefusal::NonPositiveFrequency`],
-/// [`ModalLossRefusal::NegativeModalEnergy`] or [`ModalLossRefusal::NonFinite`].
+/// [`ModalLossRefusal::NegativeModalEnergy`] or [`ModalLossRefusal::NonFinite`] for an inadmissible input,
+/// [`ModalLossRefusal::PotentialRefused`] when the potential's coefficient is not finite, and
+/// [`ModalLossRefusal::DissipationRefused`] when the dissipation leaves the finite range.
 pub fn modal_dissipation_power(
     eta_r: f64,
     omega_rad_s: f64,
@@ -338,5 +351,10 @@ pub fn modal_dissipation_power(
     if finite(0, "modal energy", modal_energy_j)? < 0.0 {
         return Err(ModalLossRefusal::NegativeModalEnergy);
     }
-    Ok(eta * omega_rad_s * modal_energy_j)
+    // the viscous modal force c v with loss factor eta = 2 zeta at resonance is c = eta omega on a mass-normalised
+    // mode, whose energy E = v^2 / 2 + omega^2 q^2 / 2 gives the cycle-mean square rate <v^2> = E
+    let c = eta * omega_rad_s;
+    let phi = PassivePhi::quad(1, &[c / real(2)]).map_err(ModalLossRefusal::PotentialRefused)?;
+    phi.dissipation(&[modal_energy_j.sqrt()])
+        .map_err(ModalLossRefusal::DissipationRefused)
 }

@@ -220,6 +220,30 @@ fn modal_dissipation_is_non_negative_and_refuses_violations() {
         e0 - e_t,
         d * t
     );
+    // The passive route and the envelope's closed form agree: the route rounds four times (c, sqrt, the subgradient
+    // and the pairing), the closed form twice, so the relative gap is below (1 + eps/2)^6 - 1 < 4 eps.
+    for (eta, omega, e) in [
+        (eta_r, 500.0, 0.25),
+        (0.003, 2.0e4, 7.5),
+        (0.5, 1.0, 1.0e-9),
+    ] {
+        let closed = eta * omega * e;
+        let route = modal_dissipation_power(eta, omega, e).expect("admissible");
+        assert!(
+            (route - closed).abs() <= 4.0 * f64::EPSILON * closed,
+            "route {route} against closed form {closed}"
+        );
+    }
+    assert_eq!(modal_dissipation_power(eta_r, 500.0, 0.0), Ok(0.0));
+    // eta omega E past the binary64 range: the bare product admitted an infinite power; the passive route refuses it.
+    let err = modal_dissipation_power(1.0, f64::MAX, 4.0).expect_err("non-finite power");
+    assert!(
+        matches!(
+            err,
+            ModalLossRefusal::PotentialRefused(_) | ModalLossRefusal::DissipationRefused(_)
+        ),
+        "{err:?}"
+    );
     let err = modal_dissipation_power(-0.01, 500.0, 0.25).expect_err("negative eta");
     assert!(
         matches!(err, ModalLossRefusal::NegativeLossFactor { .. }),
