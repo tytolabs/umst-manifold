@@ -32,7 +32,7 @@ pub mod mechanics_solve_port;
 pub mod hertz_contact;
 pub use hertz_contact::{HertzImpactOutcome, HertzImpactParams};
 pub mod modal_loss;
-pub use modal_loss::ImpactSoundMode;
+pub use modal_loss::{ImpactBandEnergies, ImpactSoundBands, ImpactSoundMode, ModalLossRefusal};
 
 /// Production keeper for the crate-root Hertz sphere-plane surface (PB-B10).
 ///
