@@ -345,6 +345,11 @@ path = "tests/verification/thmc_coupled_lattice_parity.rs"
 required-features = ["thmc-coupled"]
 
 [[test]]
+name = "thmc_shrinkage_from_cement_rows"
+path = "tests/thmc_shrinkage_from_cement_rows.rs"
+required-features = ["thmc-coupled"]
+
+[[test]]
 name = "prabhu_gate_route_timing"
 path = "tests/verification/prabhu_gate_route_timing.rs"
 
