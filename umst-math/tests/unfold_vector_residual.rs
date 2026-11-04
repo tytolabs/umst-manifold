@@ -1,27 +1,124 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Cell UNFOLD-VECTOR-RESIDUAL-INTERVAL.
+//! Cell UNFOLD-VECTOR-RESIDUAL-INTERVAL: the norm enclosures hold the exact norms, the max norm is a maximum and
+//! a scalar residual stands beside its vector only inside the enclosure of the norm it names.
 
-use umst_math::exact::Rational;
-use umst_math::solve_vector_residual::VectorResidualInterval;
+use ordered_float::NotNan;
+use umst_math::exact::{Enclosure, Measured, Rational};
+use umst_math::solve_vector_residual::{ResidualNorm, VectorResidual, VectorResidualRefusal};
 
-#[test]
-fn norm_enclosure_contains_sum_of_squares() {
-    let r = VectorResidualInterval::from_components(vec![
-        Rational::new(3, 1).expect("3"),
-        Rational::new(4, 1).expect("4"),
-    ])
-    .expect("vec");
-    let lo = r.norm_sq_enclosure().lo();
-    let hi = r.norm_sq_enclosure().hi();
-    let exact = Rational::int(25);
-    assert!(lo <= exact && exact <= hi, "lo={lo} hi={hi}");
+fn r(n: i128, d: i128) -> Rational {
+    Rational::new(n, d).expect("rational")
+}
+
+fn nn(x: f64) -> NotNan<f64> {
+    NotNan::new(x).expect("finite")
 }
 
 #[test]
-fn scalar_enclosure_sits_beside_vector() {
-    let r = VectorResidualInterval::from_components(vec![Rational::new(1, 2).expect("half")])
-        .expect("vec");
-    let scalar = r.scalar_enclosure();
-    assert!(scalar.lo() <= Rational::new(1, 2).expect("half"));
+fn a_three_four_residual_has_norm_five_and_max_four() {
+    let v = VectorResidual::from_exact(&[r(3, 1), r(-4, 1)]).expect("vector");
+    assert_eq!(v.norm_sq_enclosure(), Enclosure::point(r(25, 1)));
+    assert_eq!(v.norm_enclosure(), Enclosure::point(r(5, 1)));
+    assert_eq!(v.max_abs_enclosure(), Enclosure::point(r(4, 1)));
+}
+
+#[test]
+fn the_euclidean_enclosure_holds_the_exact_norm_and_is_tight_on_the_grid() {
+    // ‖(1, 1)‖₂ = √2: the enclosure is one grid step wide and its ends square to either side of 2.
+    let v = VectorResidual::from_exact(&[r(1, 1), r(1, 1)]).expect("vector");
+    let e = v.norm_enclosure();
+    let two = r(2, 1);
+    assert!(e.lo().checked_mul(e.lo()).expect("lo²") <= two);
+    assert!(two <= e.hi().checked_mul(e.hi()).expect("hi²"));
+    assert_eq!(e.width().expect("width"), r(1, umst_math::exact::SCALE));
+}
+
+#[test]
+fn norm_enclosures_hold_the_exact_norms_over_a_grid_of_vectors() {
+    let entries = [r(-7, 3), r(-1, 2), r(0, 1), r(1, 5), r(9, 4)];
+    for &a in &entries {
+        for &b in &entries {
+            for &c in &entries {
+                let v = VectorResidual::from_exact(&[a, b, c]).expect("vector");
+                let sq = [a, b, c]
+                    .iter()
+                    .try_fold(Rational::int(0), |acc, x| {
+                        acc.checked_add(x.checked_mul(*x)?)
+                    })
+                    .expect("Σ");
+                assert!(v.norm_sq_enclosure().contains(sq));
+                let n = v.norm_enclosure();
+                assert!(
+                    n.lo().checked_mul(n.lo()).expect("lo²") <= sq
+                        && sq <= n.hi().checked_mul(n.hi()).expect("hi²")
+                );
+                let max = [a, b, c]
+                    .iter()
+                    .map(|x| {
+                        if x.is_negative() {
+                            x.checked_neg().expect("neg")
+                        } else {
+                            *x
+                        }
+                    })
+                    .fold(Rational::int(0), Rational::max);
+                assert!(v.max_abs_enclosure().contains(max));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_measured_component_straddling_zero_contributes_from_zero() {
+    let v = VectorResidual::from_measured(&[Measured::new(0.0, 0.5), Measured::new(3.0, 0.0)])
+        .expect("vector");
+    assert_eq!(
+        v.max_abs_enclosure(),
+        Enclosure::new(r(3, 1), r(3, 1)).expect("max")
+    );
+    assert_eq!(v.norm_sq_enclosure().lo(), r(9, 1));
+    assert_eq!(v.norm_sq_enclosure().hi(), r(37, 4));
+}
+
+#[test]
+fn the_scalar_residual_stands_beside_the_norm_it_names() {
+    let v = VectorResidual::from_exact(&[r(3, 1), r(4, 1)]).expect("vector");
+    assert_eq!(
+        v.beside(nn(5.0), ResidualNorm::Euclidean)
+            .expect("2-norm")
+            .enclosure(),
+        Enclosure::point(r(5, 1))
+    );
+    assert_eq!(
+        v.beside(nn(4.0), ResidualNorm::Max).expect("max").norm(),
+        ResidualNorm::Max
+    );
+    // A max-norm scalar claimed as the Euclidean norm, and a sum-of-magnitudes scalar claimed as the max norm.
+    assert!(matches!(
+        v.beside(nn(4.0), ResidualNorm::Euclidean),
+        Err(VectorResidualRefusal::ScalarOutsideEnclosure {
+            norm: ResidualNorm::Euclidean,
+            ..
+        })
+    ));
+    assert!(matches!(
+        v.beside(nn(7.0), ResidualNorm::Max),
+        Err(VectorResidualRefusal::ScalarOutsideEnclosure {
+            norm: ResidualNorm::Max,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn degenerate_inputs_are_typed_refusals() {
+    assert_eq!(
+        VectorResidual::from_exact(&[]),
+        Err(VectorResidualRefusal::Empty)
+    );
+    assert!(matches!(
+        VectorResidual::from_measured(&[Measured::new(f64::INFINITY, 0.0)]),
+        Err(VectorResidualRefusal::NotFinite(_))
+    ));
 }
