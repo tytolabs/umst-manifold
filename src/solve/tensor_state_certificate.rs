@@ -212,7 +212,7 @@ pub fn certificate_at_converged<B: Backend>(
         .map(|(i, v)| lift(v, Some(i)))
         .collect::<Result<Vec<_>, _>>()?;
     let residual = VectorResidual::from_exact(&problem.residual(&x)?)?;
-    let residual_norm_hi = residual.enclosure_of(norm).hi();
+    let residual_norm_hi = residual.enclosure_of(norm)?.hi();
     if tolerance < residual_norm_hi {
         return Err(TensorCertificateRefusal::ExactResidualAboveTolerance {
             residual: residual_norm_hi,

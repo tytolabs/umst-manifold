@@ -40,6 +40,9 @@ pub enum CombinatorRefuse {
     /// A step's own nested solve, adjoint or admissibility gate refused; the caller that
     /// built the step carries the typed cause.
     StepRefused,
+    /// The scalar residual is not the norm of its residual vector (a signed or mis-normed residual would meet any
+    /// tolerance from below).
+    ResidualNotItsNorm(crate::solve_vector_residual::VectorResidualRefusal),
 }
 
 /// Remaining energy, set by the operator or the problem. Never a compiled cap.

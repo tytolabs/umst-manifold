@@ -63,12 +63,12 @@ pub enum ResidualNorm {
     Max,
 }
 
-/// A vector residual with enclosures of its squared norm, Euclidean norm and max norm.
+/// A vector residual with enclosures of its Euclidean norm and max norm, read through [`Self::enclosure_of`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VectorResidual {
-    components: Vec<Enclosure>,
-    norm_sq: Enclosure,
-    norm: Enclosure,
+    /// The Euclidean enclosure, or the arithmetic refusal its squares met: a float component read exactly can carry a
+    /// denominator whose square leaves `i128`, and the max norm still stands without squares.
+    norm: Result<Enclosure, VectorResidualRefusal>,
     max_abs: Enclosure,
 }
 
@@ -112,6 +112,18 @@ fn grid_sqrt_ceil(x: Rational) -> Result<Rational, VectorResidualRefusal> {
     Ok(Rational::new(root, SCALE)?)
 }
 
+/// `‖r‖₂` enclosed from `Σ rᵢ²` (interval squares) by grid square roots rounded outward.
+fn euclidean_enclosure(components: &[Enclosure]) -> Result<Enclosure, VectorResidualRefusal> {
+    let mut norm_sq = Enclosure::point(Rational::int(0));
+    for c in components {
+        norm_sq = norm_sq.add(c.square()?)?;
+    }
+    Ok(Enclosure::new(
+        grid_sqrt_floor(norm_sq.lo())?,
+        grid_sqrt_ceil(norm_sq.hi())?,
+    )?)
+}
+
 impl VectorResidual {
     /// Enclose a residual whose components are given as enclosures.
     ///
@@ -121,23 +133,15 @@ impl VectorResidual {
         if components.is_empty() {
             return Err(VectorResidualRefusal::Empty);
         }
-        let zero = Enclosure::point(Rational::int(0));
-        let mut norm_sq = zero;
         let mut max_lo = Rational::int(0);
         let mut max_hi = Rational::int(0);
         for c in &components {
-            norm_sq = norm_sq.add(c.square()?)?;
             let a = abs_enclosure(*c)?;
             max_lo = max_lo.max(a.lo());
             max_hi = max_hi.max(a.hi());
         }
-        let norm = Enclosure::new(
-            grid_sqrt_floor(norm_sq.lo())?,
-            grid_sqrt_ceil(norm_sq.hi())?,
-        )?;
+        let norm = euclidean_enclosure(&components);
         Ok(Self {
-            components,
-            norm_sq,
             norm,
             max_abs: Enclosure::new(max_lo, max_hi)?,
         })
@@ -161,31 +165,14 @@ impl VectorResidual {
         Self::from_enclosures(enclosed.map_err(VectorResidualRefusal::NotFinite)?)
     }
 
-    /// The component enclosures.
-    pub fn components(&self) -> &[Enclosure] {
-        &self.components
-    }
-
-    /// Enclosure of `Σ rᵢ²`.
-    pub fn norm_sq_enclosure(&self) -> Enclosure {
-        self.norm_sq
-    }
-
-    /// Enclosure of `‖r‖₂`.
-    pub fn norm_enclosure(&self) -> Enclosure {
-        self.norm
-    }
-
-    /// Enclosure of `‖r‖∞`.
-    pub fn max_abs_enclosure(&self) -> Enclosure {
-        self.max_abs
-    }
-
-    /// Enclosure of the named norm.
-    pub fn enclosure_of(&self, norm: ResidualNorm) -> Enclosure {
+    /// Enclosure of the named norm: `‖r‖₂` or `‖r‖∞`.
+    ///
+    /// # Errors
+    /// The arithmetic refusal the squares of the Euclidean norm met; the max norm always stands.
+    pub fn enclosure_of(&self, norm: ResidualNorm) -> Result<Enclosure, VectorResidualRefusal> {
         match norm {
             ResidualNorm::Euclidean => self.norm,
-            ResidualNorm::Max => self.max_abs,
+            ResidualNorm::Max => Ok(self.max_abs),
         }
     }
 
@@ -203,7 +190,7 @@ impl VectorResidual {
         let read = Measured::new(scalar.into_inner(), 0.0)
             .enclose()
             .map_err(VectorResidualRefusal::NotFinite)?;
-        let enclosure = self.enclosure_of(norm);
+        let enclosure = self.enclosure_of(norm)?;
         if !(enclosure.contains(read.lo()) && enclosure.contains(read.hi())) {
             return Err(VectorResidualRefusal::ScalarOutsideEnclosure {
                 scalar: read.lo(),
@@ -211,11 +198,7 @@ impl VectorResidual {
                 enclosure,
             });
         }
-        Ok(ScalarBesideVector {
-            scalar,
-            norm,
-            enclosure,
-        })
+        Ok(ScalarBesideVector { scalar })
     }
 }
 
@@ -223,23 +206,11 @@ impl VectorResidual {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScalarBesideVector {
     scalar: NotNan<f64>,
-    norm: ResidualNorm,
-    enclosure: Enclosure,
 }
 
 impl ScalarBesideVector {
     /// The scalar residual the unfold decides on.
     pub fn scalar(&self) -> NotNan<f64> {
         self.scalar
-    }
-
-    /// The norm it was admitted as.
-    pub fn norm(&self) -> ResidualNorm {
-        self.norm
-    }
-
-    /// The enclosure of that norm, which holds the scalar.
-    pub fn enclosure(&self) -> Enclosure {
-        self.enclosure
     }
 }

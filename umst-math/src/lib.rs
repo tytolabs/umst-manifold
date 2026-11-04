@@ -149,6 +149,10 @@ pub use solve_kleisli::{
     nested_unfold, Converged, Nested, NestedRefuse, NestedSpend, SpendLedger, SubMeter,
     SumEnclosure, ToleranceChain,
 };
+/// The vector residual beside the unfold's scalar residual: its norms' rational enclosures and the admitted scalar.
+pub use solve_vector_residual::{
+    ResidualNorm, ScalarBesideVector, VectorResidual, VectorResidualRefusal,
+};
 /// CG stall window from the Lanczos spectrum of a CG coefficient trace.
 pub use cg_spectral_window::{CgCoeff, SpectralWindow, SpectralWindowRefuse};
 /// Profile matrices, their `L D Lᵀ` factor, and the definiteness and inertia certificates it carries.
