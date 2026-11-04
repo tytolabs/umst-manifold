@@ -8,6 +8,7 @@ pub mod constants_registry;
 pub use constants::landauer_bit_energy_joules;
 pub use constants_registry::GroundedConst;
 pub mod core;
+pub mod dec;
 #[cfg(feature = "design-query")]
 pub mod design;
 pub mod embodied;
