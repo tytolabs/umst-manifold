@@ -10,7 +10,7 @@ use ordered_float::NotNan;
 use umst_math::exact::Measured;
 use umst_math::{
     unfold, CombinatorRefuse, ResidualNorm, SolveOutcome, StepEnergyMeter, StrategyRung,
-    UnfoldStop, VectorResidual,
+    UnfoldStop, VectorResidual, VectorResidualRefusal,
 };
 
 /// Run a scalar fixed-point map until converge / stall / budget via the shared unfold combinator.
@@ -28,10 +28,11 @@ where
     // vector, so a signed residual that would meet any tolerance from below is a typed refusal
     let residual_of = |x: &f64| {
         let r = NotNan::new(residual(*x)?).map_err(|_| CombinatorRefuse::NonFiniteQuantity)?;
-        VectorResidual::from_measured(&[Measured::new(r.into_inner(), 0.0)])
-            .and_then(|v| v.beside(r, ResidualNorm::Max))
-            .map(|admitted| admitted.scalar())
-            .map_err(CombinatorRefuse::ResidualNotItsNorm)
+        let admit = |r: NotNan<f64>| -> Result<NotNan<f64>, VectorResidualRefusal> {
+            let vector = VectorResidual::from_measured(&[Measured::new(r.into_inner(), 0.0)])?;
+            Ok(vector.beside(r, ResidualNorm::Max)?.scalar())
+        };
+        admit(r).map_err(CombinatorRefuse::ResidualNotItsNorm)
     };
     unfold(initial, residual_of, |x, rung| step(*x, rung), stop, meter)
 }
