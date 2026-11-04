@@ -5,8 +5,8 @@
 
 use umst_manifold::physics::modal_loss::{
     impact_sound_band_energies, impact_sound_energy, impact_sound_pressure_at,
-    modal_dissipation_power, modal_loss_factor_by_strain_energy, ImpactSoundMode, ModalLossRefusal,
-    IMPACT_SOUND_BANDS,
+    modal_dissipation_power, modal_loss_factor_by_strain_energy, ImpactSoundBands, ImpactSoundMode,
+    ModalLossRefusal,
 };
 
 /// Relative tolerance of a weighted mean of a handful of terms: a few rounding steps of f64 (Policy).
@@ -14,6 +14,14 @@ const MEAN_RTOL: f64 = 16.0 * f64::EPSILON;
 /// Relative tolerance of the trapezoid at 64 samples a period against the closed form (Policy: the rule's
 /// error term (omega dt)^2 / 12 is below it, and p(0)^2 has zero slope, so the end correction vanishes).
 const QUADRATURE_RTOL: f64 = 1e-3;
+
+/// A fixture layout of five octaves at three bands an octave, declared here so no test reads a production constant.
+const LAYOUT: ImpactSoundBands = ImpactSoundBands {
+    lo_hz: 125.0,
+    hi_hz: 4000.0,
+    per_octave: 3.0,
+    step_hz: 5.0,
+};
 
 fn mode_at_hz(amplitude: f64, f_hz: f64, eta: f64) -> ImpactSoundMode {
     ImpactSoundMode {
@@ -25,7 +33,7 @@ fn mode_at_hz(amplitude: f64, f_hz: f64, eta: f64) -> ImpactSoundMode {
 
 /// The centre frequency of band `b` of the pinned layout, on the geometric scale of its edges.
 fn band_centre_hz(b: usize) -> f64 {
-    let l = IMPACT_SOUND_BANDS;
+    let l = LAYOUT;
     l.lo_hz * ((b as f64 + 0.5) / l.per_octave).exp2()
 }
 
@@ -94,7 +102,7 @@ fn ill_formed_strain_energies_are_refused() {
 
 #[test]
 fn band_layout_edges_close_on_the_top_edge() {
-    let l = IMPACT_SOUND_BANDS;
+    let l = LAYOUT;
     let n = l.band_count();
     assert!(n > 0);
     let top = l.lo_hz * (n as f64 / l.per_octave).exp2();
@@ -137,7 +145,7 @@ fn closed_form_energy_matches_a_resolved_quadrature() {
 
 #[test]
 fn band_energies_follow_the_modal_damping() {
-    let l = IMPACT_SOUND_BANDS;
+    let l = LAYOUT;
     let (b_lo, b_hi) = (4_usize, 5_usize);
     let (f_lo, f_hi) = (band_centre_hz(b_lo), band_centre_hz(b_hi));
     let light = 0.01;
