@@ -11,6 +11,7 @@ pub mod combinator_posture;
 pub mod control_flow_iterate_budget;
 pub mod dissipation_step;
 pub mod implicit_adjoint;
+pub mod jarzynski_work;
 pub mod manifold_state;
 pub mod package_energy_meter;
 pub mod scalar_residual_unfold;
