@@ -12,6 +12,7 @@ pub mod canonicalize;
 pub mod csg;
 mod error;
 pub mod hilbert;
+pub mod kernel_record;
 pub mod octree;
 pub mod primitives;
 mod provenance;
