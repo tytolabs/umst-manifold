@@ -79,6 +79,11 @@ pub enum KernelRefusal {
         /// The compared body.
         body: &'static str,
     },
+    /// The body was added to this kernel, so umst-algebra recorded no value to compare it with.
+    NoRecordedCounterpart {
+        /// The compared body.
+        body: &'static str,
+    },
     /// The values differ by more units in the last place than the record allows for the body.
     Disagree {
         /// The compared body.
@@ -90,10 +95,16 @@ pub enum KernelRefusal {
     },
 }
 
+/// The record of `body`, or none when the body agrees with the recorded copy exactly.
+#[must_use]
+pub fn recorded_difference_of(body: &str) -> Option<&'static RecordedDifference> {
+    RECORDED_DIFFERENCES.iter().find(|d| d.body == body)
+}
+
 /// The bound in units in the last place within which `body` agrees with the recorded copy: the record's bound, or 0.
 #[must_use]
 pub fn bound_ulps_of(body: &str) -> u128 {
-    RECORDED_DIFFERENCES.iter().find(|d| d.body == body).map_or(0, |d| d.bound_ulps)
+    recorded_difference_of(body).map_or(0, |d| d.bound_ulps)
 }
 
 fn ordered_key(x: f64) -> i64 {
@@ -123,8 +134,12 @@ pub fn ulp_distance(body: &'static str, a: f64, b: f64) -> Result<u128, KernelRe
 ///
 /// # Errors
 ///
-/// [`KernelRefusal`] naming `body` when a value is not finite or the distance exceeds the bound.
+/// [`KernelRefusal`] naming `body` when it was added to this kernel, a value is not finite, or the distance exceeds
+/// the bound.
 pub fn agree(body: &'static str, math: f64, recorded: f64) -> Result<u128, KernelRefusal> {
+    if recorded_difference_of(body).is_some_and(|d| d.change == RecordedChange::Added) {
+        return Err(KernelRefusal::NoRecordedCounterpart { body });
+    }
     let ulps = ulp_distance(body, math, recorded)?;
     let bound_ulps = bound_ulps_of(body);
     if ulps <= bound_ulps {

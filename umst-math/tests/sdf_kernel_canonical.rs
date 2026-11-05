@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Santhosh Shyamsundar and Santosh Prabhu Shenbagamoorthy
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! umst-math `manifold` is the one SDF kernel: on dyadic fixture points every primitive and operator agrees with the
+//! umst-math `manifold` is the canonical SDF kernel: on dyadic fixture points every primitive and operator agrees with the
 //! body umst-algebra held before it re-exported this kernel, within the bound the record states, and each body that
 //! differs is named in `RECORDED_DIFFERENCES`; a difference outside the record is refused naming its body.
 
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use umst_math::manifold::csg;
 use umst_math::manifold::kernel_record::{
-    agree, bound_ulps_of, ulp_distance, KernelRefusal, RecordedChange, RECORDED_DIFFERENCES,
+    agree, bound_ulps_of, recorded_difference_of, ulp_distance, KernelRefusal, RecordedChange, RECORDED_DIFFERENCES,
 };
 use umst_math::manifold::primitives;
 
@@ -202,4 +202,12 @@ fn a_difference_outside_the_record_is_refused_naming_its_body() {
     // the two zeros are one value, and a sign change is far apart
     assert_eq!(ulp_distance("box_sdf", 0.0, -0.0), Ok(0));
     assert!(ulp_distance("box_sdf", 1.0, -1.0).expect("finite") > 1);
+}
+
+#[test]
+fn an_added_body_has_no_recorded_counterpart_to_compare() {
+    let added = recorded_difference_of("sphere_union_sdf").expect("recorded");
+    assert_eq!(added.change, RecordedChange::Added);
+    assert_eq!(agree("sphere_union_sdf", 1.0, 1.0), Err(KernelRefusal::NoRecordedCounterpart { body: "sphere_union_sdf" }));
+    assert!(recorded_difference_of("sphere_sdf").is_none());
 }
