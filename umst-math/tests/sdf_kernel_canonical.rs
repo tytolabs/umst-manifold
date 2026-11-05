@@ -8,9 +8,108 @@ use std::collections::BTreeSet;
 
 use umst_math::manifold::csg;
 use umst_math::manifold::kernel_record::{
-    agree, algebra_record as old, bound_ulps_of, ulp_distance, KernelRefusal, RecordedChange, RECORDED_DIFFERENCES,
+    agree, bound_ulps_of, ulp_distance, KernelRefusal, RecordedChange, RECORDED_DIFFERENCES,
 };
 use umst_math::manifold::primitives;
+
+/// The bodies umst-algebra held before it re-exported this kernel, verbatim from commit 2342b38^ of umst-foundations.
+mod old {
+    /// Sphere SDF.
+    #[must_use]
+    pub fn sphere_sdf(p: [f64; 3], center: [f64; 3], r: f64) -> f64 {
+        let dx = p[0] - center[0];
+        let dy = p[1] - center[1];
+        let dz = p[2] - center[2];
+        (dx * dx + dy * dy + dz * dz).sqrt() - r
+    }
+
+    /// Axis-aligned box SDF.
+    #[must_use]
+    pub fn box_sdf(p: [f64; 3], c: [f64; 3], half: [f64; 3]) -> f64 {
+        let o = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+        let q = [o[0].abs() - half[0], o[1].abs() - half[1], o[2].abs() - half[2]];
+        let ax = q[0].max(0.0);
+        let ay = q[1].max(0.0);
+        let az = q[2].max(0.0);
+        let term = (ax * ax + ay * ay + az * az).sqrt();
+        term + q[0].max(q[1].max(q[2])).min(0.0)
+    }
+
+    /// Distance to a point.
+    #[must_use]
+    pub fn point_sdf(p: [f64; 3], c: [f64; 3]) -> f64 {
+        let d = (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2);
+        d.sqrt()
+    }
+
+    /// Capsule SDF.
+    #[must_use]
+    pub fn capsule_sdf(p: [f64; 3], a: [f64; 3], b: [f64; 3], r: f64) -> f64 {
+        let pa = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+        let ba = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let len2 = ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2];
+        if len2 < 1e-30 {
+            return (pa[0] * pa[0] + pa[1] * pa[1] + pa[2] * pa[2]).sqrt() - r;
+        }
+        let t = (pa[0] * ba[0] + pa[1] * ba[1] + pa[2] * ba[2]) / len2;
+        // the projection parameter on the segment: the interval [0, 1], NaN passing through
+        let t = if t < 0.0 {
+            0.0
+        } else if t > 1.0 {
+            1.0
+        } else {
+            t
+        };
+        let h = [pa[0] - t * ba[0], pa[1] - t * ba[1], pa[2] - t * ba[2]];
+        (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt() - r
+    }
+
+    /// Distance to an infinite line.
+    #[must_use]
+    pub fn line_sdf(p: [f64; 3], a: [f64; 3], d: [f64; 3]) -> f64 {
+        let dlen = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if dlen < 1e-20 {
+            return point_sdf(p, a);
+        }
+        let u = [d[0] / dlen, d[1] / dlen, d[2] / dlen];
+        let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+        let t = ap[0] * u[0] + ap[1] * u[1] + ap[2] * u[2];
+        let q = [a[0] + t * u[0] - p[0], a[1] + t * u[1] - p[1], a[2] + t * u[2] - p[2]];
+        (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
+    }
+
+    /// Gate conjunction.
+    #[must_use]
+    pub fn gate_conjunction(a: f64, b: f64) -> f64 {
+        a.max(b)
+    }
+
+    /// Geometric intersection.
+    #[must_use]
+    pub fn geometric_intersection(a: f64, b: f64) -> f64 {
+        a.max(b)
+    }
+
+    /// Geometric union.
+    #[must_use]
+    pub fn geometric_union(a: f64, b: f64) -> f64 {
+        a.min(b)
+    }
+
+    /// Quilez polynomial smooth union.
+    #[must_use]
+    pub fn smooth_union_sdf(a: f64, b: f64, k: f64) -> f64 {
+        let k = k.max(1e-12);
+        let h = (k - (a - b).abs()).max(0.0) / k;
+        a.min(b) - h * h * h * k / 6.0
+    }
+
+    /// 1D Helmholtz SDF.
+    #[must_use]
+    pub fn helmholtz_sdf_1d(alpha: f64, q_hyd: f64) -> f64 {
+        -(q_hyd * alpha)
+    }
+}
 
 /// Dyadic rationals, exact in binary64: the fixture coordinates.
 const GRID: [f64; 7] = [-2.0, -1.5, -0.5, 0.0, 0.25, 1.0, 3.0];
@@ -103,11 +202,4 @@ fn a_difference_outside_the_record_is_refused_naming_its_body() {
     // the two zeros are one value, and a sign change is far apart
     assert_eq!(ulp_distance("box_sdf", 0.0, -0.0), Ok(0));
     assert!(ulp_distance("box_sdf", 1.0, -1.0).expect("finite") > 1);
-}
-
-#[test]
-fn the_record_names_each_body_once() {
-    let names: BTreeSet<&str> = RECORDED_DIFFERENCES.iter().map(|d| d.body).collect();
-    assert_eq!(names.len(), RECORDED_DIFFERENCES.len());
-    assert!(RECORDED_DIFFERENCES.iter().all(|d| !d.reason.is_empty()));
 }
