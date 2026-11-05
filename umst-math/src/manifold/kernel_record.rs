@@ -145,12 +145,13 @@ pub fn ulp_distance(body: &'static str, a: f64, b: f64) -> Result<u128, KernelRe
 /// [`KernelRefusal`] naming `body` when it was added to this kernel, a value is not finite, or the distance exceeds
 /// the bound.
 pub fn agree(body: &'static str, math: f64, recorded: f64) -> Result<u128, KernelRefusal> {
-    if recorded_difference_of(body).is_some_and(|d| d.change == RecordedChange::Added) {
+    let difference_of_body: Option<&RecordedDifference> = recorded_difference_of(body);
+    if difference_of_body.is_some_and(|d| d.change == RecordedChange::Added) {
         return Err(KernelRefusal::NoRecordedCounterpart { body });
     }
     let ulps = ulp_distance(body, math, recorded)?;
     let bound_ulps = bound_ulps_of(body);
-    if recorded_difference_of(body).map_or(ulps == 0, |difference| difference.admits(ulps)) {
+    if difference_of_body.map_or(ulps == 0, |difference| difference.admits(ulps)) {
         Ok(ulps)
     } else {
         Err(KernelRefusal::Disagree {
