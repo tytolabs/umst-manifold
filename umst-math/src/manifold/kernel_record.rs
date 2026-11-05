@@ -30,6 +30,14 @@ pub struct RecordedDifference {
     pub reason: &'static str,
 }
 
+impl RecordedDifference {
+    /// Whether a distance of `ulps` units in the last place lies within this difference's bound.
+    #[must_use]
+    pub const fn admits(&self, ulps: u128) -> bool {
+        ulps <= self.bound_ulps
+    }
+}
+
 /// Every body that differs from the recorded umst-algebra copy. A reformulated body keeps the value of the
 /// recorded one (the same IEEE operations in the same order), so its bound is 0 units in the last place.
 pub const RECORDED_DIFFERENCES: [RecordedDifference; 6] = [
@@ -142,9 +150,13 @@ pub fn agree(body: &'static str, math: f64, recorded: f64) -> Result<u128, Kerne
     }
     let ulps = ulp_distance(body, math, recorded)?;
     let bound_ulps = bound_ulps_of(body);
-    if ulps <= bound_ulps {
+    if recorded_difference_of(body).map_or(ulps == 0, |difference| difference.admits(ulps)) {
         Ok(ulps)
     } else {
-        Err(KernelRefusal::Disagree { body, ulps, bound_ulps })
+        Err(KernelRefusal::Disagree {
+            body,
+            ulps,
+            bound_ulps,
+        })
     }
 }
