@@ -92,7 +92,7 @@ pub fn promote<P>(
 ) -> Result<TierEntry<P>, TierPromotionRefusal> {
     use MemoryTier::{Device, Ephemeral, Federated};
     match (entry.tier, to) {
-        (a, b) if a == b => Err(TierPromotionRefusal::SameTier(a)),
+        (a, _) if in_tier(&entry, to) => Err(TierPromotionRefusal::SameTier(a)),
         (Ephemeral, Device) => Ok(TierEntry { tier: to, payload: entry.payload }),
         (Device, Federated) => match attestation {
             Some(_) => Ok(TierEntry { tier: to, payload: entry.payload }),
