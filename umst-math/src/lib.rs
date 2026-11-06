@@ -64,6 +64,8 @@ pub mod local_gravity;
 /// §14bis.f-M-0: M-Arc **manifold** pure math (S², SDF/CSG, Hilbert, octree; GMD) — no I/O
 #[allow(missing_docs)]
 pub mod manifold;
+/// The merge-safety predicate and merge of content-bound history objects (`Memory.MergeSafe`), once.
+pub mod merge_safe;
 pub mod median_convergence;
 pub mod mi;
 pub mod order_statistics_band;
