@@ -66,6 +66,7 @@ pub mod local_gravity;
 pub mod manifold;
 /// The merge-safety predicate and merge of content-bound history objects (`Memory.MergeSafe`), once.
 pub mod merge_safe;
+pub use merge_safe::{MergeObject, MergeRefusal};
 pub mod median_convergence;
 pub mod mi;
 pub mod order_statistics_band;
