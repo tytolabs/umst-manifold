@@ -38,11 +38,9 @@ pub fn in_tier<P>(entry: &TierEntry<P>, tier: MemoryTier) -> bool {
     entry.tier == tier
 }
 
-/// An operator attestation: a non-zero 16-byte session nonce.
+/// An operator attestation: the witness that a non-zero 16-byte session nonce was presented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OperatorAttestation {
-    nonce: [u8; 16],
-}
+pub struct OperatorAttestation(());
 
 /// Refusal to form an attestation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,14 +55,8 @@ impl OperatorAttestation {
         if nonce.iter().all(|b| *b == 0) {
             Err(AttestationRefusal::ZeroNonce)
         } else {
-            Ok(Self { nonce })
+            Ok(Self(()))
         }
-    }
-
-    /// The session nonce.
-    #[must_use]
-    pub fn nonce(&self) -> [u8; 16] {
-        self.nonce
     }
 }
 
