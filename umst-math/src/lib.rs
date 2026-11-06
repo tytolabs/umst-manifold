@@ -69,6 +69,9 @@ pub mod merge_safe;
 pub use merge_safe::{MergeObject, MergeRefusal};
 /// The three memory tiers, their disjoint entry sets and promotion edges (`Memory.TierDisjoint`), once.
 pub mod memory_tier;
+pub use memory_tier::{
+    AttestationRefusal, MemoryTier, OperatorAttestation, TierEntry, TierPromotionRefusal,
+};
 pub mod median_convergence;
 pub mod mi;
 pub mod order_statistics_band;
