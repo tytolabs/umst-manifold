@@ -49,5 +49,5 @@ fn zero_nonce_is_no_attestation() {
     let refused = OperatorAttestation::new([0; 16]);
     assert!(matches!(refused, Err(AttestationRefusal::ZeroNonce)));
     let nonce: [u8; 16] = core::array::from_fn(|i| i as u8 + 1);
-    assert_eq!(OperatorAttestation::new(nonce).map(|_| nonce), Ok(nonce));
+    assert_eq!(OperatorAttestation::new(nonce).map(|a| a.nonce()).ok(), Some(nonce));
 }
