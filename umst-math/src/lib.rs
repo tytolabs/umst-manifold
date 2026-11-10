@@ -161,6 +161,12 @@ pub use solve_kleisli::{
 pub use solve_vector_residual::{
     ResidualNorm, ScalarBesideVector, VectorResidual, VectorResidualRefusal,
 };
+/// The monotone-energy variational sweep: the exact Rayleigh quotient of a symmetric operator, the sweep certificate
+/// with its ground-energy upper bound, the ledger of a run and its additive truncation grade (L2).
+pub use solve_variational_sweep::{
+    lift_exact, SweepCertificate, SweepLedger, SymmetricOperator, TruncationGrade,
+    VariationalSweepRefusal,
+};
 /// CG stall window from the Lanczos spectrum of a CG coefficient trace.
 pub use cg_spectral_window::{CgCoeff, SpectralWindow, SpectralWindowRefuse};
 /// Profile matrices, their `L D Lᵀ` factor, and the definiteness and inertia certificates it carries.
