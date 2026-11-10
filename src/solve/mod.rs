@@ -37,3 +37,8 @@ pub use implicit_adjoint::{
 };
 pub use package_energy_meter::PackageEnergyMeter;
 pub use scalar_residual_unfold::scalar_residual_unfold;
+/// The exact linear problem, the tensor state of its solve and the certificate taken at convergence.
+pub use tensor_state_certificate::{
+    certificate_at_converged, ExactLinearProblem, TensorCertificateRefusal, TensorSolveState,
+    TensorStateCertificate,
+};
