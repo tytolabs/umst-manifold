@@ -1,10 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! PB-B10: Hertz duration vs Johnson (1985) Ch. 11; the Hunt–Crossley energy split closes on both sides with the
-//! damping work of both legs; the modes take no energy from a rigid-plane impact (a typed absence); e>1 refused.
+//! damping work of both legs; the identified sound modes take no energy from a rigid-plane impact (a typed absence);
+//! contact modes with a modal mass and a shape at the contact point are driven by the contact force and the four-term
+//! split closes on the incident kinetic energy; e>1 refused.
+//!
+//! Every input below is a **Policy** test value (a ball near the outdoor-ball mass, a polymer contact modulus and a
+//! face mode near 1 kHz), chosen to exercise the integrator, never a measured paddle.
 
 use umst_manifold::physics::hertz_contact::{
-    energy_split_closes, energy_split_residual, hunt_crossley_dissipation_rate, refuse_restitution_above_one, ModalEnergy,
+    admit_hertz_modal_impact, energy_split_closes, energy_split_residual, hunt_crossley_dissipation_rate,
+    integrate_hertz_modal_impact, refuse_restitution_above_one, ContactMode, ModalEnergy,
 };
 use umst_manifold::physics::modal_loss::ImpactSoundMode;
 use umst_manifold::physics::PhysicsError;
@@ -96,4 +102,79 @@ fn restitution_above_one_is_refused() {
     assert!(matches!(err, PhysicsError::Domain { .. }));
     refuse_restitution_above_one(1.0).expect("e=1 admitted");
     refuse_restitution_above_one(0.85).expect("e<1 admitted");
+}
+
+fn damped_ball() -> HertzImpactParams {
+    HertzImpactParams { mass_kg: 0.045, radius_m: 0.037, e_star_pa: 1.0e9, v_in_m_s: 2.0, hunt_crossley_chi_s_per_m: 0.15 }
+}
+
+fn face_modes() -> [ContactMode; 2] {
+    let tau = std::f64::consts::TAU;
+    [
+        ContactMode::new(0.05, tau * 1000.0, 0.02, 1.0).expect("mode 1"),
+        ContactMode::new(0.08, tau * 2600.0, 0.03, -0.6).expect("mode 2"),
+    ]
+}
+
+/// The stated bound on the four-term split at dt = 5e-9 s (**Policy**): the semi-implicit Euler residual is first
+/// order in dt, so halving dt must shrink it.
+const SPLIT_BOUND: f64 = 1e-3;
+
+/// The contact drives the modes: kinetic out, contact dissipated, modal stored and modal dissipated each take a
+/// positive share and sum to the incident kinetic energy within the stated bound, and the residual falls with dt.
+#[test]
+fn coupled_modes_close_the_four_term_split() {
+    let params = damped_ball();
+    let kinetic_in = 0.5 * params.mass_kg * params.v_in_m_s * params.v_in_m_s;
+    let modes = face_modes();
+    let out = admit_hertz_modal_impact(params, &modes, 5e-9, SPLIT_BOUND).expect("modal admit");
+    let ModalEnergy::Coupled { modes: count, stored_j, dissipated_j } = out.modal else {
+        panic!("a modal impact is coupled: {:?}", out.modal)
+    };
+    assert_eq!(count, 2);
+    assert!(out.kinetic_out_j > 0.0 && out.dissipated_j > 0.0 && stored_j > 0.0 && dissipated_j > 0.0, "{out:?}");
+    let sum = out.kinetic_out_j + out.dissipated_j + stored_j + dissipated_j;
+    let residual = (sum - kinetic_in) / kinetic_in;
+    assert!(residual.abs() <= SPLIT_BOUND, "four-term residual {residual}");
+    assert_eq!(energy_split_residual(kinetic_in, &out).expect("split"), residual);
+    // first order: the residual at dt shrinks at dt / 4
+    let coarse = integrate_hertz_modal_impact(params, &modes, 2e-8).expect("coarse");
+    let fine = integrate_hertz_modal_impact(params, &modes, 5e-9).expect("fine");
+    let r_coarse = energy_split_residual(kinetic_in, &coarse).expect("split").abs();
+    let r_fine = energy_split_residual(kinetic_in, &fine).expect("split").abs();
+    assert!(r_fine < r_coarse, "residual must fall with dt: {r_coarse} -> {r_fine}");
+    // the compliant body lengthens the contact and slows the compression, so the Hunt–Crossley work falls; the
+    // restitution may rise or fall against the rigid plane (the face's trampoline regime), so no direction is asserted
+    let rigid = hertz_sphere_plane_impact(params, &[], 5e-9, SPLIT_BOUND).expect("rigid");
+    assert!(out.contact_duration_s > rigid.contact_duration_s, "modal {} rigid {}", out.contact_duration_s, rigid.contact_duration_s);
+    assert!(out.dissipated_j < rigid.dissipated_j, "modal {} rigid {}", out.dissipated_j, rigid.dissipated_j);
+    // a modal impact dropping its modal energy from the split is refused as a shortfall
+    let dropped = umst_manifold::HertzImpactOutcome { modal: ModalEnergy::NotCoupled { modes: 2 }, ..out };
+    assert!(!energy_split_closes(kinetic_in, &dropped, SPLIT_BOUND));
+}
+
+/// A mode at a node of its shape (φ = 0) is not driven, so the impact matches the rigid plane.
+#[test]
+fn a_mode_at_its_node_takes_nothing() {
+    let params = damped_ball();
+    let node = [ContactMode::new(0.05, std::f64::consts::TAU * 1000.0, 0.02, 0.0).expect("node mode")];
+    let out = integrate_hertz_modal_impact(params, &node, 5e-9).expect("node");
+    let rigid = hertz_sphere_plane_impact(params, &[], 5e-9, SPLIT_BOUND).expect("rigid");
+    assert_eq!(out.modal.taken_j(), Some(0.0));
+    assert_eq!(out.v_out_m_s, rigid.v_out_m_s);
+}
+
+/// The inputs a contact mode needs are refused when they cannot be one; an empty mode list is the rigid plane's
+/// function, not this one; a sound mode lends its frequency and loss factor.
+#[test]
+fn contact_modes_refuse_what_cannot_be_a_mode() {
+    assert!(ContactMode::new(0.0, 1000.0, 0.02, 1.0).is_err());
+    assert!(ContactMode::new(0.05, -1.0, 0.02, 1.0).is_err());
+    assert!(ContactMode::new(0.05, 1000.0, -0.01, 1.0).is_err());
+    assert!(ContactMode::new(0.05, 1000.0, 0.02, f64::NAN).is_err());
+    assert!(matches!(integrate_hertz_modal_impact(damped_ball(), &[], 5e-9), Err(PhysicsError::Domain { .. })));
+    let sound = ImpactSoundMode { amplitude: 0.05, omega_rad_s: 6283.0, eta: 0.02 };
+    let mode = ContactMode::from_sound_mode(&sound, 0.05, 1.0).expect("from sound");
+    assert_eq!((mode.omega_rad_s, mode.eta), (6283.0, 0.02));
+    assert_eq!(ModalEnergy::NotCoupled { modes: 3 }.taken_j(), None);
 }

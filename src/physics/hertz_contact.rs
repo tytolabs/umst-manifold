@@ -18,9 +18,17 @@
 //! Restitution `e = v_out / v_in` with `e > 1` refused by typed [`PhysicsError`]; the energy split
 //! `kinetic_out + dissipated = kinetic_in` is checked on both sides.
 //!
-//! The sphere meets a rigid plane: the integration carries no modal degree of freedom, so the energy the impact
-//! puts into the plate's modes is a typed absence ([`ModalEnergy::NotCoupled`]), never a number invented from the
-//! modes' pressure amplitudes.
+//! Modal coupling: the struck body is a set of modal oscillators [`ContactMode`] (modal mass `M_k`, circular
+//! frequency `ω_k`, loss factor `η_k` and mode-shape value `φ_k` at the contact point). The compression is
+//! `δ = x_b − Σ φ_k q_k`, the contact force `F(δ, δ̇)` pushes the ball back and drives each mode,
+//! `M_k q̈_k + c_k q̇_k + M_k ω_k² q_k = φ_k F`, with the viscous coefficient equivalent to the loss factor at the
+//! mode's own frequency, `c_k = η_k M_k ω_k` (**Derived** from the loss-factor definition `η = c ω / K` at `ω = ω_k`).
+//! Each modal damper is the passive quadratic `φ(q̇) = ½ c_k q̇²`, so the split at separation is
+//! `kinetic_in = kinetic_out + contact dissipated + modal stored + modal dissipated`, every term non-negative.
+//! The modes the acoustic identification gives ([`ImpactSoundMode`]: a pressure amplitude, a frequency and a loss
+//! factor) carry no modal mass and no shape at the contact point; a contact with those modes alone meets a rigid plane
+//! and the modal term is the typed absence [`ModalEnergy::NotCoupled`], never a number invented from the amplitudes.
+//! [`ContactMode::from_sound_mode`] adds the two missing inputs.
 
 use crate::physics::modal_loss::ImpactSoundMode;
 use crate::physics::PhysicsError;
@@ -36,6 +44,17 @@ pub const JOHNSON_1985_DURATION_CITATION: &str =
     "Johnson, K. L., Contact Mechanics, Cambridge Univ. Press, 1985, Ch. 11 (Impact); \
      duration factor 2.94 for elastic Hertz sphere impact (t_c = 2.94 δ_max / v_0). \
      Print equation number: Absent until operator desk consult";
+
+/// Half of `x`: the ½ of every quadratic energy and quadratic potential of this module (**Definition**: a kinetic
+/// energy ½ m v², a strain energy ½ K q², a dissipation potential ½ c v²).
+fn half_of(x: f64) -> f64 {
+    0.5 * x
+}
+
+/// The quadratic energy `½ coeff x²`.
+fn half_square(coeff: f64, x: f64) -> f64 {
+    half_of(coeff) * x * x
+}
 
 /// Hertz contact stiffness `n = (4/3) E_star * sqrt(R)` [SI: N/m^{3/2}].
 #[must_use]
@@ -56,7 +75,7 @@ pub fn hertz_max_compression(mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64,
             detail: "hertz: m, v_in, n must be finite and > 0".into(),
         });
     }
-    let kinetic = 0.5 * mass_kg * v_in_m_s * v_in_m_s;
+    let kinetic = half_square(mass_kg, v_in_m_s);
     Ok((5.0 * kinetic / (2.0 * n)).powf(0.4))
 }
 
@@ -83,13 +102,82 @@ pub struct HertzImpactParams {
 }
 
 /// The energy an impact puts into the modes of the struck body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ModalEnergy {
     /// The contact integration has no modal degree of freedom (a rigid plane): the modes given, `modes` of them,
     /// are not driven by the contact force, so no energy is drawn from the impact into them. The coupling needs the
     /// mode shapes at the contact point and the modal masses, which [`ImpactSoundMode`] does not carry (a pressure
-    /// amplitude, a frequency and a loss factor).
+    /// amplitude, a frequency and a loss factor); [`ContactMode`] carries them.
     NotCoupled { modes: usize },
+    /// The contact force drove `modes` modal oscillators: at separation they hold `stored_j` (modal kinetic plus
+    /// strain energy) and their dampers dissipated `dissipated_j` during the contact.
+    Coupled { modes: usize, stored_j: f64, dissipated_j: f64 },
+}
+
+impl ModalEnergy {
+    /// The energy the modes took from the impact: stored plus dissipated when coupled; `None` when not coupled (the
+    /// rigid plane takes none, a typed absence and not a measured zero).
+    #[must_use]
+    pub fn taken_j(&self) -> Option<f64> {
+        match *self {
+            Self::NotCoupled { .. } => None,
+            Self::Coupled { stored_j, dissipated_j, .. } => Some(stored_j + dissipated_j),
+        }
+    }
+}
+
+/// One modal oscillator of the struck body as the contact sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContactMode {
+    /// Modal mass `M_k` [kg].
+    pub modal_mass_kg: f64,
+    /// Circular frequency `ω_k` [rad/s].
+    pub omega_rad_s: f64,
+    /// Modal loss factor `η_k` (dimensionless).
+    pub eta: f64,
+    /// Mode-shape value `φ_k` at the contact point (dimensionless, the shape normalised with `M_k`).
+    pub shape_at_contact: f64,
+}
+
+impl ContactMode {
+    /// A contact mode, refused unless `M_k > 0`, `ω_k > 0`, `η_k ≥ 0` and `φ_k` are finite.
+    ///
+    /// # Errors
+    /// [`PhysicsError::Domain`] naming the input that fails.
+    pub fn new(modal_mass_kg: f64, omega_rad_s: f64, eta: f64, shape_at_contact: f64) -> Result<Self, PhysicsError> {
+        if !(modal_mass_kg.is_finite() && modal_mass_kg > 0.0) {
+            return Err(PhysicsError::Domain { detail: format!("hertz: modal mass {modal_mass_kg} must be finite and > 0") });
+        }
+        if !(omega_rad_s.is_finite() && omega_rad_s > 0.0) {
+            return Err(PhysicsError::Domain { detail: format!("hertz: modal frequency {omega_rad_s} must be finite and > 0") });
+        }
+        if !(eta.is_finite() && eta >= 0.0) {
+            return Err(PhysicsError::Domain { detail: format!("hertz: modal loss factor {eta} must be finite and >= 0") });
+        }
+        if !shape_at_contact.is_finite() {
+            return Err(PhysicsError::Domain { detail: "hertz: mode shape at contact must be finite".into() });
+        }
+        Ok(Self { modal_mass_kg, omega_rad_s, eta, shape_at_contact })
+    }
+
+    /// A contact mode from an identified sound mode (its frequency and loss factor) plus the modal mass and the shape
+    /// value at the contact point that the acoustic identification does not give.
+    ///
+    /// # Errors
+    /// As [`ContactMode::new`].
+    pub fn from_sound_mode(mode: &ImpactSoundMode, modal_mass_kg: f64, shape_at_contact: f64) -> Result<Self, PhysicsError> {
+        Self::new(modal_mass_kg, mode.omega_rad_s, mode.eta, shape_at_contact)
+    }
+
+    /// The modal stiffness `K_k = M_k ω_k²`.
+    fn stiffness(&self) -> f64 {
+        self.modal_mass_kg * self.omega_rad_s * self.omega_rad_s
+    }
+
+    /// The viscous coefficient equivalent to the loss factor at the mode's frequency, `c_k = η_k M_k ω_k`.
+    fn damping(&self) -> f64 {
+        self.eta * self.modal_mass_kg * self.omega_rad_s
+    }
 }
 
 /// Integrated impact outcome.
@@ -137,7 +225,7 @@ pub fn hunt_crossley_dissipation_rate(n: f64, delta: f64, v: f64, chi: f64) -> R
     }
     let c = hunt_crossley_damping_coefficient(hertz_elastic_force(n, delta), chi);
     // φ(v) = ½ c v² as the API's passive quadratic on one rate; its dissipation g·v at v is c v²
-    let phi = PassivePhi::quad(1, &[0.5 * c]).map_err(|e| PhysicsError::Domain {
+    let phi = PassivePhi::quad(1, &[half_of(c)]).map_err(|e| PhysicsError::Domain {
         detail: format!("hertz: Hunt–Crossley potential refused: {e}"),
     })?;
     let rate = phi.dissipation(&[v]).map_err(|e| PhysicsError::Domain {
@@ -181,12 +269,39 @@ fn contact_force(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, PhysicsErr
     Ok(f)
 }
 
-/// Numerically integrate Hertz / Hunt–Crossley through one contact (semi-implicit Euler).
+/// Numerically integrate Hertz / Hunt–Crossley through one contact against a rigid plane (semi-implicit Euler). The
+/// identified sound modes are not driven ([`ModalEnergy::NotCoupled`]); [`integrate_hertz_modal_impact`] couples
+/// modes that carry a modal mass and a shape at the contact point.
 pub fn integrate_hertz_impact(
     params: HertzImpactParams,
     modal: &[ImpactSoundMode],
     dt_s: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    let outcome = integrate_contact(params, &[], dt_s)?;
+    Ok(HertzImpactOutcome { modal: ModalEnergy::NotCoupled { modes: modal.len() }, ..outcome })
+}
+
+/// Numerically integrate Hertz / Hunt–Crossley through one contact with the struck body's modes driven by the
+/// contact force (semi-implicit Euler); the outcome's modal term is [`ModalEnergy::Coupled`].
+///
+/// # Errors
+/// As [`integrate_hertz_impact`]; an empty mode list is refused, being the rigid plane of that function.
+pub fn integrate_hertz_modal_impact(
+    params: HertzImpactParams,
+    modes: &[ContactMode],
+    dt_s: f64,
+) -> Result<HertzImpactOutcome, PhysicsError> {
+    if modes.is_empty() {
+        return Err(PhysicsError::Domain {
+            detail: "hertz: a modal impact names at least one mode; a rigid plane is integrate_hertz_impact".into(),
+        });
+    }
+    integrate_contact(params, modes, dt_s)
+}
+
+/// The one contact integrator: the ball, the Hertz / Hunt–Crossley contact and the modes `modes` (none for a rigid
+/// plane, whose outcome callers retag).
+fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64) -> Result<HertzImpactOutcome, PhysicsError> {
     let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
     if !(params.mass_kg > 0.0 && params.v_in_m_s > 0.0 && dt_s > 0.0 && dt_s.is_finite()) {
         return Err(PhysicsError::Domain {
@@ -198,23 +313,48 @@ pub fn integrate_hertz_impact(
             detail: "hertz: Hunt–Crossley χ must be finite and ≥ 0".into(),
         });
     }
+    // each modal damper as the API's passive quadratic φ(q̇) = ½ c_k q̇², built once
+    let dampers = modes
+        .iter()
+        .map(|m| {
+            PassivePhi::quad(1, &[half_of(m.damping())]).map_err(|e| PhysicsError::Domain {
+                detail: format!("hertz: modal damper refused: {e}"),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let m = params.mass_kg;
     let chi = params.hunt_crossley_chi_s_per_m;
-    let mut delta = 1e-18_f64;
+    // ball displacement into the body from first touch, and its velocity
+    let mut x_ball = 1e-18_f64;
     let mut v = params.v_in_m_s;
+    let mut q = vec![0.0_f64; modes.len()];
+    let mut q_dot = vec![0.0_f64; modes.len()];
+    let surface = |q: &[f64]| modes.iter().zip(q).map(|(m, qk)| m.shape_at_contact * qk).sum::<f64>();
+    let mut delta = x_ball - surface(&q);
     let mut t = 0.0_f64;
     let mut work_damp = 0.0_f64;
+    let mut work_modal = 0.0_f64;
     let max_steps = 2_000_000usize;
+    let mut separated = false;
 
     for _ in 0..max_steps {
-        let f = contact_force(n, delta, v, chi)?;
-        // the damping force opposes the compression rate on both legs, so its work is c(δ) v² dt in and out
-        work_damp += hunt_crossley_dissipation_rate(n, delta, v, chi)? * dt_s;
-
-        let a = -f / m;
-        v += a * dt_s;
-        let delta_next = delta + v * dt_s;
+        let delta_dot = v - surface(&q_dot);
+        let f = contact_force(n, delta, delta_dot, chi)?;
+        // the damping force opposes the compression rate on both legs, so its work is c(δ) δ̇² dt in and out
+        work_damp += hunt_crossley_dissipation_rate(n, delta, delta_dot, chi)? * dt_s;
+        for (k, mode) in modes.iter().enumerate() {
+            let rate = dampers[k].dissipation(&[q_dot[k]]).map_err(|e| PhysicsError::Domain {
+                detail: format!("hertz: modal dissipation refused: {e}"),
+            })?;
+            work_modal += rate * dt_s;
+            let a_k = (mode.shape_at_contact * f - mode.damping() * q_dot[k] - mode.stiffness() * q[k]) / mode.modal_mass_kg;
+            q_dot[k] += a_k * dt_s;
+            q[k] += q_dot[k] * dt_s;
+        }
+        v += -f / m * dt_s;
+        x_ball += v * dt_s;
+        let delta_next = x_ball - surface(&q);
         t += dt_s;
 
         if delta > 0.0 && delta_next <= 0.0 {
@@ -231,6 +371,7 @@ pub fn integrate_hertz_impact(
                 });
             }
             t -= dt_s * (1.0 - frac);
+            separated = true;
             break;
         }
         delta = delta_next;
@@ -239,6 +380,11 @@ pub fn integrate_hertz_impact(
                 detail: "hertz: contact duration diverged".into(),
             });
         }
+    }
+    if !separated {
+        return Err(PhysicsError::Domain {
+            detail: format!("hertz: no separation within {max_steps} steps of {dt_s} s"),
+        });
     }
 
     // At separation the integrated velocity has reversed sign; outbound speed is -v.
@@ -251,26 +397,36 @@ pub fn integrate_hertz_impact(
     let e = v_out / params.v_in_m_s;
     refuse_restitution_above_one(e)?;
 
-    let kinetic_out = 0.5 * m * v_out * v_out;
+    let kinetic_out = half_square(m, v_out);
+    let stored: f64 = modes
+        .iter()
+        .zip(q.iter().zip(&q_dot))
+        .map(|(mode, (qk, vk))| half_square(mode.modal_mass_kg, *vk) + half_square(mode.stiffness(), *qk))
+        .sum();
 
     Ok(HertzImpactOutcome {
         contact_duration_s: t,
         v_out_m_s: v_out,
         kinetic_out_j: kinetic_out,
         dissipated_j: work_damp,
-        modal: ModalEnergy::NotCoupled { modes: modal.len() },
+        modal: ModalEnergy::Coupled { modes: modes.len(), stored_j: stored, dissipated_j: work_modal },
         restitution: e,
         johnson_duration_citation: JOHNSON_1985_DURATION_CITATION,
     })
 }
 
-/// The relative residual of the energy split, `(kinetic_out + dissipated − kinetic_in) / kinetic_in`: negative for a
-/// shortfall, positive for a surplus (the modes take no energy, [`ModalEnergy::NotCoupled`]).
+/// The relative residual of the energy split, `(kinetic_out + dissipated + modal − kinetic_in) / kinetic_in`: negative
+/// for a shortfall, positive for a surplus. The modal term is the stored plus dissipated modal energy of a coupled
+/// impact; a rigid plane ([`ModalEnergy::NotCoupled`]) contributes no term.
 ///
 /// # Errors
 /// [`PhysicsError::Domain`] for a kinetic energy in that is not finite and positive, or a non-finite sum.
 pub fn energy_split_residual(kinetic_in_j: f64, outcome: &HertzImpactOutcome) -> Result<f64, PhysicsError> {
-    let sum = outcome.kinetic_out_j + outcome.dissipated_j;
+    let sum = match outcome.modal.taken_j() {
+        // a rigid plane: the split has two terms
+        None => outcome.kinetic_out_j + outcome.dissipated_j,
+        Some(modal) => outcome.kinetic_out_j + outcome.dissipated_j + modal,
+    };
     if !(kinetic_in_j.is_finite() && kinetic_in_j > 0.0 && sum.is_finite()) {
         return Err(PhysicsError::Domain {
             detail: format!("hertz: energy split unreadable (kinetic in {kinetic_in_j}, out plus dissipated {sum})"),
@@ -283,6 +439,47 @@ pub fn energy_split_residual(kinetic_in_j: f64, outcome: &HertzImpactOutcome) ->
 #[must_use]
 pub fn energy_split_closes(kinetic_in_j: f64, outcome: &HertzImpactOutcome, rel_tol: f64) -> bool {
     energy_split_residual(kinetic_in_j, outcome).is_ok_and(|r| r.abs() <= rel_tol)
+}
+
+/// Production contact path with the struck body's modes driven by the contact: integrate, refuse e > 1, refuse a
+/// negative modal term, and require the four-term split (kinetic out, contact dissipated, modal stored, modal
+/// dissipated) to close on `kinetic_in` within `rel_tol` on both sides.
+///
+/// # Errors
+/// [`PhysicsError::Domain`] for any refusal above or of [`integrate_hertz_modal_impact`].
+pub fn admit_hertz_modal_impact(
+    params: HertzImpactParams,
+    modes: &[ContactMode],
+    dt_s: f64,
+    energy_rel_tol: f64,
+) -> Result<HertzImpactOutcome, PhysicsError> {
+    let outcome = integrate_hertz_modal_impact(params, modes, dt_s)?;
+    if let ModalEnergy::Coupled { stored_j, dissipated_j, .. } = outcome.modal {
+        if !(stored_j.is_finite() && stored_j >= 0.0 && dissipated_j.is_finite() && dissipated_j >= 0.0) {
+            return Err(PhysicsError::Domain {
+                detail: format!("hertz: modal energy stored {stored_j}, dissipated {dissipated_j} is not finite non-negative"),
+            });
+        }
+    }
+    admit_energy_split(params, outcome, energy_rel_tol)
+}
+
+/// The two-sided split check both admit paths share.
+fn admit_energy_split(
+    params: HertzImpactParams,
+    outcome: HertzImpactOutcome,
+    energy_rel_tol: f64,
+) -> Result<HertzImpactOutcome, PhysicsError> {
+    let kinetic_in = half_square(params.mass_kg, params.v_in_m_s);
+    let residual = energy_split_residual(kinetic_in, &outcome)?;
+    if residual.abs() > energy_rel_tol {
+        return Err(PhysicsError::Domain {
+            detail: format!(
+                "hertz: energy split does not close: out plus dissipated plus modal differs from kinetic in by {residual} of it (tolerance {energy_rel_tol})"
+            ),
+        });
+    }
+    Ok(outcome)
 }
 
 /// Production contact path: integrate impact, refuse e>1, and require the energy split
@@ -317,14 +514,5 @@ pub fn admit_hertz_sphere_plane_impact(
             });
         }
     }
-    let kinetic_in = 0.5 * params.mass_kg * params.v_in_m_s * params.v_in_m_s;
-    let residual = energy_split_residual(kinetic_in, &outcome)?;
-    if residual.abs() > energy_rel_tol {
-        return Err(PhysicsError::Domain {
-            detail: format!(
-                "hertz: energy split does not close: out plus dissipated differs from kinetic in by {residual} of it (tolerance {energy_rel_tol})"
-            ),
-        });
-    }
-    Ok(outcome)
+    admit_energy_split(params, outcome, energy_rel_tol)
 }
