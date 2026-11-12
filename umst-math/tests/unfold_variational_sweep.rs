@@ -161,3 +161,44 @@ fn a_float_state_is_lifted_exactly_and_bad_inputs_are_typed_refusals() {
         })
     );
 }
+
+#[test]
+fn a_step_certificate_carries_the_grade_of_its_own_discarded_weight() {
+    let h = h();
+    let (a, b, c) = ([r(1, 1), r(0, 1)], [r(1, 1), r(-1, 2)], [r(1, 1), r(-1, 1)]);
+    let s1 = SweepCertificate::admit(&h, &a, &b, r(1, 10)).expect("first sweep");
+    let s2 = SweepCertificate::admit(&h, &b, &c, r(1, 20)).expect("second sweep");
+    let lossless = SweepCertificate::admit(&h, &a, &a, r(0, 1)).expect("a step that keeps the state");
+    assert_eq!(s1.grade().weight(), r(1, 10));
+    assert_eq!(s2.grade().weight(), r(1, 20));
+    assert_eq!(lossless.grade().weight(), r(0, 1));
+    assert_eq!(s1.grade(), TruncationGrade::of_step(r(1, 10)).expect("grade"));
+    // The step grades are the summands of the run's grade.
+    let run = SweepLedger::of(s1).then(SweepLedger::of(s2)).expect("chain");
+    assert_eq!(run.grade(), s1.grade().combine(s2.grade()).expect("sum"));
+}
+
+#[test]
+fn an_operator_reports_its_order_and_reads_vectors_of_that_length() {
+    let one = SymmetricOperator::new(1, vec![r(5, 1)]).expect("1 × 1");
+    let three = SymmetricOperator::new(
+        3,
+        vec![
+            r(2, 1), r(1, 1), r(0, 1),
+            r(1, 1), r(3, 1), r(1, 2),
+            r(0, 1), r(1, 2), r(4, 1),
+        ],
+    )
+    .expect("3 × 3 symmetric");
+    assert_eq!((one.order(), h().order(), three.order()), (1, 2, 3));
+    assert_eq!(one.rayleigh_quotient(&[r(7, 3)]).expect("R"), r(5, 1));
+    // R(e₁) of the 3 × 3 operator is its (0, 0) entry.
+    assert_eq!(three.rayleigh_quotient(&[r(1, 1), r(0, 1), r(0, 1)]).expect("R"), r(2, 1));
+    assert_eq!(
+        three.rayleigh_quotient(&[r(1, 1), r(0, 1)]),
+        Err(VariationalSweepRefusal::LengthMismatch {
+            expected: three.order(),
+            found: 2
+        })
+    );
+}
