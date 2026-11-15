@@ -172,6 +172,11 @@ pub use solve_strategy::{
     ascent, lattice_step, rung_in, ClassRung, GaussNewtonRung, NewtonRung, ProblemClass,
     StrategyLattice, StrategyLatticeRefusal,
 };
+/// The reversible step: the erased-bit floor, step fuel, the stop rule, the round trip and its outcome.
+pub use solve_reversible_step::{
+    landauer_floor, round_trip, unfold_reversible, ErasedBits, ReversibleOutcome, ReversibleRefusal,
+    ReversibleStep, ReversibleStop, StepFuel,
+};
 /// CG stall window from the Lanczos spectrum of a CG coefficient trace.
 pub use cg_spectral_window::{CgCoeff, SpectralWindow, SpectralWindowRefuse};
 /// Profile matrices, their `L D Lᵀ` factor, and the definiteness and inertia certificates it carries.
