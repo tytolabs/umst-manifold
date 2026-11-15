@@ -13,8 +13,8 @@ pub const LIQUID_PPO_SUBSTRATE_REFERENCE_DENSITY_KG_M3: GroundedConst<f32> = Gro
     name: "liquid_ppo_substrate_reference_density_kg_m3",
     value: crate::gate::transition_proposal::SUBSTRATE_REFERENCE_DENSITY_KG_M3.value as f32,
     evidence: "gate SUBSTRATE_REFERENCE_DENSITY_KG_M3 in f32 fills",
-    derivation: Some(Derivation::Absent {
-        reason: "reads gate_substrate_reference_density_kg_m3, which no source or measurement grounds; follow-up W-119 MANIFOLD-GROUNDEDCONST-DERIVATION",
+    derivation: Some(Derivation::Policy {
+        rationale: "f32 alias of SUBSTRATE_REFERENCE_DENSITY_KG_M3; takes that row's Policy and interval and becomes a derived alias once that row is decided. Owner: MANIFOLD-GROUNDEDCONST-DERIVATION.",
     }),
 };
 

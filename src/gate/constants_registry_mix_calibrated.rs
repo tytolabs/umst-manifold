@@ -35,8 +35,8 @@ pub const SUBSTRATE_REFERENCE_DENSITY_KG_M3: GroundedConst<f64> = GroundedConst 
     name: "gate_substrate_reference_density_kg_m3",
     value: 2400.0,
     evidence: "prototype bulk idle density; gate golden vectors",
-    derivation: Some(Derivation::Absent {
-        reason: "bulk density of the idle substrate from the prototype, with no cited source or measured receipt; follow-up W-119 MANIFOLD-GROUNDEDCONST-DERIVATION",
+    derivation: Some(Derivation::Policy {
+        rationale: "Reference paste density chosen as the idle state and the w/c intercept of the calibrated density line; no source named in the repo; use bounded by the w/c regime hyperbox (umst-cartridge-poromechanics ORCHESTRATOR_PIN_WC_RATIO interval). Owner: MANIFOLD-GROUNDEDCONST-DERIVATION.",
     }),
 };
 
@@ -45,8 +45,8 @@ pub const MIX_WATER_FRACTION_DENSITY_SLOPE_KG_M3: GroundedConst<f64> = GroundedC
     name: "gate_mix_water_fraction_density_slope_kg_m3",
     value: 400.0,
     evidence: "from_mix_calibrated closure ρ = ρ₀ − slope · w_c",
-    derivation: Some(Derivation::Absent {
-        reason: "slope of the prototype linear density closure in the water fraction, with no cited source, derivation or measured receipt; follow-up W-119 MANIFOLD-GROUNDEDCONST-DERIVATION",
+    derivation: Some(Derivation::Policy {
+        rationale: "Linear density slope in w/c is a calibration choice with no named source; use bounded by the w/c regime hyperbox (umst-cartridge-poromechanics ORCHESTRATOR_PIN_WC_RATIO interval). Owner: MANIFOLD-GROUNDEDCONST-DERIVATION.",
     }),
 };
 
@@ -75,8 +75,8 @@ pub const MIX_ENTROPY_ALPHA_COEFF: GroundedConst<f64> = GroundedConst {
     name: "gate_mix_entropy_alpha_coeff",
     value: 0.1,
     evidence: "prototype entropy η = 0.1 α",
-    derivation: Some(Derivation::Absent {
-        reason: "entropy per unit reaction extent of the prototype closure, with no cited source, derivation or measured receipt; follow-up W-119 MANIFOLD-GROUNDEDCONST-DERIVATION",
+    derivation: Some(Derivation::Policy {
+        rationale: "Linear entropy-per-α proxy is a modelling choice with no named source; use bounded by α in [0, 1] (umst-cartridge-poromechanics ORCHESTRATOR_PIN_ALPHA). Owner: MANIFOLD-GROUNDEDCONST-DERIVATION.",
     }),
 };
 

@@ -80,8 +80,8 @@ pub mod thmc_shrinkage {
         name: "thmc_notional_shrink_coeff",
         value: 1.05e-3,
         evidence: "src/physics/solvers/thmc.rs mc2010_style_notional_shrink_strain; order of magnitude of the CEB-FIP MC2010 notional drying and autogenous shrinkage of a bulk binder at the reference w/c of Powers' cement rows",
-        derivation: Some(Derivation::Absent {
-            reason: "A legacy calibration of the THMC notional shrinkage, carried for parity; no published source fixes the value. Follow-up cell THMC-SHRINKAGE-COEFFICIENTS-SOURCED: cite the shrinkage law (author, title, year, equation or table) with the mapping to this scalar coefficient, or commit a fit receipt over a shrinkage dataset",
+        derivation: Some(Derivation::Policy {
+            rationale: "MC2010-style notional shrinkage scale with no pinned source in the repo; use bounded by the thmc_shrinkage rows NORMALISED_RATIO_RANGE, NOTIONAL_REACTION_EXTENT_RANGE and AGE_ROOT_RANGE about REFERENCE_BINDER_LIQUID_RATIO and REFERENCE_AGE_DAYS. Owner: MANIFOLD-GROUNDEDCONST-DERIVATION-CONNECTIONS-REWORK.",
         }),
     };
 
@@ -90,8 +90,8 @@ pub mod thmc_shrinkage {
         name: "thmc_saturation_shrink_coeff",
         value: 1.1e-3,
         evidence: "src/physics/solvers/thmc.rs shrink_strain_from_saturation_loss; the order of magnitude of NOTIONAL_SHRINK_COEFF per unit saturation deficit, at the reference w/c of Powers' cement rows",
-        derivation: Some(Derivation::Absent {
-            reason: "A legacy calibration of the THMC saturation-loss shrinkage, carried for parity; no published source fixes the value. Follow-up cell THMC-SHRINKAGE-COEFFICIENTS-SOURCED: cite the shrinkage law (author, title, year, equation or table) with the mapping to this scalar coefficient, or commit a fit receipt over a shrinkage dataset",
+        derivation: Some(Derivation::Policy {
+            rationale: "Saturation-loss shrinkage scale with no pinned source; use bounded by the thmc_shrinkage rows SATURATION_REACTION_ROOT_RANGE and UNIT_FRACTION_RANGE. Owner: MANIFOLD-GROUNDEDCONST-DERIVATION-CONNECTIONS-REWORK.",
         }),
     };
 
