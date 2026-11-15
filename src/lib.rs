@@ -4,6 +4,10 @@ pub mod ai;
 pub mod autodiff_bridge;
 pub mod constants;
 pub mod constants_registry;
+pub use autodiff_bridge::{
+    central_difference_enclosure, derived_sensitivity, AutodiffBridgeRefusal, DerivedSensitivity,
+    ThirdDerivativeBound,
+};
 #[cfg(feature = "math-constants")]
 pub use constants::landauer_bit_energy_joules;
 pub use constants_registry::GroundedConst;
