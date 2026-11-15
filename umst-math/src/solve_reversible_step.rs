@@ -126,21 +126,6 @@ impl ReversibleStop {
         landauer_floor(self.budget.temperature_k(), ErasedBits::Zero)
     }
 
-    /// Problem tolerance.
-    pub fn tolerance(self) -> ProblemTolerance {
-        self.tolerance
-    }
-
-    /// Energy budget.
-    pub fn budget(self) -> EnergyBudget {
-        self.budget
-    }
-
-    /// Progress window.
-    pub fn window(self) -> ProblemProgressWindow {
-        self.window
-    }
-
     /// Step fuel.
     pub fn fuel(self) -> StepFuel {
         self.fuel
