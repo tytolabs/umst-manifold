@@ -231,7 +231,8 @@ impl ClassRung {
     }
 
     /// Height of the class chain.
-    pub fn height(class: ProblemClass) -> u32 {
+    #[cfg(test)]
+    pub(crate) fn height(class: ProblemClass) -> u32 {
         match class {
             ProblemClass::Newton => NewtonRung::HEIGHT,
             ProblemClass::GaussNewton => GaussNewtonRung::HEIGHT,
@@ -240,7 +241,8 @@ impl ClassRung {
     }
 
     /// Rank inside the class chain.
-    pub fn rank(self) -> u32 {
+    #[cfg(test)]
+    pub(crate) fn rank(self) -> u32 {
         match self {
             Self::Newton(r) => r.rank(),
             Self::GaussNewton(r) => r.rank(),
@@ -294,4 +296,31 @@ where
         let at = (StrategyLattice::rank(rung) as usize).min(top);
         step(state, chain[at])
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The cell's test that reads the crate-private `ClassRung::rank` and `ClassRung::height`; the other tests run
+    //! in `tests/unfold_strategy_lattice.rs`.
+
+    use super::{ClassRung, ProblemClass};
+
+    #[test]
+    fn class_escalation_stays_in_class_and_ends_at_the_class_height() {
+        for class in [
+            ProblemClass::Newton,
+            ProblemClass::GaussNewton,
+            ProblemClass::Krylov,
+        ] {
+            let mut rung = ClassRung::bottom(class);
+            let mut steps = 0_u32;
+            while let Some(next) = rung.escalate() {
+                assert_eq!(next.class(), class);
+                assert_eq!(next.rank(), rung.rank() + 1);
+                rung = next;
+                steps += 1;
+            }
+            assert_eq!(steps, ClassRung::height(class));
+        }
+    }
 }

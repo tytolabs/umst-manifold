@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Cell UNFOLD-STRATEGY-LATTICE-GENERIC: every class chain obeys the lattice laws, escalation stays in its class
 //! and a Newton-class step runs under the combinator's `unfold` with a monotone, finite ascent.
+//!
+//! The test that reads the crate-private `ClassRung::rank` and `ClassRung::height` runs in the module
+//! `umst_math::solve_strategy::tests`.
 
 use ordered_float::NotNan;
 use umst_math::solve_combinator::{
@@ -9,8 +12,8 @@ use umst_math::solve_combinator::{
     ProblemTolerance, SolveOutcome, StrategyRung, UnfoldStop,
 };
 use umst_math::solve_strategy::{
-    ascent, lattice_step, rung_in, ClassRung, GaussNewtonRung, NewtonRung, ProblemClass,
-    StrategyLattice, StrategyLatticeRefusal,
+    ascent, lattice_step, rung_in, GaussNewtonRung, NewtonRung, StrategyLattice,
+    StrategyLatticeRefusal,
 };
 
 /// The ladders as the cited sources name them, bottom first: the expected chains, independent of the trait.
@@ -51,25 +54,6 @@ fn every_class_chain_obeys_the_lattice_laws() {
     check_laws(&KRYLOV_LADDER);
     check_laws(&NEWTON_LADDER);
     check_laws(&GAUSS_NEWTON_LADDER);
-}
-
-#[test]
-fn class_escalation_stays_in_class_and_ends_at_the_class_height() {
-    for class in [
-        ProblemClass::Newton,
-        ProblemClass::GaussNewton,
-        ProblemClass::Krylov,
-    ] {
-        let mut rung = ClassRung::bottom(class);
-        let mut steps = 0_u32;
-        while let Some(next) = rung.escalate() {
-            assert_eq!(next.class(), class);
-            assert_eq!(next.rank(), rung.rank() + 1);
-            rung = next;
-            steps += 1;
-        }
-        assert_eq!(steps, ClassRung::height(class));
-    }
 }
 
 #[test]
