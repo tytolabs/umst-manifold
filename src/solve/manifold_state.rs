@@ -96,12 +96,14 @@ impl So2 {
     }
 
     /// `cos θ`.
-    pub fn cos(self) -> Rational {
+    #[cfg(test)]
+    pub(crate) fn cos(self) -> Rational {
         self.c
     }
 
     /// `sin θ`.
-    pub fn sin(self) -> Rational {
+    #[cfg(test)]
+    pub(crate) fn sin(self) -> Rational {
         self.s
     }
 
@@ -123,7 +125,7 @@ impl So2 {
     ///
     /// # Errors
     /// [`ManifoldStateRefusal::Arithmetic`] on overflow.
-    pub fn compose(self, other: Self) -> Result<Self, ManifoldStateRefusal> {
+    pub(crate) fn compose(self, other: Self) -> Result<Self, ManifoldStateRefusal> {
         Ok(Self {
             c: self
                 .c
@@ -195,12 +197,13 @@ impl So3 {
     }
 
     /// The matrix.
-    pub fn matrix(&self) -> [[Rational; 3]; 3] {
+    #[cfg(test)]
+    pub(crate) fn matrix(&self) -> [[Rational; 3]; 3] {
         self.m
     }
 
     /// `Rᵀ = R⁻¹`.
-    pub fn transpose(&self) -> Self {
+    pub(crate) fn transpose(&self) -> Self {
         let mut t = self.m;
         for (i, row) in t.iter_mut().enumerate() {
             for (j, x) in row.iter_mut().enumerate() {
@@ -214,7 +217,7 @@ impl So3 {
     ///
     /// # Errors
     /// [`RatRefusal::Overflow`] on overflow.
-    pub fn det(&self) -> Result<Rational, RatRefusal> {
+    pub(crate) fn det(&self) -> Result<Rational, RatRefusal> {
         let m = &self.m;
         let minor = |a: usize, b: usize, c: usize, d: usize| -> Result<Rational, RatRefusal> {
             m[1][a]
@@ -231,7 +234,7 @@ impl So3 {
     ///
     /// # Errors
     /// [`ManifoldStateRefusal::Arithmetic`] on overflow.
-    pub fn compose(&self, other: Self) -> Result<Self, ManifoldStateRefusal> {
+    pub(crate) fn compose(&self, other: Self) -> Result<Self, ManifoldStateRefusal> {
         let mut out = [[zero(); 3]; 3];
         for (i, row) in out.iter_mut().enumerate() {
             for (j, x) in row.iter_mut().enumerate() {
@@ -249,7 +252,8 @@ impl So3 {
     ///
     /// # Errors
     /// [`ManifoldStateRefusal::Arithmetic`] on overflow.
-    pub fn apply(&self, v: &[Rational; 3]) -> Result<[Rational; 3], ManifoldStateRefusal> {
+    #[cfg(test)]
+    pub(crate) fn apply(&self, v: &[Rational; 3]) -> Result<[Rational; 3], ManifoldStateRefusal> {
         let mut out = [zero(); 3];
         for (i, x) in out.iter_mut().enumerate() {
             *x = sum(&[
@@ -302,7 +306,8 @@ impl So3 {
     ///
     /// # Errors
     /// [`ManifoldStateRefusal::Arithmetic`] on overflow.
-    pub fn transport(
+    #[cfg(test)]
+    pub(crate) fn transport(
         &self,
         to: &Self,
         v_spatial: &[Rational; 3],
@@ -359,4 +364,97 @@ pub fn refinement_defect<M: ManifoldState>(
     let half = M::scale(v, Rational::new(1, 2)?)?;
     let halves = x.retract(&half)?.retract(&half)?;
     whole.chord_sq(&halves)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The cell's tests that read the crate-private accessors; the public-surface tests run in
+    //! `tests/unfold_manifold_state.rs`.
+
+    use super::{ManifoldState, ManifoldStateRefusal, So2, So3};
+    use umst_math::exact::Rational;
+
+    fn r(n: i128, d: i128) -> Rational {
+        Rational::new(n, d).expect("rational")
+    }
+
+    fn omegas() -> Vec<Rational> {
+        vec![
+            r(-3, 1),
+            r(-1, 1),
+            r(-1, 3),
+            r(0, 1),
+            r(1, 7),
+            r(1, 2),
+            r(2, 1),
+            r(5, 2),
+        ]
+    }
+
+    #[test]
+    fn so2_retractions_stay_on_the_circle_exactly() {
+        let mut x = So2::identity();
+        for w in omegas() {
+            x = x.retract(&w).expect("retract");
+            So2::new(x.cos(), x.sin()).expect("on the circle");
+        }
+        // ω = 2: v = 1, cay = (0, 1), a quarter turn.
+        assert_eq!(
+            So2::cayley(r(2, 1)).expect("cay"),
+            So2::new(r(0, 1), r(1, 1)).expect("i")
+        );
+        assert_eq!(
+            So2::new(r(1, 1), r(1, 1)),
+            Err(ManifoldStateRefusal::NotOnManifold)
+        );
+    }
+
+    #[test]
+    fn so3_retractions_are_exact_rotations() {
+        let tangents = [
+            [r(1, 1), r(0, 1), r(0, 1)],
+            [r(1, 2), r(-1, 3), r(2, 1)],
+            [r(0, 1), r(0, 1), r(0, 1)],
+        ];
+        let mut x = So3::identity();
+        for w in &tangents {
+            x = x.retract(w).expect("retract");
+            So3::new(x.matrix()).expect("orthogonal with det 1");
+        }
+        let reflection = [
+            [r(-1, 1), r(0, 1), r(0, 1)],
+            [r(0, 1), r(1, 1), r(0, 1)],
+            [r(0, 1), r(0, 1), r(1, 1)],
+        ];
+        assert_eq!(
+            So3::new(reflection),
+            Err(ManifoldStateRefusal::NotOnManifold)
+        );
+    }
+
+    #[test]
+    fn so3_about_one_axis_agrees_with_so2() {
+        for w in omegas() {
+            let q = So3::cayley(&[r(0, 1), r(0, 1), w]).expect("so3").matrix();
+            let p = So2::cayley(w).expect("so2");
+            assert_eq!((q[0][0], q[1][0], q[2][2]), (p.cos(), p.sin(), r(1, 1)));
+        }
+    }
+
+    #[test]
+    fn transport_is_an_isometry_and_round_trips() {
+        let a = So3::cayley(&[r(1, 2), r(1, 1), r(-1, 3)]).expect("a");
+        let b = So3::cayley(&[r(-2, 1), r(1, 5), r(0, 1)]).expect("b");
+        let v = [r(3, 1), r(-1, 2), r(1, 4)];
+        let moved = a.transport(&b, &v).expect("transport");
+        let norm = |u: &[Rational; 3]| {
+            u.iter()
+                .try_fold(Rational::int(0), |acc, x| {
+                    acc.checked_add(x.checked_mul(*x)?)
+                })
+                .expect("norm")
+        };
+        assert_eq!(norm(&moved), norm(&v));
+        assert_eq!(b.transport(&a, &moved).expect("back"), v);
+    }
 }
