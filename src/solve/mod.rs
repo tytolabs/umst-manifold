@@ -42,3 +42,4 @@ pub use tensor_state_certificate::{
     certificate_at_converged, ExactLinearProblem, TensorCertificateRefusal, TensorSolveState,
     TensorStateCertificate,
 };
+pub use manifold_state::{refinement_defect, ManifoldState, ManifoldStateRefusal, So2, So3};
