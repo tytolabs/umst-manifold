@@ -13,9 +13,28 @@ use umst_math::solve_strategy::{
     StrategyLattice, StrategyLatticeRefusal,
 };
 
-fn check_laws<L: StrategyLattice>() -> Vec<L> {
+/// The ladders as the cited sources name them, bottom first: the expected chains, independent of the trait.
+const KRYLOV_LADDER: [StrategyRung; 5] = [
+    StrategyRung::Jacobi,
+    StrategyRung::BlockJacobi,
+    StrategyRung::AlgebraicMultigrid,
+    StrategyRung::GeometricMultigrid,
+    StrategyRung::SparseDirect,
+];
+const NEWTON_LADDER: [NewtonRung; 3] = [
+    NewtonRung::FullStep,
+    NewtonRung::LineSearch,
+    NewtonRung::TrustRegion,
+];
+const GAUSS_NEWTON_LADDER: [GaussNewtonRung; 3] = [
+    GaussNewtonRung::GaussNewton,
+    GaussNewtonRung::LevenbergMarquardt,
+    GaussNewtonRung::FullNewton,
+];
+
+fn check_laws<L: StrategyLattice>(ladder: &[L]) -> Vec<L> {
     let chain = ascent::<L>().expect("lattice laws");
-    assert_eq!(chain.len() as u32, L::HEIGHT + 1);
+    assert_eq!(chain, ladder);
     for (i, w) in chain.windows(2).enumerate() {
         assert_eq!(w[0].rank() as usize, i);
         assert_eq!(w[0].escalate(), Some(w[1]));
@@ -29,9 +48,9 @@ fn check_laws<L: StrategyLattice>() -> Vec<L> {
 
 #[test]
 fn every_class_chain_obeys_the_lattice_laws() {
-    assert_eq!(check_laws::<StrategyRung>().len(), 5);
-    assert_eq!(check_laws::<NewtonRung>().len(), 3);
-    assert_eq!(check_laws::<GaussNewtonRung>().len(), 3);
+    check_laws(&KRYLOV_LADDER);
+    check_laws(&NEWTON_LADDER);
+    check_laws(&GAUSS_NEWTON_LADDER);
 }
 
 #[test]
@@ -163,9 +182,9 @@ fn a_newton_class_step_runs_under_unfold_with_a_monotone_finite_ascent() {
             w[1]
         );
     }
-    for target in ascent::<NewtonRung>().expect("newton") {
+    for target in NEWTON_LADDER {
         assert!(seen.contains(&target), "{target:?} never ran");
     }
-    let escalations = seen.windows(2).filter(|w| w[0] != w[1]).count() as u32;
-    assert_eq!(escalations, NewtonRung::HEIGHT);
+    let escalations = seen.windows(2).filter(|w| w[0] != w[1]).count();
+    assert_eq!(escalations, NEWTON_LADDER.len() - 1);
 }

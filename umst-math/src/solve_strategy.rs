@@ -9,7 +9,7 @@
 //!
 //! - [`StrategyRung`], the preconditioner ladder of a linear (Krylov) solve, is the chain the combinator already runs;
 //! - [`NewtonRung`]: a full Newton step, then a backtracking line search, then a trust region, the globalisations of
-//!   Nocedal and Wright, *Numerical Optimization*, 2nd ed., 2006, chapters 3 and 4, ordered by robustness (Definition);
+//!   Nocedal and Wright, *Numerical Optimization*, 2nd ed., 2006, chapters 3 and 4, each rung converging from a wider set of starting points than the one below (Definition);
 //! - [`GaussNewtonRung`]: Gauss–Newton, then Levenberg–Marquardt, then full Newton on the least-squares objective
 //!   (second-order terms restored for large residuals), Nocedal and Wright 2006, chapter 10 (Definition).
 //!

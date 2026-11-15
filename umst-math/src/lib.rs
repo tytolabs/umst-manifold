@@ -167,6 +167,11 @@ pub use solve_variational_sweep::{
     lift_exact, SweepCertificate, SweepLedger, SymmetricOperator, TruncationGrade,
     VariationalSweepRefusal,
 };
+/// The per-class strategy chains: the lattice laws, the Newton and Gauss–Newton ladders and their disjoint union.
+pub use solve_strategy::{
+    ascent, lattice_step, rung_in, ClassRung, GaussNewtonRung, NewtonRung, ProblemClass,
+    StrategyLattice, StrategyLatticeRefusal,
+};
 /// CG stall window from the Lanczos spectrum of a CG coefficient trace.
 pub use cg_spectral_window::{CgCoeff, SpectralWindow, SpectralWindowRefuse};
 /// Profile matrices, their `L D Lᵀ` factor, and the definiteness and inertia certificates it carries.
