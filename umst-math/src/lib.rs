@@ -192,7 +192,7 @@ pub use generalized_eigen::{
 };
 /// The typed `M`-norm and the Sturm count with its evidence and refusals.
 pub use generalized_eigen::{
-    mass_norm, sturm_count, MassNorm, SturmEvidence, SturmTrial, SturmUpper, UncheckedReason,
+    mass_norm, rounding_gamma, sturm_count, MassNorm, SturmEvidence, SturmTrial, SturmUpper, UncheckedReason,
 };
 /// THEOREM-BOUND: Clausius–Duhem admissibility (`Gate.lean` conjunct; SSOT for ucrs/formal drift)
 pub use manifold::csg::{clausius_duhem_admissible, ThermoGateState};

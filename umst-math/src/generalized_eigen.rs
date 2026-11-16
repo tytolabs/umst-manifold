@@ -69,6 +69,26 @@ pub enum EigenRefuse {
     /// A computed `wᵀMw` is negative beyond the rounding bound of its own evaluation (see [`mass_norm`]): `M` is
     /// not positive on that vector, so no `M`-norm exists.
     MassIndefinite,
+    /// Twice the number of wanted pairs, the progress window of the unfold, does not fit its `u32` length.
+    ProgressWindowOverflow {
+        /// The number of pairs wanted.
+        wanted: usize,
+    },
+    /// A member of a cluster of overlapping pairs has no component outside the members before it (its `M`-norm
+    /// after orthogonalisation is zero within rounding), so the cluster does not span as many directions as it
+    /// has members and Kahan's bound has no basis.
+    ClusterMemberVanished {
+        /// Position of the member in its cluster, lowest Rayleigh quotient first.
+        member: usize,
+    },
+    /// Every start candidate (see [`lowest_eigenpairs`]) vanished after projection out of the deflated space. The
+    /// deflation itself was admitted; this is a refusal of the start, not of the deflation.
+    StartVectorVanished,
+    /// The rounding bound `γ_k = k u / (1 − k u)` does not exist for this many rounded operations (`k u ≥ 1`).
+    RoundingBoundVacuous {
+        /// The number of rounded operations `k`.
+        terms: usize,
+    },
 }
 
 impl From<ProfileRefuse> for EigenRefuse {
@@ -266,6 +286,9 @@ struct Krylov {
     alpha: Vec<f64>,
     beta: Vec<f64>,
     exhausted: bool,
+    /// The residual of this state ([`Context::residual`]), computed when the state is built so that a refusal of
+    /// the Ritz problem is carried in `refusal` with its own type.
+    ritz_residual: NotNan<f64>,
     /// A refusal met inside a step. The unfold's step speaks [`CombinatorRefuse`], which cannot carry it, so the
     /// state does: the iteration ends and [`finalise`] returns the refusal before it builds any pair.
     refusal: Option<EigenRefuse>,
@@ -293,16 +316,36 @@ fn scale(x: &[f64], a: f64) -> Vec<f64> {
     x.iter().map(|v| v * a).collect()
 }
 
+/// The rounding-error constant `γ_k = k u / (1 − k u)` of `k` rounded operations, the one place it is computed.
+///
+/// - **Definition**: `u = ε/2 = 2⁻⁵³`, the unit roundoff of IEEE 754 binary64 in round-to-nearest
+///   (`f64::EPSILON` is the spacing `2⁻⁵²` at 1).
+/// - **Cited**: N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., 2002, §3.1: a product of
+///   `k` factors `(1 + δᵢ)^{±1}` with `|δᵢ| ≤ u` and `k u < 1` equals `1 + θ` with `|θ| ≤ γ_k`.
+/// - **Absent** (PB-B8-SDF-EIGEN-CORE-CONNECTIONS-REWORK): the lemma number within §3.1, the publisher and the
+///   DOI of that edition. No file of this repository states them, so they are not written here; the cell that
+///   reads the book supplies them.
+///
+/// # Errors
+/// [`EigenRefuse::RoundingBoundVacuous`] when `k u ≥ 1`, where the bound does not exist.
+pub fn rounding_gamma(terms: usize) -> Result<f64, EigenRefuse> {
+    let ku = usize_to_f64(terms) * (f64::EPSILON / usize_to_f64(2));
+    if ku < 1.0 {
+        Ok(ku / (1.0 - ku))
+    } else {
+        Err(EigenRefuse::RoundingBoundVacuous { terms })
+    }
+}
+
 /// `‖w‖_M = sqrt(wᵀMw)` with a typed zero and a typed refusal.
 ///
-/// The computed `q = fl(wᵀ fl(Mw))` differs from the exact value by at most `b = γ_k |w|ᵀ|M||w|`,
-/// `γ_k = k u / (1 − k u)`, `k = n + w_max` (dot length plus the widest row of `M`) and `u` the unit roundoff
-/// (Higham 2002, §3.1). So `q > 0` gives a norm, `−b ≤ q ≤ 0` is zero to within that bound, and `q < −b` proves
-/// the exact `wᵀMw` negative.
+/// The computed `q = fl(wᵀ fl(Mw))` differs from the exact value by at most `b = γ_k |w|ᵀ|M||w|`, with
+/// `k = n + w_max` (dot length plus the widest row of `M`) and `γ_k` from [`rounding_gamma`]. So `q > 0` gives a
+/// norm, `−b ≤ q ≤ 0` is zero to within that bound, and `q < −b` proves the exact `wᵀMw` negative.
 ///
 /// # Errors
 /// [`EigenRefuse::MassIndefinite`] for `q < −b`; [`EigenRefuse::Profile`] for a wrong length or a non-finite
-/// input, product or `q`.
+/// input, product or `q`; [`EigenRefuse::RoundingBoundVacuous`] from [`rounding_gamma`].
 pub fn mass_norm(m: &SymmetricProfile, w: &[f64]) -> Result<MassNorm, EigenRefuse> {
     let mw = m.mul(w)?;
     mass_norm_of(m, w, &mw)
@@ -317,9 +360,7 @@ fn mass_norm_of(m: &SymmetricProfile, w: &[f64], mw: &[f64]) -> Result<MassNorm,
     if q > 0.0 {
         return Ok(MassNorm::Positive(q.sqrt()));
     }
-    let k = usize_to_f64(w.len() + m.max_row_width());
-    let u = f64::EPSILON / usize_to_f64(2);
-    let bound = k * u / (1.0 - k * u) * m.abs_quadratic(w);
+    let bound = rounding_gamma(w.len() + m.max_row_width())? * m.abs_quadratic(w);
     if q >= -bound {
         Ok(MassNorm::ZeroWithinRounding)
     } else {
@@ -346,8 +387,10 @@ impl Context<'_> {
         if k.exhausted {
             return Ok(k.clone());
         }
+        // A refused state ends the unfold (residual zero, exhausted); `finalise` returns the refusal, no pair.
         let refused = |e: EigenRefuse| Krylov {
             exhausted: true,
+            ritz_residual: NotNan::default(),
             refusal: Some(e),
             ..k.clone()
         };
@@ -388,32 +431,43 @@ impl Context<'_> {
         next.alpha.push(alpha);
         let Some(beta) = beta.filter(|_| next.alpha.len() < self.capacity) else {
             next.exhausted = true;
-            return Ok(next);
+            return Ok(self.measured(next, k));
         };
         next.beta.push(beta);
         next.q.push(Rc::from(scale(&w, beta.recip())));
         next.mq.push(Rc::from(scale(&mw, beta.recip())));
-        Ok(next)
+        Ok(self.measured(next, k))
+    }
+
+    /// `next` with its residual, or `before` carrying the refusal of the Ritz problem.
+    fn measured(&self, next: Krylov, before: &Krylov) -> Krylov {
+        match self.residual(&next) {
+            Ok(ritz_residual) => Krylov {
+                ritz_residual,
+                ..next
+            },
+            Err(e) => Krylov {
+                exhausted: true,
+                ritz_residual: NotNan::default(),
+                refusal: Some(e),
+                ..before.clone()
+            },
+        }
     }
 
     /// Largest relative Ritz residual estimate `|β s_last| / |θ|` over the wanted pairs; zero on an invariant
-    /// subspace; the largest finite `f64` until enough Ritz values exist.
-    fn residual(&self, k: &Krylov) -> Result<NotNan<f64>, CombinatorRefuse> {
-        let not_yet = NotNan::new(f64::MAX).map_err(|_| CombinatorRefuse::NonFiniteQuantity)?;
-        if k.refusal.is_some() {
-            // Ends the unfold; `finalise` returns the refusal and no pair.
-            return NotNan::new(0.0).map_err(|_| CombinatorRefuse::NonFiniteQuantity);
-        }
+    /// subspace; the largest finite `f64` until enough Ritz values exist. A refusal of the tridiagonal Ritz
+    /// problem is returned as itself.
+    fn residual(&self, k: &Krylov) -> Result<NotNan<f64>, EigenRefuse> {
         let m = k.alpha.len();
         if m < self.wanted {
-            return if k.exhausted {
-                NotNan::new(0.0).map_err(|_| CombinatorRefuse::NonFiniteQuantity)
+            return Ok(if k.exhausted {
+                NotNan::default()
             } else {
-                Ok(not_yet)
-            };
+                not_nan(f64::MAX)?
+            });
         }
-        let (theta, s) = tridiagonal_eigen(&k.alpha, &k.beta[..m - 1])
-            .map_err(|_| CombinatorRefuse::NonFiniteQuantity)?;
+        let (theta, s) = tridiagonal_eigen(&k.alpha, &k.beta[..m - 1])?;
         let tail = if k.exhausted || k.beta.len() < m {
             0.0
         } else {
@@ -424,18 +478,37 @@ impl Context<'_> {
             let est = (tail * s[m - 1][i]).abs() / theta[i].abs().max(f64::MIN_POSITIVE);
             worst.max(est)
         });
-        NotNan::new(worst).map_err(|_| CombinatorRefuse::NonFiniteQuantity)
+        not_nan(worst)
     }
 }
 
+/// A residual that is a number; NaN is the non-finite refusal of the profile layer.
+fn not_nan(x: f64) -> Result<NotNan<f64>, EigenRefuse> {
+    NotNan::new(x).map_err(|_| EigenRefuse::Profile(ProfileRefuse::NonFinite))
+}
+
+/// The progress window of the unfold, twice the number wanted, as the `u32` the window type holds.
+fn progress_window_len(wanted: usize) -> Result<u32, EigenRefuse> {
+    wanted
+        .checked_mul(2)
+        .and_then(|len| u32::try_from(len).ok())
+        .ok_or(EigenRefuse::ProgressWindowOverflow { wanted })
+}
+
 /// Lowest `request.wanted` eigenpairs of `(K, M)` with certificates, as a budgeted unfold.
+///
+/// The start is the first of these candidates that keeps a positive `M`-norm after projection out of the deflated
+/// space: the low-discrepancy vector `r = frac(i·φ)` pushed through `A` once; `r` itself; then each unit vector
+/// in index order. The later candidates are a deterministic re-seed for a first candidate that lands exactly in
+/// the deflated span; when every candidate vanishes the refusal is [`EigenRefuse::StartVectorVanished`].
 ///
 /// The progress window is twice the number wanted: Lanczos with a spectral transformation typically converges
 /// the `p` extreme pairs within about `2p` steps (Parlett 1998 §13.4), so a longer flat stretch is a stall.
 ///
 /// # Errors
 /// [`EigenRefuse`] when `M` is not positive definite, `σ` is not below the spectrum, the request or deflation is
-/// malformed, a factorisation refuses, or the unfold refuses.
+/// malformed, a factorisation refuses, no start candidate survives the deflation, a step refuses, or the unfold
+/// refuses.
 pub fn lowest_eigenpairs<Meter: StepEnergyMeter>(
     pencil: Pencil<'_>,
     request: &EigenRequest,
@@ -471,13 +544,12 @@ pub fn lowest_eigenpairs<Meter: StepEnergyMeter>(
         capacity,
     };
     let start = start_vector(&ctx, n)?;
-    let window_len = u32::try_from(request.wanted.saturating_mul(2)).unwrap_or(u32::MAX);
-    let window = ProblemProgressWindow::from_krylov_restart(window_len)?;
+    let window = ProblemProgressWindow::from_krylov_restart(progress_window_len(request.wanted)?)?;
     // One Lanczos step erases the bits of one new basis vector.
     let bits = usize_to_f64(n) * f64::from(f64::MANTISSA_DIGITS);
     let outcome = unfold(
         start,
-        |k| ctx.residual(k),
+        |k| Ok(k.ritz_residual),
         |k, _rung| ctx.step(k),
         UnfoldStop::new(request.tolerance, budget, window, bits)?,
         meter,
@@ -538,32 +610,42 @@ fn deflation_basis(
 
 /// A deterministic start: the low-discrepancy sequence `frac(i·φ)` with `φ` the golden ratio conjugate, pushed
 /// through `A` once and orthogonalised against the deflated space, so no eigenvector is favoured by structure.
+/// When that vector vanishes in the deflated space the re-seed candidates of [`lowest_eigenpairs`] follow.
 fn start_vector(ctx: &Context<'_>, n: usize) -> Result<Krylov, EigenRefuse> {
     let five = usize_to_f64(5);
     let phi = (five.sqrt() - 1.0) / usize_to_f64(2);
     let raw: Vec<f64> = (0..n)
         .map(|i| (usize_to_f64(i + 1) * phi).fract())
         .collect();
-    let v = ctx.shifted.solve(&ctx.m.mul(&raw)?)?;
-    let v = orthogonalise(orthogonalise(v, &ctx.z, &ctx.mz), &ctx.z, &ctx.mz);
-    let mv = ctx.m.mul(&v)?;
-    let MassNorm::Positive(norm) = mass_norm_of(ctx.m, &v, &mv)? else {
-        return Err(EigenRefuse::DeflationInvalid);
-    };
-    Ok(Krylov {
-        q: vec![Rc::from(scale(&v, norm.recip()))],
-        mq: vec![Rc::from(scale(&mv, norm.recip()))],
-        alpha: Vec::new(),
-        beta: Vec::new(),
-        exhausted: false,
-        refusal: None,
-    })
+    let pushed = ctx.shifted.solve(&ctx.m.mul(&raw)?)?;
+    let unit = |i: usize| -> Vec<f64> { (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect() };
+    let candidates = [pushed, raw].into_iter().chain((0..n).map(unit));
+    for candidate in candidates {
+        let v = orthogonalise(orthogonalise(candidate, &ctx.z, &ctx.mz), &ctx.z, &ctx.mz);
+        let mv = ctx.m.mul(&v)?;
+        if let MassNorm::Positive(norm) = mass_norm_of(ctx.m, &v, &mv)? {
+            let start = Krylov {
+                q: vec![Rc::from(scale(&v, norm.recip()))],
+                mq: vec![Rc::from(scale(&mv, norm.recip()))],
+                alpha: Vec::new(),
+                beta: Vec::new(),
+                exhausted: false,
+                ritz_residual: NotNan::default(),
+                refusal: None,
+            };
+            let ritz_residual = ctx.residual(&start)?;
+            return Ok(Krylov {
+                ritz_residual,
+                ..start
+            });
+        }
+    }
+    Err(EigenRefuse::StartVectorVanished)
 }
 
 /// Rayleigh quotient `ρ` and the certificate radius of an `M`-normalised `x`: `δ = ‖K x − ρ M x‖_{M⁻¹}` plus the
-/// floating-point allowance `η = γ_k (|x|ᵀ|K||x| + |ρ| |x|ᵀ|M||x|) / xᵀMx`, `γ_k = k u / (1 − k u)` with
-/// `k = n + w` (dot length plus the widest row) and `u` the unit roundoff (Higham, *Accuracy and Stability of
-/// Numerical Algorithms*, 2nd ed., 2002, §3.1). The allowance covers the rounding of the computed `ρ`, so an
+/// floating-point allowance `η = γ_k (|x|ᵀ|K||x| + |ρ| |x|ᵀ|M||x|) / xᵀMx`, with `k = n + w` (dot length plus the
+/// widest row) and `γ_k` from [`rounding_gamma`], which carries the citation. The allowance covers the rounding of the computed `ρ`, so an
 /// exact eigenpair yields an interval that still contains its eigenvalue.
 fn rayleigh(
     pencil: Pencil<'_>,
@@ -576,9 +658,7 @@ fn rayleigh(
     let rho = dot(x, &kx) / xmx;
     let r = axpy(&kx, -rho, &mx);
     let delta = (mfac.inverse_norm_sq(&r)? / xmx).sqrt();
-    let k = usize_to_f64(x.len() + pencil.k.max_row_width().max(pencil.m.max_row_width()));
-    let u = f64::EPSILON / usize_to_f64(2);
-    let gamma = k * u / (1.0 - k * u);
+    let gamma = rounding_gamma(x.len() + pencil.k.max_row_width().max(pencil.m.max_row_width()))?;
     let eta = gamma * (pencil.k.abs_quadratic(x) + rho.abs() * pencil.m.abs_quadratic(x)) / xmx;
     Ok((rho, delta, eta))
 }
@@ -735,7 +815,7 @@ fn cluster_bound(
             let w = orthogonalise(orthogonalise(p.vector.to_vec(), &x, &mx), &x, &mx);
             let mw = pencil.m.mul(&w)?;
             let MassNorm::Positive(norm) = mass_norm_of(pencil.m, &w, &mw)? else {
-                return Err(EigenRefuse::DeflationInvalid);
+                return Err(EigenRefuse::ClusterMemberVanished { member: x.len() });
             };
             x.push(Rc::from(scale(&w, norm.recip())));
             mx.push(Rc::from(scale(&mw, norm.recip())));
@@ -1067,4 +1147,185 @@ pub fn tridiagonal_eigen(
         return Err(EigenRefuse::TridiagonalNoConvergence);
     }
     Ok((values, vectors))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit seam for the refusals no public input reaches: `spd_factor` and the start vector refuse an indefinite
+    //! mass before a Lanczos step runs, so the step and `finalise` are driven here on injected states.
+    use super::*;
+    use crate::profile_ldlt::{Clique, ProfilePattern};
+
+    fn dense(n: usize, entries: &[f64]) -> SymmetricProfile {
+        let dofs: Vec<usize> = (0..n).collect();
+        ProfilePattern::from_cliques(n, [dofs.as_slice()])
+            .expect("pattern")
+            .assemble([Clique {
+                dofs: &dofs,
+                block: entries,
+            }])
+            .expect("matrix")
+    }
+
+    fn identity(n: usize) -> SymmetricProfile {
+        let e: Vec<f64> = (0..n * n)
+            .map(|i| if i / n == i % n { 1.0 } else { 0.0 })
+            .collect();
+        dense(n, &e)
+    }
+
+    fn context<'a>(shifted: &SymmetricProfile, m: &'a SymmetricProfile) -> Context<'a> {
+        Context {
+            shifted: ldlt(shifted).expect("shifted factor"),
+            z: Vec::new(),
+            mz: Vec::new(),
+            m,
+            wanted: 1,
+            capacity: 2,
+        }
+    }
+
+    fn state(q: &[f64], mq: &[f64]) -> Krylov {
+        Krylov {
+            q: vec![Rc::from(q.to_vec())],
+            mq: vec![Rc::from(mq.to_vec())],
+            alpha: Vec::new(),
+            beta: Vec::new(),
+            exhausted: false,
+            ritz_residual: not_nan(f64::MAX).expect("number"),
+            refusal: None,
+        }
+    }
+
+    fn request() -> EigenRequest {
+        EigenRequest {
+            wanted: 1,
+            shift: -1.0,
+            deflation: Vec::new(),
+            tolerance: ProblemTolerance::from_problem(1.0, 1e-10).expect("tol"),
+        }
+    }
+
+    /// The step on `start` must carry exactly `refusal`: no Lanczos coefficient pushed (a breakdown pushes `α` and
+    /// carries no refusal), and `finalise` returns the refusal instead of pairs.
+    fn assert_carried(ctx: &Context<'_>, start: &Krylov, refusal: EigenRefuse) {
+        let next = ctx.step(start).expect("the step itself returns a state");
+        assert_eq!(next.refusal, Some(refusal));
+        assert!(next.exhausted, "a refused state ends the iteration");
+        assert!(
+            next.alpha.is_empty() && next.beta.is_empty() && next.q.len() == 1,
+            "a refusal is not a breakdown: no coefficient is recorded"
+        );
+        assert_eq!(ctx.step(&next).expect("idempotent").refusal, Some(refusal));
+        let spd = identity(2);
+        let mfac = spd_factor(&spd).expect("spd");
+        let pencil = Pencil { k: &spd, m: &spd };
+        assert_eq!(
+            finalise(ctx, pencil, &mfac, &request(), &next).err(),
+            Some(refusal)
+        );
+    }
+
+    #[test]
+    fn a_mass_norm_refusal_inside_a_step_reaches_finalise_and_is_not_a_breakdown() {
+        // M = [[1, 2], [2, 1]] (indefinite), K − σM = I, q₀ = e₀: w = Mq₀ − 5q₀ = (−4, 2), wᵀMw = −12.
+        let m = dense(2, &[1.0, 2.0, 2.0, 1.0]);
+        let ctx = context(&identity(2), &m);
+        assert_carried(
+            &ctx,
+            &state(&[1.0, 0.0], &[1.0, 2.0]),
+            EigenRefuse::MassIndefinite,
+        );
+    }
+
+    #[test]
+    fn a_true_breakdown_records_its_coefficient_and_carries_no_refusal() {
+        // M = I, K − σM = I: A = I, so w = 0 after one step. This is the breakdown the refusals must differ from.
+        let m = identity(2);
+        let ctx = context(&identity(2), &m);
+        let next = ctx.step(&state(&[1.0, 0.0], &[1.0, 0.0])).expect("step");
+        assert_eq!(next.refusal, None);
+        assert!(next.exhausted);
+        assert_eq!(next.alpha, vec![1.0]);
+        assert_eq!(next.ritz_residual, NotNan::default());
+    }
+
+    #[test]
+    fn a_solve_refusal_inside_a_step_reaches_finalise() {
+        let m = identity(2);
+        let ctx = context(&identity(2), &m);
+        assert_carried(
+            &ctx,
+            &state(&[1.0, 0.0], &[f64::NAN, 0.0]),
+            EigenRefuse::Profile(ProfileRefuse::NonFinite),
+        );
+    }
+
+    #[test]
+    fn a_multiply_refusal_inside_a_step_reaches_finalise() {
+        // The solve is of order 2 and succeeds; M is of order 3, so the product M w refuses with its own value.
+        let m = identity(3);
+        let ctx = context(&identity(2), &m);
+        assert_carried(
+            &ctx,
+            &state(&[1.0, 0.0], &[1.0, 0.0]),
+            EigenRefuse::Profile(ProfileRefuse::DimMismatch),
+        );
+    }
+
+    #[test]
+    fn a_tridiagonal_refusal_is_the_residual_refusal_and_is_carried_by_the_step() {
+        let m = identity(2);
+        let ctx = context(&identity(2), &m);
+        let bad = Krylov {
+            alpha: vec![f64::NAN, 1.0],
+            beta: vec![1.0],
+            exhausted: true,
+            ..state(&[1.0, 0.0], &[1.0, 0.0])
+        };
+        assert_eq!(
+            ctx.residual(&bad),
+            Err(EigenRefuse::TridiagonalNoConvergence)
+        );
+        let before = state(&[1.0, 0.0], &[1.0, 0.0]);
+        let carried = ctx.measured(bad, &before);
+        assert_eq!(carried.refusal, Some(EigenRefuse::TridiagonalNoConvergence));
+        assert!(carried.exhausted && carried.alpha.is_empty());
+    }
+
+    #[test]
+    fn the_progress_window_refuses_what_u32_cannot_hold() {
+        assert_eq!(progress_window_len(3), Ok(6));
+        let half = usize::try_from(u32::MAX / 2).expect("usize holds u32");
+        assert_eq!(progress_window_len(half), Ok(u32::MAX - 1));
+        assert_eq!(
+            progress_window_len(half + 1),
+            Err(EigenRefuse::ProgressWindowOverflow { wanted: half + 1 })
+        );
+        assert_eq!(
+            progress_window_len(usize::MAX),
+            Err(EigenRefuse::ProgressWindowOverflow { wanted: usize::MAX })
+        );
+    }
+
+    #[test]
+    fn a_vanished_cluster_member_is_named() {
+        let m = identity(2);
+        let k = dense(2, &[2.0, 0.0, 0.0, 3.0]);
+        let mfac = spd_factor(&m).expect("spd");
+        let pair = |v: &[f64]| weinstein(2.0, 0.0, 0.0, Rc::from(v.to_vec()));
+        // The second member is the first again: nothing of it is left outside the first.
+        let twice = [pair(&[1.0, 0.0]), pair(&[1.0, 0.0])];
+        assert_eq!(
+            cluster_bound(Pencil { k: &k, m: &m }, &mfac, &twice).err(),
+            Some(EigenRefuse::ClusterMemberVanished { member: 1 })
+        );
+        let independent = [pair(&[1.0, 0.0]), pair(&[0.0, 1.0])];
+        assert_eq!(
+            cluster_bound(Pencil { k: &k, m: &m }, &mfac, &independent)
+                .expect("cluster")
+                .len(),
+            2
+        );
+    }
 }
