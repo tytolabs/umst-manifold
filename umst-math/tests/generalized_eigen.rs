@@ -1051,3 +1051,53 @@ fn rounding_gamma_is_ku_over_one_minus_ku_and_refuses_when_vacuous() {
     );
     assert!(rounding_gamma(vacuous - 1).expect("γ").is_finite());
 }
+
+// Challenger third pass (Opus): the unit-vector stage of the start re-seed.
+
+#[test]
+fn a_start_whose_first_two_candidates_vanish_is_reseeded_by_a_unit_vector() {
+    // M = K = μI and σ = 0, so A = (K − σM)⁻¹M = I and the first candidate A r is r itself. μ is chosen so that
+    // the computed M-norm of r = frac(iφ) is exactly 1: deflating r then annuls A r and r exactly (r − 1·r = 0),
+    // and only a unit vector can start the iteration. The preconditions are recomputed here with the solver's
+    // own operations, so a construction that does not annul both candidates fails here, not silently.
+    let phi = (5.0_f64.sqrt() - 1.0) / 2.0;
+    let r: Vec<f64> = (1..=2).map(|i| (i as f64 * phi).fract()).collect();
+    let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(x, y)| x * y).sum() };
+    let ortho = |w: &[f64], z: &[f64], mz: &[f64]| -> Vec<f64> {
+        let c = dot(w, mz);
+        w.iter().zip(z).map(|(wi, zi)| wi + -c * zi).collect()
+    };
+    let vanishes = |w: &[f64], mz: &[f64]| {
+        let once = ortho(w, &r, mz);
+        ortho(&once, &r, mz).iter().all(|v| *v == 0.0)
+    };
+    let mu0 = 1.0 / (r[0] * r[0] + r[1] * r[1]);
+    let m = (0..4096_u64)
+        .flat_map(|j| [mu0.to_bits() + j, mu0.to_bits() - j])
+        .map(f64::from_bits)
+        .find_map(|mu| {
+            let m = dense(2, &[mu, 0.0, 0.0, mu]);
+            let mz = m.mul(&r).expect("M r");
+            let shifted = ldlt(&m.combine(1.0, &m, -0.0).expect("K − 0M")).expect("factor");
+            let pushed = shifted.solve(&mz).expect("A r");
+            (dot(&r, &mz) == 1.0 && vanishes(&pushed, &mz) && vanishes(&r, &mz)).then_some(m)
+        })
+        .expect("a μ with ‖r‖_M = 1 that annuls both candidates");
+    let req = EigenRequest {
+        deflation: vec![Deflation { vector: r.clone() }],
+        ..request(1, 0.0)
+    };
+    let sol = converged(
+        lowest_eigenpairs(Pencil { k: &m, m: &m }, &req, budget(), &meter())
+            .expect("a unit vector survives the deflation, so the start is admitted"),
+    );
+    assert_eq!(
+        (sol.deflated.len(), sol.pairs.len(), sol.shortfall),
+        (1, 1, 0)
+    );
+    let p = &sol.pairs[0];
+    assert!(p.lower <= 1.0 && 1.0 <= p.upper, "{p:?}");
+    // The re-seeded start stays in the M-complement of the deflated vector, and so does the pair.
+    let mr = m.mul(&r).expect("M r");
+    assert!(dot(&p.vector, &mr).abs() <= 1e-12, "{p:?}");
+}
