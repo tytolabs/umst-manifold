@@ -10,11 +10,12 @@
 use std::f64::consts::PI;
 
 use umst_math::generalized_eigen::{
-    lowest_eigenpairs, tridiagonal_eigen, Completeness, Deflation, EigenBound, EigenRefuse,
-    EigenRequest, Pencil,
+    lowest_eigenpairs, mass_norm, sturm_count, tridiagonal_eigen, Completeness, Deflation,
+    EigenBound, EigenRefuse, EigenRequest, MassNorm, Pencil, SturmEvidence, SturmTrial, SturmUpper,
+    UncheckedReason,
 };
 use umst_math::profile_ldlt::{
-    ldlt, spd_factor, Clique, ProfilePattern, ProfileRefuse, SymmetricProfile,
+    ldlt, spd_factor, Clique, Inertia, ProfilePattern, ProfileRefuse, SymmetricProfile,
 };
 use umst_math::solve_combinator::{EnergyBudget, FixedJouleMeter, ProblemTolerance, SolveOutcome};
 
@@ -437,5 +438,408 @@ fn a_missed_copy_of_a_double_eigenvalue_is_never_certified() {
         ),
         "{:?}",
         sol.completeness
+    );
+}
+
+/// A dense symmetric matrix as one clique over all rows (row-major `n × n`).
+fn dense(n: usize, entries: &[f64]) -> SymmetricProfile {
+    let dofs: Vec<usize> = (0..n).collect();
+    ProfilePattern::from_cliques(n, [dofs.as_slice()])
+        .expect("pattern")
+        .assemble([Clique {
+            dofs: &dofs,
+            block: entries,
+        }])
+        .expect("matrix")
+}
+
+fn request(wanted: usize, shift: f64) -> EigenRequest {
+    EigenRequest {
+        wanted,
+        shift,
+        deflation: Vec::new(),
+        tolerance: ProblemTolerance::from_problem(1.0, 1e-10).expect("tol"),
+    }
+}
+
+#[test]
+fn a_mass_matrix_that_is_not_positive_definite_refuses_with_its_row() {
+    let k = dense(2, &[2.0, -1.0, -1.0, 2.0]);
+    // Pivots 1 and 1 − 4 = −3: indefinite at row 1.
+    let indefinite = dense(2, &[1.0, 2.0, 2.0, 1.0]);
+    // Pivots 1 and 1 − 1 = 0: singular at row 1.
+    let singular = dense(2, &[1.0, 1.0, 1.0, 1.0]);
+    // First pivot −1: negative definite, refused at row 0.
+    let negative = dense(2, &[-1.0, 0.0, 0.0, -1.0]);
+    for (m, row) in [(&indefinite, 1), (&singular, 1), (&negative, 0)] {
+        assert_eq!(
+            lowest_eigenpairs(Pencil { k: &k, m }, &request(1, -1.0), budget(), &meter()).err(),
+            Some(EigenRefuse::MassNotPositiveDefinite { row })
+        );
+    }
+}
+
+#[test]
+fn a_shift_exactly_at_an_eigenvalue_refuses_with_the_pivot_row() {
+    // K = diag(1, 2, 3), M = I: the shift 2 is the second eigenvalue, and the pivot of row 1 is exactly zero.
+    let k = dense(3, &[1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0]);
+    let m = dense(3, &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(
+        lowest_eigenpairs(
+            Pencil { k: &k, m: &m },
+            &request(1, 2.0),
+            budget(),
+            &meter()
+        )
+        .err(),
+        Some(EigenRefuse::Profile(ProfileRefuse::NearZeroPivot {
+            row: 1
+        }))
+    );
+    // One step to either side the factor exists and the entry check counts what lies below.
+    assert_eq!(
+        lowest_eigenpairs(
+            Pencil { k: &k, m: &m },
+            &request(1, 2.5),
+            budget(),
+            &meter()
+        )
+        .err(),
+        Some(EigenRefuse::ShiftNotBelowSpectrum { below: 2 })
+    );
+}
+
+#[test]
+fn inertia_of_an_all_negative_factor_counts_every_row() {
+    let (k, m) = bar(8, true);
+    let n = k.n();
+    let minus_k = k.combine(-1.0, &m, 0.0).expect("−K");
+    assert_eq!(
+        ldlt(&minus_k).expect("factor").inertia(),
+        Inertia {
+            negative: n,
+            positive: 0
+        }
+    );
+    assert_eq!(
+        spd_factor(&minus_k).err(),
+        Some(ProfileRefuse::NotPositiveDefinite { row: 0 })
+    );
+    // A shift above the whole spectrum: every pivot of K − σM is negative and the solver names the count.
+    assert_eq!(
+        lowest_eigenpairs(
+            Pencil { k: &k, m: &m },
+            &request(1, bar_exact(8, 7) + 1.0),
+            budget(),
+            &meter()
+        )
+        .err(),
+        Some(EigenRefuse::ShiftNotBelowSpectrum { below: n })
+    );
+}
+
+/// `tridiag(1, 2, 1)` of order 3 with `M = I`: eigenvalues `2 − √2`, `2`, `2 + √2`. Its leading `2 × 2` block
+/// has eigenvalues 1 and 3, and its leading `1 × 1` block has eigenvalue 2, so the unpivoted factor of `K − τI`
+/// has an exactly zero pivot at row 1 for `τ = 1` and at row 0 for `τ = 2`.
+fn chain3() -> (SymmetricProfile, SymmetricProfile) {
+    (
+        dense(3, &[2.0, 1.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 2.0]),
+        dense(3, &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+    )
+}
+
+#[test]
+fn sturm_falls_back_to_the_lower_third_after_a_near_zero_midpoint_pivot() {
+    let (k, m) = chain3();
+    let pencil = Pencil { k: &k, m: &m };
+    // Gap (0.75, 1.25): the midpoint is exactly 1, where the pivot of row 1 vanishes; the lower third,
+    // 0.75 + 0.5/3, has one eigenvalue (2 − √2 ≈ 0.586) below it.
+    let third = 0.75 + 0.5 / 3.0;
+    let evidence = SturmEvidence {
+        upper: SturmUpper::NextRitz(1.25),
+        trial: SturmTrial::LowerThird {
+            midpoint: ProfileRefuse::NearZeroPivot { row: 1 },
+        },
+    };
+    assert_eq!(
+        sturm_count(pencil, 1, (0.5, 0.75), Some(1.25)),
+        Completeness::Certified {
+            tau: third,
+            below: 1,
+            evidence
+        }
+    );
+    // The same fallback reports a disagreeing count as missed, never as certified.
+    assert_eq!(
+        sturm_count(pencil, 0, (0.5, 0.75), Some(1.25)),
+        Completeness::Missed {
+            tau: third,
+            below: 1,
+            found: 0,
+            evidence
+        }
+    );
+    // A gap whose midpoint factors is counted there: (0.75, 1.75) has midpoint 1.25.
+    assert_eq!(
+        sturm_count(pencil, 1, (0.5, 0.75), Some(1.75)),
+        Completeness::Certified {
+            tau: 1.25,
+            below: 1,
+            evidence: SturmEvidence {
+                upper: SturmUpper::NextRitz(1.75),
+                trial: SturmTrial::Midpoint,
+            },
+        }
+    );
+}
+
+#[test]
+fn sturm_carries_both_refusals_when_no_trial_shift_factors() {
+    let (k, m) = chain3();
+    let pencil = Pencil { k: &k, m: &m };
+    // Gap (−1, 5): midpoint 2 (zero pivot at row 0) and lower third 1 (zero pivot at row 1).
+    assert_eq!(
+        sturm_count(pencil, 0, (-2.0, -1.0), Some(5.0)),
+        Completeness::Unchecked {
+            reason: UncheckedReason::ShiftRefused {
+                midpoint: ProfileRefuse::NearZeroPivot { row: 0 },
+                third: Some(ProfileRefuse::NearZeroPivot { row: 1 }),
+            }
+        }
+    );
+    // A refusal that is not a near-zero pivot is not retried: an infinite upper end makes τ infinite.
+    assert_eq!(
+        sturm_count(pencil, 0, (-2.0, -1.0), Some(f64::INFINITY)),
+        Completeness::Unchecked {
+            reason: UncheckedReason::ShiftRefused {
+                midpoint: ProfileRefuse::NonFinite,
+                third: None,
+            }
+        }
+    );
+    // No gap: the upper end at or below the last interval, or not a number.
+    for next in [0.75, 0.5, f64::NAN] {
+        let got = sturm_count(pencil, 1, (0.5, 0.75), Some(next));
+        assert!(
+            matches!(
+                got,
+                Completeness::Unchecked {
+                    reason: UncheckedReason::NoGap {
+                        upper: SturmUpper::NextRitz(_)
+                    }
+                }
+            ),
+            "{got:?}"
+        );
+    }
+}
+
+#[test]
+fn no_next_ritz_value_is_a_typed_probe() {
+    let (k, m) = chain3();
+    let pencil = Pencil { k: &k, m: &m };
+    // Directly: the probe lies one interval width above the last interval, τ at the midpoint of that gap.
+    assert_eq!(
+        sturm_count(pencil, 1, (0.5, 0.75), None),
+        Completeness::Certified {
+            tau: 0.875,
+            below: 1,
+            evidence: SturmEvidence {
+                upper: SturmUpper::Probe(1.0),
+                trial: SturmTrial::Midpoint,
+            },
+        }
+    );
+    // A zero-width interval at zero leaves no probe above it: typed, not a default shift.
+    assert_eq!(
+        sturm_count(pencil, 0, (0.0, 0.0), None),
+        Completeness::Unchecked {
+            reason: UncheckedReason::NoGap {
+                upper: SturmUpper::Probe(0.0)
+            }
+        }
+    );
+    // Through the solver: asking for every pair leaves no Ritz value above the wanted ones.
+    let sol =
+        converged(lowest_eigenpairs(pencil, &request(3, -1.0), budget(), &meter()).expect("solve"));
+    assert_eq!(sol.pairs.len(), 3);
+    let exact = [2.0 - 2.0_f64.sqrt(), 2.0, 2.0 + 2.0_f64.sqrt()];
+    for (p, e) in sol.pairs.iter().zip(exact) {
+        assert!(p.lower <= e && e <= p.upper, "{p:?} misses {e}");
+    }
+    match sol.completeness {
+        Completeness::Certified {
+            tau,
+            below: 3,
+            evidence:
+                SturmEvidence {
+                    upper: SturmUpper::Probe(probe),
+                    trial: SturmTrial::Midpoint,
+                },
+        } => {
+            let last = sol.pairs.last().expect("last");
+            assert!(last.upper < tau && tau < probe, "τ {tau}, probe {probe}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // With a next Ritz value the same solver reports it as the upper end.
+    let two =
+        converged(lowest_eigenpairs(pencil, &request(2, -1.0), budget(), &meter()).expect("solve"));
+    assert!(
+        matches!(
+            two.completeness,
+            Completeness::Certified {
+                below: 2,
+                evidence: SturmEvidence {
+                    upper: SturmUpper::NextRitz(_),
+                    trial: SturmTrial::Midpoint
+                },
+                ..
+            }
+        ),
+        "{:?}",
+        two.completeness
+    );
+}
+
+#[test]
+fn lanczos_breakdown_at_step_one_is_reported_as_shortfall_and_missed() {
+    // K = 2M: every vector is an eigenvector of eigenvalue 2, so the Krylov space is invariant after one step.
+    let (_, m) = bar(8, true);
+    let k = m.combine(2.0, &m, 0.0).expect("K");
+    let n = m.n();
+    let pencil = Pencil { k: &k, m: &m };
+    let one =
+        converged(lowest_eigenpairs(pencil, &request(1, -1.0), budget(), &meter()).expect("solve"));
+    assert_eq!(one.pairs.len(), 1);
+    assert_eq!(one.shortfall, 0);
+    let p = &one.pairs[0];
+    assert!(
+        p.lower <= 2.0 && 2.0 <= p.upper && (p.lambda - 2.0).abs() < 1e-12,
+        "{p:?}"
+    );
+    // One pair found, `n` eigenvalues at 2: the count runs at a probe (no next Ritz value) and reports the rest.
+    match one.completeness {
+        Completeness::Missed {
+            below,
+            found: 1,
+            evidence:
+                SturmEvidence {
+                    upper: SturmUpper::Probe(_),
+                    ..
+                },
+            ..
+        } => assert_eq!(below, n),
+        other => panic!("{other:?}"),
+    }
+    // Three wanted, one deliverable: the breakdown is a shortfall of two, never three invented pairs.
+    let three =
+        converged(lowest_eigenpairs(pencil, &request(3, -1.0), budget(), &meter()).expect("solve"));
+    assert_eq!(three.pairs.len(), 1);
+    assert_eq!(three.shortfall, 2);
+    assert!(
+        !matches!(three.completeness, Completeness::Certified { .. }),
+        "{:?}",
+        three.completeness
+    );
+}
+
+#[test]
+fn mass_norm_types_zero_and_refuses_a_negative_quadratic_form() {
+    let identity = dense(2, &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(
+        mass_norm(&identity, &[3.0, 4.0]),
+        Ok(MassNorm::Positive(5.0))
+    );
+    assert_eq!(
+        mass_norm(&identity, &[0.0, 0.0]),
+        Ok(MassNorm::ZeroWithinRounding)
+    );
+    // M = [[1, 2], [2, 1]] on w = (1, −1): wᵀMw = −2, far outside rounding. A clamp would report norm 0.
+    let indefinite = dense(2, &[1.0, 2.0, 2.0, 1.0]);
+    assert_eq!(
+        mass_norm(&indefinite, &[1.0, -1.0]),
+        Err(EigenRefuse::MassIndefinite)
+    );
+    // The same M on w = (1, 1) is positive: the refusal belongs to the vector, as the type says.
+    assert_eq!(
+        mass_norm(&indefinite, &[1.0, 1.0]),
+        Ok(MassNorm::Positive(6.0_f64.sqrt()))
+    );
+    // Singular M = [[1, 1], [1, 1]] on its null vector: exactly zero, typed as zero and not refused.
+    let singular = dense(2, &[1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(
+        mass_norm(&singular, &[1.0, -1.0]),
+        Ok(MassNorm::ZeroWithinRounding)
+    );
+    // A rounding-negative value inside the bound γ_k |w|ᵀ|M||w| is zero within rounding: with
+    // M = [[1, −1], [−1, 1 − 2⁻⁵²]] and w = (1, 1), Mw = (0, −2⁻⁵²) and wᵀMw = −2⁻⁵² against a bound of
+    // γ₄ · 4 ≈ 8 · 2⁻⁵².
+    let nearly = dense(2, &[1.0, -1.0, -1.0, 1.0 - f64::EPSILON]);
+    assert_eq!(
+        mass_norm(&nearly, &[1.0, 1.0]),
+        Ok(MassNorm::ZeroWithinRounding)
+    );
+    assert_eq!(
+        mass_norm(&identity, &[1.0]),
+        Err(EigenRefuse::Profile(ProfileRefuse::DimMismatch))
+    );
+    assert_eq!(
+        mass_norm(&identity, &[f64::NAN, 0.0]),
+        Err(EigenRefuse::Profile(ProfileRefuse::NonFinite))
+    );
+    // An indefinite vector offered as a deflation vector cannot reach the solver through a positive definite
+    // mass; a zero deflation vector is the typed zero and refuses as invalid.
+    let (k, m) = chain3();
+    let zero = EigenRequest {
+        deflation: vec![Deflation {
+            vector: vec![0.0; 3],
+        }],
+        ..request(1, -1.0)
+    };
+    assert_eq!(
+        lowest_eigenpairs(Pencil { k: &k, m: &m }, &zero, budget(), &meter()).err(),
+        Some(EigenRefuse::DeflationInvalid)
+    );
+    let dependent = EigenRequest {
+        deflation: vec![
+            Deflation {
+                vector: vec![1.0, 0.0, 0.0],
+            },
+            Deflation {
+                vector: vec![2.0, 0.0, 0.0],
+            },
+        ],
+        ..request(1, -1.0)
+    };
+    assert_eq!(
+        lowest_eigenpairs(Pencil { k: &k, m: &m }, &dependent, budget(), &meter()).err(),
+        Some(EigenRefuse::DeflationInvalid)
+    );
+}
+
+#[test]
+fn inverse_norm_sq_is_the_sum_of_squares_over_the_pivots() {
+    // A = [[4, 2], [2, 2]]: L = [[1, 0], [1/2, 1]], D = diag(4, 1); r = (4, 4) gives y = (4, 2) and
+    // rᵀA⁻¹r = 16/4 + 4/1 = 8, every term exact.
+    let a = dense(2, &[4.0, 2.0, 2.0, 2.0]);
+    let f = spd_factor(&a).expect("spd");
+    assert_eq!(f.inverse_norm_sq(&[4.0, 4.0]), Ok(8.0));
+    assert_eq!(f.inverse_norm_sq(&[0.0, 0.0]), Ok(0.0));
+    // It agrees with r · A⁻¹ r from the solve on a larger matrix, and is never negative.
+    let (_, m) = bar(12, true);
+    let mf = spd_factor(&m).expect("spd");
+    let r: Vec<f64> = (0..m.n()).map(|i| (i as f64 * 1.3).sin()).collect();
+    let x = mf.solve(&r).expect("solve");
+    let direct: f64 = r.iter().zip(&x).map(|(a, b)| a * b).sum();
+    let q = mf.inverse_norm_sq(&r).expect("norm");
+    assert!(
+        q > 0.0 && (q - direct).abs() <= 1e-12 * direct,
+        "{q} vs {direct}"
+    );
+    assert_eq!(f.inverse_norm_sq(&[1.0]), Err(ProfileRefuse::DimMismatch));
+    assert_eq!(
+        f.inverse_norm_sq(&[f64::INFINITY, 0.0]),
+        Err(ProfileRefuse::NonFinite)
     );
 }
