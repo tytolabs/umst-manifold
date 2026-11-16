@@ -843,3 +843,131 @@ fn inverse_norm_sq_is_the_sum_of_squares_over_the_pivots() {
         Err(ProfileRefuse::NonFinite)
     );
 }
+
+// Challenger second pass (PB-B8-SDF-EIGEN-CORE-CONNECTIONS-REWORK). The `gap_` tests below fail on 53cd32b7 by
+// design: each names a refusal that is swallowed, defaulted or relabelled (W-PREDICATE-INTEGRITY) and passes once
+// the refusal is carried as its own typed value. The `syntactic_` tests are weak witnesses: they kill the planted
+// faults "finalise ignores the carried refusal" and "in-step mass-norm refusal taken as breakdown", which no input
+// reaches through the public API (spd_factor and the start vector refuse first); a unit seam in the source for
+// `Context::step` and `finalise` should replace them.
+
+const EIGEN_SRC: &str = include_str!("../src/generalized_eigen.rs");
+
+/// The source text from `sig` to the first `end` after it, with all whitespace removed.
+fn squeezed_item(sig: &str, end: &str) -> String {
+    let start = EIGEN_SRC
+        .find(sig)
+        .unwrap_or_else(|| panic!("{sig} not found"));
+    let rest = &EIGEN_SRC[start..];
+    let stop = rest.find(end).unwrap_or_else(|| panic!("end of {sig}"));
+    rest[..stop].split_whitespace().collect()
+}
+
+#[test]
+fn gap_residual_keeps_the_tridiagonal_refusal() {
+    // `residual` maps every `tridiagonal_eigen` refusal (TridiagonalNoConvergence, DimMismatch) to
+    // CombinatorRefuse::NonFiniteQuantity: the refusal is relabelled, and the caller sees a non-finite quantity
+    // where the tridiagonal problem did not converge.
+    let body = squeezed_item("    fn residual(", "\n    }\n");
+    let at = body
+        .find("tridiagonal_eigen(")
+        .expect("residual calls tridiagonal_eigen");
+    let stmt = &body[at..at + body[at..].find(';').expect("statement")];
+    assert!(
+        !stmt.contains("map_err(|_|"),
+        "residual discards the tridiagonal_eigen refusal: {stmt}"
+    );
+}
+
+#[test]
+fn gap_window_length_refuses_instead_of_saturating() {
+    // `u32::try_from(2·wanted).unwrap_or(u32::MAX)` replaces a failed conversion with a default window length.
+    // A conversion that fails is a refusal and needs a typed value, not the largest u32.
+    let body = squeezed_item("pub fn lowest_eigenpairs<", "\n}\n");
+    assert!(
+        !body.contains("unwrap_or(u32::MAX)"),
+        "lowest_eigenpairs defaults the progress window on a failed conversion"
+    );
+}
+
+#[test]
+fn gap_a_vanished_cluster_member_is_not_a_deflation_refusal() {
+    // cluster_bound orthogonalises computed pairs, not deflation vectors; a member that vanishes there is a
+    // dependent Ritz vector, and DeflationInvalid ("a deflation vector has the wrong length, is zero, or depends
+    // on the others") names the wrong input.
+    let body = squeezed_item("fn cluster_bound(", "\n}\n");
+    assert!(
+        !body.contains("EigenRefuse::DeflationInvalid"),
+        "cluster_bound reports a vanished cluster member as DeflationInvalid"
+    );
+}
+
+#[test]
+fn gap_a_vanished_start_vector_is_not_a_deflation_refusal() {
+    // The start vector is frac(iφ) pushed through (K − σM)⁻¹M. With M = diag(1, m₁), m₁r₁ = r₀/4 and
+    // K = [[r₀, r₀/4], [r₀/4, 1]], σ = 0, the solve returns e₀ exactly; deflating e₀ (non-zero, of M-norm 1,
+    // independent: a well-formed deflation by the doc of DeflationInvalid) leaves an exactly zero start vector.
+    let phi = (5.0_f64.sqrt() - 1.0) / 2.0;
+    let (r0, r1) = (phi.fract(), (2.0 * phi).fract());
+    let m1 = (r0 / 4.0) / r1;
+    assert_eq!(m1 * r1, r0 / 4.0, "precondition: M·raw is exact");
+    let k = dense(2, &[r0, r0 / 4.0, r0 / 4.0, 1.0]);
+    let m = dense(2, &[1.0, 0.0, 0.0, m1]);
+    let raw = [r0, r1];
+    let v = ldlt(&k)
+        .expect("K factors")
+        .solve(&m.mul(&raw).expect("M raw"))
+        .expect("solve");
+    assert_eq!(
+        v,
+        vec![1.0, 0.0],
+        "precondition: the start solve is exactly e0"
+    );
+    let e0 = EigenRequest {
+        deflation: vec![Deflation {
+            vector: vec![1.0, 0.0],
+        }],
+        ..request(1, 0.0)
+    };
+    // The same deflation under the same M is accepted when the start vector does not vanish (K = 2M: every
+    // vector is an eigenvector).
+    let k2 = m.combine(2.0, &m, 0.0).expect("2M");
+    assert!(
+        lowest_eigenpairs(Pencil { k: &k2, m: &m }, &e0, budget(), &meter()).is_ok(),
+        "the deflation is well-formed"
+    );
+    let got = lowest_eigenpairs(Pencil { k: &k, m: &m }, &e0, budget(), &meter()).err();
+    assert_ne!(
+        got,
+        Some(EigenRefuse::DeflationInvalid),
+        "a start vector inside the deflated span is relabelled as an invalid deflation"
+    );
+}
+
+#[test]
+fn syntactic_finalise_returns_the_carried_refusal_first() {
+    let body = squeezed_item("fn finalise(", "\n}\n");
+    let carried = body
+        .find("ifletSome(refusal)=k.refusal{returnErr(refusal);}")
+        .expect("finalise returns k.refusal");
+    let built = body.find("letdeflated").expect("deflated pairs");
+    assert!(
+        carried < built,
+        "finalise builds pairs before returning the refusal"
+    );
+}
+
+#[test]
+fn syntactic_step_carries_every_refusal_in_the_krylov_state() {
+    let body = squeezed_item("    fn step(", "\n    }\n");
+    for call in [
+        "matchself.shifted.solve(mqj){Ok(w)=>w,Err(e)=>returnOk(refused(e.into())),}",
+        "matchself.m.mul(&w){Ok(mw)=>mw,Err(e)=>returnOk(refused(e.into())),}",
+        "matchmass_norm_of(self.m,&w,&mw){Ok(norm)=>norm,Err(e)=>returnOk(refused(e)),}",
+    ] {
+        assert!(
+            body.contains(call),
+            "step does not carry the refusal of {call}"
+        );
+    }
+}
