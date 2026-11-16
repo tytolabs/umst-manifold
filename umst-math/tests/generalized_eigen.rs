@@ -10,9 +10,9 @@
 use std::f64::consts::PI;
 
 use umst_math::generalized_eigen::{
-    lowest_eigenpairs, mass_norm, sturm_count, tridiagonal_eigen, Completeness, Deflation,
-    EigenBound, EigenRefuse, EigenRequest, MassNorm, Pencil, SturmEvidence, SturmTrial, SturmUpper,
-    UncheckedReason,
+    lowest_eigenpairs, mass_norm, rounding_gamma, sturm_count, tridiagonal_eigen, Completeness,
+    Deflation, EigenBound, EigenRefuse, EigenRequest, MassNorm, Pencil, SturmEvidence, SturmTrial,
+    SturmUpper, UncheckedReason,
 };
 use umst_math::profile_ldlt::{
     ldlt, spd_factor, Clique, Inertia, ProfilePattern, ProfileRefuse, SymmetricProfile,
@@ -970,4 +970,84 @@ fn syntactic_step_carries_every_refusal_in_the_krylov_state() {
             "step does not carry the refusal of {call}"
         );
     }
+}
+
+// Builder tests for the second-pass fixes. The step, `finalise`, the progress window and the cluster member are
+// private; their refusals are exercised by the unit tests in `src/generalized_eigen.rs` (`--lib generalized_eigen`).
+
+#[test]
+fn a_start_vector_inside_the_deflated_span_is_reseeded_and_agrees_across_stiffness() {
+    // The challenger's pencil: the first start candidate is exactly e₀, the deflated vector. The solver re-seeds
+    // with the next candidate, so the same well-formed deflation is admitted here as it is under K = 2M.
+    let phi = (5.0_f64.sqrt() - 1.0) / 2.0;
+    let (r0, r1) = (phi.fract(), (2.0 * phi).fract());
+    let m = dense(2, &[1.0, 0.0, 0.0, (r0 / 4.0) / r1]);
+    let e0 = EigenRequest {
+        deflation: vec![Deflation {
+            vector: vec![1.0, 0.0],
+        }],
+        ..request(1, 0.0)
+    };
+    for k in [
+        dense(2, &[r0, r0 / 4.0, r0 / 4.0, 1.0]),
+        m.clone(),
+        m.combine(2.0, &m, 0.0).expect("2M"),
+    ] {
+        let sol = converged(
+            lowest_eigenpairs(Pencil { k: &k, m: &m }, &e0, budget(), &meter()).expect("admitted"),
+        );
+        assert_eq!(
+            (sol.deflated.len(), sol.pairs.len(), sol.shortfall),
+            (1, 1, 0)
+        );
+        // M is diagonal, so the M-complement of e₀ is e₁: the pair is ±e₁/‖e₁‖_M.
+        let x = &sol.pairs[0].vector;
+        assert!(x[0].abs() <= 1e-14 * x[1].abs(), "{x:?}");
+    }
+    // K = M and K = 2M: every vector is an eigenvector, eigenvalues 1 and 2.
+    for (scale, lambda) in [(1.0, 1.0), (2.0, 2.0)] {
+        let k = m.combine(scale, &m, 0.0).expect("K");
+        let sol = converged(
+            lowest_eigenpairs(Pencil { k: &k, m: &m }, &e0, budget(), &meter()).expect("admitted"),
+        );
+        let p = &sol.pairs[0];
+        assert!(p.lower <= lambda && lambda <= p.upper, "{p:?}");
+    }
+    // A deflation that spans the whole space leaves no pair to want: refused by its range, before any start.
+    let both = EigenRequest {
+        deflation: vec![
+            Deflation {
+                vector: vec![1.0, 0.0],
+            },
+            Deflation {
+                vector: vec![0.0, 1.0],
+            },
+        ],
+        ..request(1, 0.0)
+    };
+    assert_eq!(
+        lowest_eigenpairs(Pencil { k: &m, m: &m }, &both, budget(), &meter()).err(),
+        Some(EigenRefuse::WantedOutOfRange)
+    );
+}
+
+#[test]
+fn rounding_gamma_is_ku_over_one_minus_ku_and_refuses_when_vacuous() {
+    let u = f64::EPSILON / 2.0;
+    assert_eq!(rounding_gamma(0), Ok(0.0));
+    assert_eq!(rounding_gamma(4), Ok(4.0 * u / (1.0 - 4.0 * u)));
+    // γ_k > k u strictly, and it grows with k.
+    assert!(rounding_gamma(1000).expect("γ") > 1000.0 * u);
+    assert!(rounding_gamma(1001).expect("γ") > rounding_gamma(1000).expect("γ"));
+    // k u = 1 at k = 2⁵³: the bound does not exist there or beyond, and one below it does.
+    let vacuous = 1_usize << 53;
+    assert_eq!(
+        rounding_gamma(vacuous),
+        Err(EigenRefuse::RoundingBoundVacuous { terms: vacuous })
+    );
+    assert_eq!(
+        rounding_gamma(usize::MAX),
+        Err(EigenRefuse::RoundingBoundVacuous { terms: usize::MAX })
+    );
+    assert!(rounding_gamma(vacuous - 1).expect("γ").is_finite());
 }
