@@ -190,6 +190,10 @@ pub use generalized_eigen::{
     Deflation, EigenBound,
     EigenRefuse, EigenRequest, GeneralizedEigenSolution, Pencil,
 };
+/// The typed `M`-norm and the Sturm count with its evidence and refusals.
+pub use generalized_eigen::{
+    mass_norm, sturm_count, MassNorm, SturmEvidence, SturmTrial, SturmUpper, UncheckedReason,
+};
 /// THEOREM-BOUND: Clausius–Duhem admissibility (`Gate.lean` conjunct; SSOT for ucrs/formal drift)
 pub use manifold::csg::{clausius_duhem_admissible, ThermoGateState};
 /// THEOREM-BOUND: `credit_greedy_optimal` (re-export: PMIC / residual coherence capacity)

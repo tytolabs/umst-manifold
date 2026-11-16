@@ -66,6 +66,9 @@ pub enum EigenRefuse {
     DeflationInvalid,
     /// The tridiagonal Ritz problem did not converge within one bit of precision per sweep.
     TridiagonalNoConvergence,
+    /// A computed `wᵀMw` is negative beyond the rounding bound of its own evaluation (see [`mass_norm`]): `M` is
+    /// not positive on that vector, so no `M`-norm exists.
+    MassIndefinite,
 }
 
 impl From<ProfileRefuse> for EigenRefuse {
@@ -134,6 +137,71 @@ pub struct CertifiedEigenpair {
     pub vector: Rc<[f64]>,
 }
 
+/// The `M`-norm of a vector, with its zero typed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MassNorm {
+    /// `sqrt(wᵀMw)` for a computed `wᵀMw > 0`.
+    Positive(f64),
+    /// The computed `wᵀMw` lies in `[−b, 0]`, with `b` the rounding bound of [`mass_norm`]: the vector is zero in
+    /// the `M`-norm to within the rounding of the evaluation.
+    ZeroWithinRounding,
+}
+
+/// Upper end of the gap a Sturm shift is taken from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SturmUpper {
+    /// The next Ritz value above the wanted pairs.
+    NextRitz(f64),
+    /// The Krylov space held no Ritz value above the wanted pairs (every Ritz value was taken, or the iteration
+    /// broke down on an invariant subspace). The value is a probe above the last interval by that interval's
+    /// width, or by `|upper|·√ε` when the width is smaller. A count at a probe is still a Sturm count; a `Missed`
+    /// under a probe says an eigenvalue lies below the probe, not below a Ritz value.
+    Probe(f64),
+}
+
+/// Which trial shift produced the count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SturmTrial {
+    /// The midpoint of the gap.
+    Midpoint,
+    /// The lower third of the gap, after the midpoint factorisation refused with a near-zero pivot.
+    LowerThird {
+        /// The refusal at the midpoint.
+        midpoint: ProfileRefuse,
+    },
+}
+
+/// How a Sturm count was obtained.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SturmEvidence {
+    /// The upper end of the gap.
+    pub upper: SturmUpper,
+    /// The trial shift that counted.
+    pub trial: SturmTrial,
+}
+
+/// Why no Sturm count was made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UncheckedReason {
+    /// No pair was computed.
+    NoPairs,
+    /// Two intervals overlap outside one cluster, so an interval does not hold a known number of eigenvalues.
+    IntervalsOverlap,
+    /// The upper end does not lie above the last interval.
+    NoGap {
+        /// The upper end.
+        upper: SturmUpper,
+    },
+    /// The factorisation of `K − τM` refused. `third` is absent when the midpoint refusal was not a near-zero
+    /// pivot, for which moving the shift is no remedy.
+    ShiftRefused {
+        /// The refusal at the midpoint of the gap.
+        midpoint: ProfileRefuse,
+        /// The refusal at the lower third of the gap.
+        third: Option<ProfileRefuse>,
+    },
+}
+
 /// Whether the computed pairs are provably the lowest ones.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Completeness {
@@ -143,6 +211,8 @@ pub enum Completeness {
         tau: f64,
         /// Eigenvalues below `τ`.
         below: usize,
+        /// The gap and the trial shift behind the count.
+        evidence: SturmEvidence,
     },
     /// The count disagrees: an eigenvalue below `τ` was not found.
     Missed {
@@ -152,10 +222,14 @@ pub enum Completeness {
         below: usize,
         /// Deflated plus computed pairs.
         found: usize,
+        /// The gap and the trial shift behind the count.
+        evidence: SturmEvidence,
     },
-    /// No admissible `τ` (the last wanted interval meets the next Ritz value, or both trial shifts hit a
-    /// near-zero pivot).
-    Unchecked,
+    /// No count was made, for the reason carried.
+    Unchecked {
+        /// Why.
+        reason: UncheckedReason,
+    },
 }
 
 /// The result: deflated pairs with their residual certificates, the computed pairs in ascending order, and the
@@ -192,6 +266,9 @@ struct Krylov {
     alpha: Vec<f64>,
     beta: Vec<f64>,
     exhausted: bool,
+    /// A refusal met inside a step. The unfold's step speaks [`CombinatorRefuse`], which cannot carry it, so the
+    /// state does: the iteration ends and [`finalise`] returns the refusal before it builds any pair.
+    refusal: Option<EigenRefuse>,
 }
 
 /// Fixed context of one solve.
@@ -216,6 +293,40 @@ fn scale(x: &[f64], a: f64) -> Vec<f64> {
     x.iter().map(|v| v * a).collect()
 }
 
+/// `‖w‖_M = sqrt(wᵀMw)` with a typed zero and a typed refusal.
+///
+/// The computed `q = fl(wᵀ fl(Mw))` differs from the exact value by at most `b = γ_k |w|ᵀ|M||w|`,
+/// `γ_k = k u / (1 − k u)`, `k = n + w_max` (dot length plus the widest row of `M`) and `u` the unit roundoff
+/// (Higham 2002, §3.1). So `q > 0` gives a norm, `−b ≤ q ≤ 0` is zero to within that bound, and `q < −b` proves
+/// the exact `wᵀMw` negative.
+///
+/// # Errors
+/// [`EigenRefuse::MassIndefinite`] for `q < −b`; [`EigenRefuse::Profile`] for a wrong length or a non-finite
+/// input, product or `q`.
+pub fn mass_norm(m: &SymmetricProfile, w: &[f64]) -> Result<MassNorm, EigenRefuse> {
+    let mw = m.mul(w)?;
+    mass_norm_of(m, w, &mw)
+}
+
+/// [`mass_norm`] given the product `mw = M w`.
+fn mass_norm_of(m: &SymmetricProfile, w: &[f64], mw: &[f64]) -> Result<MassNorm, EigenRefuse> {
+    let q = dot(w, mw);
+    if !q.is_finite() {
+        return Err(ProfileRefuse::NonFinite.into());
+    }
+    if q > 0.0 {
+        return Ok(MassNorm::Positive(q.sqrt()));
+    }
+    let k = usize_to_f64(w.len() + m.max_row_width());
+    let u = f64::EPSILON / usize_to_f64(2);
+    let bound = k * u / (1.0 - k * u) * m.abs_quadratic(w);
+    if q >= -bound {
+        Ok(MassNorm::ZeroWithinRounding)
+    } else {
+        Err(EigenRefuse::MassIndefinite)
+    }
+}
+
 /// `w` minus its `M`-projection on each basis vector, given the basis and its `M` images.
 fn orthogonalise(w: Vec<f64>, basis: &[Rc<[f64]>], mbasis: &[Rc<[f64]>]) -> Vec<f64> {
     basis.iter().zip(mbasis).fold(w, |w, (q, mq)| {
@@ -235,13 +346,18 @@ impl Context<'_> {
         if k.exhausted {
             return Ok(k.clone());
         }
+        let refused = |e: EigenRefuse| Krylov {
+            exhausted: true,
+            refusal: Some(e),
+            ..k.clone()
+        };
         let j = k.alpha.len();
         let qj = &k.q[j];
         let mqj = &k.mq[j];
-        let w = self
-            .shifted
-            .solve(mqj)
-            .map_err(|_| CombinatorRefuse::NonFiniteQuantity)?;
+        let w = match self.shifted.solve(mqj) {
+            Ok(w) => w,
+            Err(e) => return Ok(refused(e.into())),
+        };
         let alpha = dot(&w, mqj);
         let w = axpy(&w, -alpha, qj);
         let w = match j {
@@ -249,23 +365,31 @@ impl Context<'_> {
             _ => axpy(&w, -k.beta[j - 1], &k.q[j - 1]),
         };
         let w = self.reorthogonalise(w, k);
-        let mw = self
-            .m
-            .mul(&w)
-            .map_err(|_| CombinatorRefuse::NonFiniteQuantity)?;
-        let beta = dot(&w, &mw).max(0.0).sqrt();
+        let mw = match self.m.mul(&w) {
+            Ok(mw) => mw,
+            Err(e) => return Ok(refused(e.into())),
+        };
+        let norm = match mass_norm_of(self.m, &w, &mw) {
+            Ok(norm) => norm,
+            Err(e) => return Ok(refused(e)),
+        };
         let scale_of_t = k
             .alpha
             .iter()
             .chain(std::iter::once(&alpha))
             .fold(0.0_f64, |s, a| s.max(a.abs()));
-        let breakdown = beta <= f64::EPSILON * usize_to_f64(w.len()) * scale_of_t;
+        let floor = f64::EPSILON * usize_to_f64(w.len()) * scale_of_t;
+        // Breakdown (an invariant subspace) is a norm of zero within rounding, or one inside the floor of T.
+        let beta = match norm {
+            MassNorm::Positive(beta) if beta > floor => Some(beta),
+            MassNorm::Positive(_) | MassNorm::ZeroWithinRounding => None,
+        };
         let mut next = k.clone();
         next.alpha.push(alpha);
-        if breakdown || next.alpha.len() >= self.capacity {
+        let Some(beta) = beta.filter(|_| next.alpha.len() < self.capacity) else {
             next.exhausted = true;
             return Ok(next);
-        }
+        };
         next.beta.push(beta);
         next.q.push(Rc::from(scale(&w, beta.recip())));
         next.mq.push(Rc::from(scale(&mw, beta.recip())));
@@ -276,6 +400,10 @@ impl Context<'_> {
     /// subspace; the largest finite `f64` until enough Ritz values exist.
     fn residual(&self, k: &Krylov) -> Result<NotNan<f64>, CombinatorRefuse> {
         let not_yet = NotNan::new(f64::MAX).map_err(|_| CombinatorRefuse::NonFiniteQuantity)?;
+        if k.refusal.is_some() {
+            // Ends the unfold; `finalise` returns the refusal and no pair.
+            return NotNan::new(0.0).map_err(|_| CombinatorRefuse::NonFiniteQuantity);
+        }
         let m = k.alpha.len();
         if m < self.wanted {
             return if k.exhausted {
@@ -388,14 +516,19 @@ fn deflation_basis(
             if d.vector.len() != n || d.vector.iter().any(|v| !v.is_finite()) {
                 return Err(EigenRefuse::DeflationInvalid);
             }
-            let norm0 = dot(&d.vector, &m.mul(&d.vector)?).max(0.0).sqrt();
+            // A zero vector (in the M-norm, within rounding) deflates nothing.
+            let MassNorm::Positive(norm0) = mass_norm(m, &d.vector)? else {
+                return Err(EigenRefuse::DeflationInvalid);
+            };
             let w = orthogonalise(orthogonalise(d.vector.clone(), &z, &mz), &z, &mz);
             let mw = m.mul(&w)?;
-            let norm = dot(&w, &mw).max(0.0).sqrt();
             // A vector that loses all but rounding of its M-norm to the others is dependent on them.
-            if norm <= f64::EPSILON.sqrt() * norm0 || norm == 0.0 {
-                return Err(EigenRefuse::DeflationInvalid);
-            }
+            let norm = match mass_norm_of(m, &w, &mw)? {
+                MassNorm::Positive(norm) if norm > f64::EPSILON.sqrt() * norm0 => norm,
+                MassNorm::Positive(_) | MassNorm::ZeroWithinRounding => {
+                    return Err(EigenRefuse::DeflationInvalid)
+                }
+            };
             z.push(Rc::from(scale(&w, norm.recip())));
             mz.push(Rc::from(scale(&mw, norm.recip())));
             Ok((z, mz))
@@ -414,16 +547,16 @@ fn start_vector(ctx: &Context<'_>, n: usize) -> Result<Krylov, EigenRefuse> {
     let v = ctx.shifted.solve(&ctx.m.mul(&raw)?)?;
     let v = orthogonalise(orthogonalise(v, &ctx.z, &ctx.mz), &ctx.z, &ctx.mz);
     let mv = ctx.m.mul(&v)?;
-    let norm = dot(&v, &mv).max(0.0).sqrt();
-    if norm == 0.0 || !norm.is_finite() {
+    let MassNorm::Positive(norm) = mass_norm_of(ctx.m, &v, &mv)? else {
         return Err(EigenRefuse::DeflationInvalid);
-    }
+    };
     Ok(Krylov {
         q: vec![Rc::from(scale(&v, norm.recip()))],
         mq: vec![Rc::from(scale(&mv, norm.recip()))],
         alpha: Vec::new(),
         beta: Vec::new(),
         exhausted: false,
+        refusal: None,
     })
 }
 
@@ -457,6 +590,9 @@ fn finalise(
     request: &EigenRequest,
     k: &Krylov,
 ) -> Result<GeneralizedEigenSolution, EigenRefuse> {
+    if let Some(refusal) = k.refusal {
+        return Err(refusal);
+    }
     let deflated = ctx
         .z
         .iter()
@@ -470,7 +606,9 @@ fn finalise(
         return Ok(GeneralizedEigenSolution {
             deflated,
             pairs: Vec::new(),
-            completeness: Completeness::Unchecked,
+            completeness: Completeness::Unchecked {
+                reason: UncheckedReason::NoPairs,
+            },
             shortfall: request.wanted,
         });
     }
@@ -500,10 +638,19 @@ fn finalise(
     let mut pairs = isolate(pencil, mfac, pairs)?;
     pairs.sort_by(|a, b| a.lambda.total_cmp(&b.lambda));
     let disjoint = disjoint_groups(&deflated, &pairs);
-    let completeness = if disjoint {
-        sturm_certificate(pencil, &deflated, &pairs, next_ritz)
-    } else {
-        Completeness::Unchecked
+    let completeness = match pairs.last() {
+        None => Completeness::Unchecked {
+            reason: UncheckedReason::NoPairs,
+        },
+        Some(_) if !disjoint => Completeness::Unchecked {
+            reason: UncheckedReason::IntervalsOverlap,
+        },
+        Some(last) => sturm_count(
+            pencil,
+            deflated.len() + pairs.len(),
+            (last.lower, last.upper),
+            next_ritz,
+        ),
     };
     let pairs = match completeness {
         Completeness::Certified { tau, .. } => kato_temple(&deflated, pairs, tau, request.shift),
@@ -587,10 +734,9 @@ fn cluster_bound(
         |(mut x, mut mx): (Basis, Basis), p| {
             let w = orthogonalise(orthogonalise(p.vector.to_vec(), &x, &mx), &x, &mx);
             let mw = pencil.m.mul(&w)?;
-            let norm = dot(&w, &mw).max(0.0).sqrt();
-            if norm == 0.0 || !norm.is_finite() {
+            let MassNorm::Positive(norm) = mass_norm_of(pencil.m, &w, &mw)? else {
                 return Err(EigenRefuse::DeflationInvalid);
-            }
+            };
             x.push(Rc::from(scale(&w, norm.recip())));
             mx.push(Rc::from(scale(&mw, norm.recip())));
             Ok((x, mx))
@@ -720,39 +866,74 @@ pub fn symmetric_eigen_small(a: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>)
     Err(EigenRefuse::TridiagonalNoConvergence)
 }
 
-/// Count eigenvalues below a shift between the last interval and the next Ritz value. Tries the midpoint and, on
-/// a near-zero pivot, the lower third of the gap. Called only when the intervals are disjoint clusters, so each
-/// interval holds as many eigenvalues as it has members.
-fn sturm_certificate(
+/// Count the eigenvalues of the pencil below a shift `τ` in the gap above `last = (lower, upper)`, the last
+/// interval, and compare the count with `found`, the number of eigenvalues the intervals at or below `last` hold.
+///
+/// The upper end of the gap is `next_ritz`, or a typed probe when there is none ([`SturmUpper::Probe`]). The
+/// midpoint of the gap is tried first; when its factorisation refuses with a near-zero pivot the lower third is
+/// tried, and the result names the trial ([`SturmTrial`]). Every refusal is carried in
+/// [`Completeness::Unchecked`]. The count is a certificate only when the intervals are disjoint clusters, so that
+/// each holds as many eigenvalues as it has members; [`lowest_eigenpairs`] calls it only then.
+#[must_use]
+pub fn sturm_count(
     pencil: Pencil<'_>,
-    deflated: &[CertifiedEigenpair],
-    pairs: &[CertifiedEigenpair],
+    found: usize,
+    last: (f64, f64),
     next_ritz: Option<f64>,
 ) -> Completeness {
-    let Some(last) = pairs.last() else {
-        return Completeness::Unchecked;
+    let (lo, hi) = last;
+    let upper = match next_ritz {
+        Some(next) => SturmUpper::NextRitz(next),
+        None => SturmUpper::Probe(hi + (hi - lo).max(hi.abs() * f64::EPSILON.sqrt())),
     };
-    let hi = last.upper;
-    let next = next_ritz.unwrap_or(hi + (hi - last.lower).max(hi.abs() * f64::EPSILON.sqrt()));
-    if next <= hi {
-        return Completeness::Unchecked;
+    let (SturmUpper::NextRitz(next) | SturmUpper::Probe(next)) = upper;
+    if next.partial_cmp(&hi) != Some(std::cmp::Ordering::Greater) {
+        return Completeness::Unchecked {
+            reason: UncheckedReason::NoGap { upper },
+        };
     }
-    let found = deflated.len() + pairs.len();
     let gap = next - hi;
-    let three = usize_to_f64(3);
-    [gap / usize_to_f64(2), gap / three]
-        .iter()
-        .find_map(|offset| {
-            let tau = hi + offset;
-            let shifted = pencil.k.combine(1.0, pencil.m, -tau).ok()?;
-            let below = ldlt(&shifted).ok()?.inertia().negative;
-            Some(if below == found {
-                Completeness::Certified { tau, below }
-            } else {
-                Completeness::Missed { tau, below, found }
-            })
+    let count = |offset: f64, trial: SturmTrial| -> Result<Completeness, ProfileRefuse> {
+        let tau = hi + offset;
+        let below = ldlt(&pencil.k.combine(1.0, pencil.m, -tau)?)?
+            .inertia()
+            .negative;
+        let evidence = SturmEvidence { upper, trial };
+        Ok(if below == found {
+            Completeness::Certified {
+                tau,
+                below,
+                evidence,
+            }
+        } else {
+            Completeness::Missed {
+                tau,
+                below,
+                found,
+                evidence,
+            }
         })
-        .unwrap_or(Completeness::Unchecked)
+    };
+    match count(gap / usize_to_f64(2), SturmTrial::Midpoint) {
+        Ok(counted) => counted,
+        Err(midpoint @ ProfileRefuse::NearZeroPivot { .. }) => {
+            match count(gap / usize_to_f64(3), SturmTrial::LowerThird { midpoint }) {
+                Ok(counted) => counted,
+                Err(third) => Completeness::Unchecked {
+                    reason: UncheckedReason::ShiftRefused {
+                        midpoint,
+                        third: Some(third),
+                    },
+                },
+            }
+        }
+        Err(midpoint) => Completeness::Unchecked {
+            reason: UncheckedReason::ShiftRefused {
+                midpoint,
+                third: None,
+            },
+        },
+    }
 }
 
 /// Tighten each isolated (non-cluster) interval with Kato–Temple, using the neighbouring intervals as the gap ends;

@@ -404,6 +404,19 @@ pub fn spd_factor(a: &SymmetricProfile) -> Result<SpdFactor, ProfileRefuse> {
 }
 
 impl LdltFactor {
+    /// Forward substitution `L y = b`, row by row. The caller has checked the length of `b`.
+    fn forward(&self, b: &[f64]) -> Vec<f64> {
+        let first = &self.l.first;
+        let start = &self.l.start;
+        let lv = &self.l.values;
+        (0..self.n()).fold(Vec::with_capacity(self.n()), |mut y: Vec<f64>, i| {
+            let fi = first[i];
+            let s: f64 = (fi..i).map(|k| lv[start[i] + (k - fi)] * y[k]).sum();
+            y.push(b[i] - s);
+            y
+        })
+    }
+
     /// Number of rows.
     #[must_use]
     pub fn n(&self) -> usize {
@@ -443,13 +456,7 @@ impl LdltFactor {
         let first = &self.l.first;
         let start = &self.l.start;
         let lv = &self.l.values;
-        // Forward: L y = b, row by row.
-        let y = (0..n).fold(Vec::with_capacity(n), |mut y: Vec<f64>, i| {
-            let fi = first[i];
-            let s: f64 = (fi..i).map(|k| lv[start[i] + (k - fi)] * y[k]).sum();
-            y.push(b[i] - s);
-            y
-        });
+        let y = self.forward(b);
         // Diagonal, then backward Lᵀ x = z column by column (row i of L is column i of Lᵀ).
         let z: Vec<f64> = y.iter().zip(&self.d).map(|(yi, di)| yi / di).collect();
         let x = (0..n).rev().fold(z, |mut x, i| {
@@ -480,13 +487,34 @@ impl SpdFactor {
         self.inner.solve(b)
     }
 
-    /// `rᵀ A⁻¹ r`, the squared `A⁻¹`-norm (non-negative because `A` is positive definite).
+    /// `rᵀ A⁻¹ r`, the squared `A⁻¹`-norm, computed as `Σᵢ yᵢ² / dᵢ` with `L y = r`.
+    ///
+    /// With `A = L D Lᵀ`, `rᵀ A⁻¹ r = (L⁻¹ r)ᵀ D⁻¹ (L⁻¹ r)`. Every pivot of an [`SpdFactor`] is positive, so each
+    /// term is non-negative and so is the floating-point sum: the result needs no clamp, and no rounding can make
+    /// it negative.
     ///
     /// # Errors
-    /// As [`LdltFactor::solve`].
+    /// [`ProfileRefuse::DimMismatch`] for a wrong length; [`ProfileRefuse::NonFinite`] for a NaN or infinite
+    /// input or result.
     pub fn inverse_norm_sq(&self, r: &[f64]) -> Result<f64, ProfileRefuse> {
-        let x = self.inner.solve(r)?;
-        Ok(r.iter().zip(&x).map(|(a, b)| a * b).sum::<f64>().max(0.0))
+        if r.len() != self.inner.n() {
+            return Err(ProfileRefuse::DimMismatch);
+        }
+        if r.iter().any(|v| !v.is_finite()) {
+            return Err(ProfileRefuse::NonFinite);
+        }
+        let sum: f64 = self
+            .inner
+            .forward(r)
+            .iter()
+            .zip(&self.inner.d)
+            .map(|(y, d)| y * y / d)
+            .sum();
+        if sum.is_finite() {
+            Ok(sum)
+        } else {
+            Err(ProfileRefuse::NonFinite)
+        }
     }
 }
 
