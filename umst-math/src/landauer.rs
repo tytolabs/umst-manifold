@@ -27,6 +27,11 @@ pub const POLICY_TEMPERATURE_LO_K: (i128, i128) = (29315, 100);
 /// Upper policy ambient bound `(numerator, denominator)` in kelvin.
 pub const POLICY_TEMPERATURE_HI_K: (i128, i128) = (30315, 100);
 
+/// Policy: the grid, in parts of one scaled joule, to which [`Joule::interval`] rounds outward when the exact
+/// quotient leaves `i128`. A scaled bit energy is of order 10^8, so the widening is below one part in 10^11, finer
+/// than the 10^-10 grid of the ln 2 enclosure.
+pub const SCALED_JOULE_GRID: i128 = 1000;
+
 /// Why Landauer pricing refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LandauerRefuse {
@@ -86,15 +91,27 @@ impl Joule {
     }
 
     /// Enclosed interval in joules (after dividing by `joule_scale`).
+    ///
+    /// The quotient is exact where it stays inside `i128`. Where it leaves `i128` (an enclosed temperature interval
+    /// carries its own denominator beside those of ln 2 and `k_B`), the scaled endpoints are first rounded outward
+    /// to [`SCALED_JOULE_GRID`], so the result still encloses the energy.
     pub fn interval(self) -> Result<RatInterval, LandauerRefuse> {
-        let lo = self
+        let scale = rat(self.joule_scale, 1)?;
+        let exact = self
             .lower
-            .checked_div(rat(self.joule_scale, 1)?)
-            .map_err(|_| LandauerRefuse::Overflow)?;
-        let hi = self
-            .upper
-            .checked_div(rat(self.joule_scale, 1)?)
-            .map_err(|_| LandauerRefuse::Overflow)?;
+            .checked_div(scale)
+            .and_then(|lo| self.upper.checked_div(scale).map(|hi| (lo, hi)));
+        let (lo, hi) = match exact {
+            Ok(ends) => ends,
+            Err(_) => {
+                let wide =
+                    round_outward(RatInterval::new(self.lower, self.upper)?, SCALED_JOULE_GRID)?;
+                (
+                    wide.lo().checked_div(scale).map_err(|_| LandauerRefuse::Overflow)?,
+                    wide.hi().checked_div(scale).map_err(|_| LandauerRefuse::Overflow)?,
+                )
+            }
+        };
         Ok(RatInterval::new(lo, hi)?)
     }
 
