@@ -10,9 +10,9 @@
 use std::f64::consts::PI;
 
 use umst_math::generalized_eigen::{
-    lowest_eigenpairs, mass_norm, rounding_gamma, sturm_count, tridiagonal_eigen, Completeness,
-    Deflation, EigenBound, EigenRefuse, EigenRequest, MassNorm, Pencil, SturmEvidence, SturmTrial,
-    SturmUpper, UncheckedReason,
+    lowest_eigenpairs, mass_norm, progress_window_len, rounding_gamma, sturm_count,
+    tridiagonal_eigen, Completeness, Deflation, EigenBound, EigenRefuse, EigenRequest, MassNorm,
+    Pencil, SturmEvidence, SturmTrial, SturmUpper, UncheckedReason,
 };
 use umst_math::profile_ldlt::{
     ldlt, spd_factor, Clique, Inertia, ProfilePattern, ProfileRefuse, SymmetricProfile,
@@ -881,12 +881,70 @@ fn gap_residual_keeps_the_tridiagonal_refusal() {
 
 #[test]
 fn gap_window_length_refuses_instead_of_saturating() {
-    // `u32::try_from(2·wanted).unwrap_or(u32::MAX)` replaces a failed conversion with a default window length.
-    // A conversion that fails is a refusal and needs a typed value, not the largest u32.
-    let body = squeezed_item("pub fn lowest_eigenpairs<", "\n}\n");
-    assert!(
-        !body.contains("unwrap_or(u32::MAX)"),
-        "lowest_eigenpairs defaults the progress window on a failed conversion"
+    // Rework 2 (gap G2): behaviour in place of the former source-text search for `unwrap_or(u32::MAX)`. A window
+    // that `u32` cannot hold is a typed refusal naming the request, never the largest `u32` and never a wrapped
+    // product; the last length that fits is admitted exactly.
+    assert_eq!(progress_window_len(0), Ok(0));
+    assert_eq!(progress_window_len(1), Ok(2));
+    assert_eq!(progress_window_len(3), Ok(6));
+    let half = usize::try_from(u32::MAX / 2).expect("usize holds u32");
+    assert_eq!(progress_window_len(half), Ok(u32::MAX - 1));
+    for wanted in [half + 1, usize::MAX / 2, usize::MAX / 2 + 1, usize::MAX] {
+        assert_eq!(
+            progress_window_len(wanted),
+            Err(EigenRefuse::ProgressWindowOverflow { wanted }),
+            "wanted = {wanted}"
+        );
+    }
+}
+
+#[test]
+fn the_solver_stalls_over_a_window_of_twice_the_pairs_wanted() {
+    // Rework 2 (gap G2): the window as the solver uses it, read from the stall evidence of the public entry
+    // point. A residual target of 1e-300 is below what the Ritz estimate reaches before the Krylov space of the
+    // 199-row bar is exhausted, so the unfold stalls at its last rung and reports the window it counted over.
+    let (k, m) = bar(200, true);
+    for wanted in [2_usize, 3] {
+        let req = EigenRequest {
+            tolerance: ProblemTolerance::from_problem(1.0, 1e-300).expect("tol"),
+            ..request(wanted, 0.0)
+        };
+        match lowest_eigenpairs(Pencil { k: &k, m: &m }, &req, budget(), &meter()).expect("solve") {
+            SolveOutcome::Stalled { best, evidence } => {
+                assert_eq!(
+                    Ok(evidence.window.length()),
+                    progress_window_len(wanted),
+                    "wanted = {wanted}"
+                );
+                assert_eq!(
+                    usize::try_from(evidence.window.length()).expect("usize"),
+                    2 * wanted
+                );
+                // The stalled best state still carries every wanted pair, each bracketing its closed form.
+                assert_eq!((best.pairs.len(), best.shortfall), (wanted, 0));
+                for (j, p) in best.pairs.iter().enumerate() {
+                    let exact = bar_exact(200, j + 1);
+                    assert!(p.lower <= exact && exact <= p.upper, "{p:?} vs {exact}");
+                }
+            }
+            SolveOutcome::Converged { certificate, .. } => {
+                panic!("wanted = {wanted}: converged at {certificate:?}, no stall to read the window from")
+            }
+            SolveOutcome::BudgetSpent { spent, .. } => {
+                panic!("wanted = {wanted}: budget spent {spent:?}")
+            }
+        }
+    }
+    // The window does not reach the unfold when the request is out of range: that refusal comes first.
+    assert_eq!(
+        lowest_eigenpairs(
+            Pencil { k: &k, m: &m },
+            &request(m.n() + 1, 0.0),
+            budget(),
+            &meter()
+        )
+        .err(),
+        Some(EigenRefuse::WantedOutOfRange)
     );
 }
 
@@ -972,8 +1030,9 @@ fn syntactic_step_carries_every_refusal_in_the_krylov_state() {
     }
 }
 
-// Builder tests for the second-pass fixes. The step, `finalise`, the progress window and the cluster member are
-// private; their refusals are exercised by the unit tests in `src/generalized_eigen.rs` (`--lib generalized_eigen`).
+// Builder tests for the second-pass fixes. The step, `finalise` and the cluster member are private; their refusals
+// are exercised by the unit tests in `src/generalized_eigen.rs` (`--lib generalized_eigen`). The progress window is
+// public from rework 2 and is tested above.
 
 #[test]
 fn a_start_vector_inside_the_deflated_span_is_reseeded_and_agrees_across_stiffness() {
@@ -1100,4 +1159,99 @@ fn a_start_whose_first_two_candidates_vanish_is_reseeded_by_a_unit_vector() {
     // The re-seeded start stays in the M-complement of the deflated vector, and so does the pair.
     let mr = m.mul(&r).expect("M r");
     assert!(dot(&p.vector, &mr).abs() <= 1e-12, "{p:?}");
+}
+
+// Rework 2 (PB-B8-SDF-EIGEN-CORE-CONNECTIONS-REWORK), gap G1: the rounding bound of `mass_norm` pinned on both
+// sides. The Sonnet verification widened the allowance (`q >= -bound - 1.0`) and no test failed, because the only
+// refused form had `q = −2`.
+
+/// `M` of order `n` with the block `[[1, −1], [−1, 1 − j u]]` on rows 0 and 1 and a unit diagonal below it, and
+/// `w = s (1, 1, 0, …, 0)`, for `u = 2⁻⁵³` and `s` a power of two.
+///
+/// Every operation of `wᵀ(Mw)` is exact here (`−1 + (1 − j u) = −j u` by Sterbenz, the rest are products with
+/// powers of two and sums with zero), so the computed `q` is exactly `−j u s²`; and `|w|ᵀ|M||w| = (4 − j u) s²`.
+fn knife_edge(n: usize, dense_rows: bool, j: u32, s: f64) -> (SymmetricProfile, Vec<f64>) {
+    let u = f64::EPSILON / 2.0;
+    let corner = 1.0 - f64::from(j) * u;
+    assert_eq!(-1.0 + corner, -f64::from(j) * u, "precondition: exact");
+    let m = if dense_rows {
+        let entries: Vec<f64> = (0..n * n)
+            .map(|at| match (at / n, at % n) {
+                (0, 0) => 1.0,
+                (0, 1) | (1, 0) => -1.0,
+                (1, 1) => corner,
+                (r, c) if r == c => 1.0,
+                _ => 0.0,
+            })
+            .collect();
+        dense(n, &entries)
+    } else {
+        let cliques: Vec<(Vec<usize>, Vec<f64>)> =
+            std::iter::once((vec![0, 1], vec![1.0, -1.0, -1.0, corner]))
+                .chain((2..n).map(|i| (vec![i], vec![1.0])))
+                .collect();
+        ProfilePattern::from_cliques(n, cliques.iter().map(|c| c.0.clone()))
+            .expect("pattern")
+            .assemble_owned(cliques)
+            .expect("matrix")
+    };
+    let w: Vec<f64> = (0..n).map(|i| if i < 2 { s } else { 0.0 }).collect();
+    (m, w)
+}
+
+#[test]
+fn mass_norm_refuses_just_beyond_its_rounding_bound_and_admits_just_inside_it() {
+    // The bound is b = γ_k |w|ᵀ|M||w| with γ_k = k u / (1 − k u) (Higham 2002 §3.1) and k = n + w_max. On the
+    // knife-edge form q = −j u s² and |w|ᵀ|M||w| = (4 − j u) s², so q ≥ −b ⇔ j (1 − k u) ≤ k (4 − j u) ⇔ j ≤ 4k:
+    // the bound sits at j = 4k exactly, j = 4k − 1 is inside it and j = 4k + 1 is beyond it. The margin of either
+    // side is one part in 4k (at most 2.5e-4 here), far above the rounding of the bound's own evaluation (1e-15).
+    let u = f64::EPSILON / 2.0;
+    for (n, dense_rows, w_max) in [(2, true, 2), (3, true, 3), (9, true, 9), (1022, false, 2)] {
+        for s in [1.0, 1024.0, 1.0 / 1_048_576.0] {
+            let k = n + w_max;
+            let edge = u32::try_from(4 * k).expect("small");
+            let gamma = rounding_gamma(k).expect("γ");
+            let (inside, w) = knife_edge(n, dense_rows, edge - 1, s);
+            assert_eq!(inside.max_row_width(), w_max, "k = n + w_max, n = {n}");
+            // Inside: admitted as the typed zero, and the admitted q obeys the stated bound −b ≤ q ≤ 0.
+            let q_inside = -f64::from(edge - 1) * u * s * s;
+            let b_inside = gamma * inside.abs_quadratic(&w);
+            let exact: f64 = w
+                .iter()
+                .zip(inside.mul(&w).expect("Mw"))
+                .map(|(a, b)| a * b)
+                .sum();
+            assert_eq!(
+                exact, q_inside,
+                "precondition: q is exact, n = {n}, s = {s}"
+            );
+            assert!(-b_inside <= q_inside && q_inside < 0.0, "n = {n}, s = {s}");
+            assert_eq!(
+                mass_norm(&inside, &w),
+                Ok(MassNorm::ZeroWithinRounding),
+                "q = −(4k − 1) u s² is inside the bound: n = {n}, s = {s}"
+            );
+            // Beyond: the exact wᵀMw is proved negative, so the refusal is typed; never a zero norm.
+            let (beyond, w) = knife_edge(n, dense_rows, edge + 1, s);
+            let q_beyond = -f64::from(edge + 1) * u * s * s;
+            let b_beyond = gamma * beyond.abs_quadratic(&w);
+            assert!(q_beyond < -b_beyond, "n = {n}, s = {s}");
+            assert_eq!(
+                mass_norm(&beyond, &w),
+                Err(EigenRefuse::MassIndefinite),
+                "q = −(4k + 1) u s² is beyond the bound: n = {n}, s = {s}"
+            );
+            // The bound the code is documented to use lies strictly between the two forms.
+            assert!(
+                f64::from(edge - 1) * u * s * s < b_beyond
+                    && b_inside < f64::from(edge + 1) * u * s * s,
+                "n = {n}, s = {s}"
+            );
+        }
+    }
+    // The bound scales with the vector: the form refused at s = 1 stays refused at any scale, and a q that is
+    // tiny in absolute terms is still refused when it is beyond its own bound (no absolute allowance).
+    let (beyond, w) = knife_edge(2, true, 17, 1.0 / 1_048_576.0);
+    assert!(beyond.mul(&w).expect("Mw")[1].abs() < 1e-20);
+    assert_eq!(mass_norm(&beyond, &w), Err(EigenRefuse::MassIndefinite));
 }
