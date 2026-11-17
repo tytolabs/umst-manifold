@@ -15,7 +15,9 @@
 //! (`non_finite_inputs_and_overflow_are_refused`). The re-challenge gaps: a face re-strike folded into one impact
 //! (`a_face_re_strike_is_folded_into_one_impact`), the production Johnson check
 //! (`the_elastic_admit_refuses_a_duration_off_johnson`) and the tolerance cap
-//! (`a_tolerance_that_is_not_finite_and_positive_is_refused`).
+//! (`a_tolerance_that_is_not_finite_and_positive_is_refused`); the final re-challenge, a re-strike past the plane that
+//! needs the reach margin and the kinetic part of the reach
+//! (`the_reach_margin_and_its_kinetic_part_hold_a_re_strike_past_the_plane`).
 //!
 //! Every input below is a **Policy** test value (a ball near the outdoor-ball mass, a polymer contact modulus and a
 //! face mode near 1 kHz), chosen to exercise the integrator, never a measured paddle.
@@ -24,7 +26,8 @@ use umst_manifold::physics::hertz_contact::{
     admit_hertz_modal_impact, check_duration_against_johnson, check_energy_split, check_rel_tol, check_restitution,
     energy_split_closes, energy_split_residual, hertz_max_compression, hertz_stiffness_n, hunt_crossley_dissipation_rate,
     integrate_hertz_impact, integrate_hertz_modal_impact, johnson_hertz_contact_duration_s, refuse_restitution_above_one,
-    ContactMode, HertzRefusal, ModalEnergy, JOHNSON_DURATION_REL_TOL, MAX_ENERGY_REL_TOL, RESTITUTION_ABOVE_ONE_BOUND,
+    ContactMode, HertzRefusal, ModalEnergy, JOHNSON_DURATION_REL_TOL, MAX_ENERGY_REL_TOL, RECONTACT_REACH_MARGIN,
+    RESTITUTION_ABOVE_ONE_BOUND,
 };
 use umst_manifold::physics::modal_loss::ImpactSoundMode;
 use umst_manifold::physics::PhysicsError;
@@ -433,4 +436,90 @@ fn a_face_re_strike_is_folded_into_one_impact() {
     // a step that does not resolve a mode is refused before the reach margin is relied on
     let detail = domain_detail(integrate_hertz_modal_impact(damped_ball(), &face_modes(), 2e-5));
     assert!(detail.contains("does not resolve the mode"), "{detail}");
+}
+
+
+/// What an independent RK4 of the same equations (ball, Hertz / Hunt–Crossley contact, one modal oscillator) sees
+/// through one impact: the restitution at the first separation, whether an outbound ball out of contact met the
+/// stop rule `x <= -margin * reach` before the face struck it again (for the margin-0 rule `x <= 0` and for the
+/// strain-only reach `|phi q|`), the number of contacts within `t_end_s`, and the final restitution.
+struct Rk4Impact {
+    e_first: f64,
+    margin_zero_fires_before_recontact: bool,
+    strain_reach_fires_before_recontact: bool,
+    contacts: usize,
+    e_final: f64,
+}
+
+fn rk4_single_mode(params: HertzImpactParams, mode: ContactMode, dt: f64, t_end_s: f64) -> Rk4Impact {
+    let n = hertz_stiffness_n(params.e_star_pa, params.radius_m).expect("n");
+    let (m, chi) = (params.mass_kg, params.hunt_crossley_chi_s_per_m);
+    let (mm, w, eta, phi) = (mode.modal_mass_kg, mode.omega_rad_s, mode.eta, mode.shape_at_contact);
+    let deriv = |s: [f64; 4]| {
+        let (d, dd) = (s[0] - phi * s[2], s[1] - phi * s[3]);
+        let f = if d > 0.0 { n * d.powf(1.5) * (1.0 + 1.5 * chi * dd) } else { 0.0 };
+        [s[1], -f / m, s[3], (phi * f - eta * mm * w * s[3] - mm * w * w * s[2]) / mm]
+    };
+    let add = |a: [f64; 4], b: [f64; 4], h: f64| [a[0] + h * b[0], a[1] + h * b[1], a[2] + h * b[2], a[3] + h * b[3]];
+    let mut s = [umst_manifold::physics::hertz_contact::INITIAL_COMPRESSION_M, params.v_in_m_s, 0.0, 0.0];
+    let (mut t, mut in_contact, mut contacts) = (0.0, true, 1_usize);
+    let (mut e_first, mut zero_fired, mut strain_fired) = (f64::NAN, false, false);
+    let (mut zero_before, mut strain_before) = (false, false);
+    while t < t_end_s {
+        let k1 = deriv(s);
+        let k2 = deriv(add(s, k1, dt / 2.0));
+        let k3 = deriv(add(s, k2, dt / 2.0));
+        let k4 = deriv(add(s, k3, dt));
+        for i in 0..4 {
+            s[i] += dt / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+        }
+        t += dt;
+        let d = s[0] - phi * s[2];
+        if in_contact && d <= 0.0 {
+            in_contact = false;
+            if e_first.is_nan() {
+                e_first = -s[1] / params.v_in_m_s;
+            }
+        } else if !in_contact && d > 0.0 {
+            in_contact = true;
+            contacts += 1;
+            if contacts == 2 {
+                (zero_before, strain_before) = (zero_fired, strain_fired);
+            }
+        }
+        if !in_contact && s[1] <= 0.0 && contacts == 1 {
+            zero_fired |= s[0] <= 0.0;
+            strain_fired |= s[0] <= -RECONTACT_REACH_MARGIN * (phi * s[2]).abs();
+        }
+    }
+    Rk4Impact {
+        e_first,
+        margin_zero_fires_before_recontact: zero_before,
+        strain_reach_fires_before_recontact: strain_before,
+        contacts,
+        e_final: -s[1] / params.v_in_m_s,
+    }
+}
+
+/// Final re-challenge: a low, lightly damped face mode (100 Hz, the ball's mass, shape 1 at the contact) is struck in a
+/// contact far shorter than its period, so the ball leaves slowly past the undeformed plane (x <= 0) while the face
+/// swings in and back out and strikes it again near 5.5 ms. The impact's restitution is that of both contacts (an
+/// independent RK4 agrees); a stop at x <= 0 (margin 0) or at the strain-only reach |phi q| would have closed the impact
+/// at the first separation's e, before that second strike.
+#[test]
+fn the_reach_margin_and_its_kinetic_part_hold_a_re_strike_past_the_plane() {
+    let tau = std::f64::consts::TAU;
+    let face = ContactMode::new(0.05, tau * 100.0, 0.01, 1.0).expect("low face mode");
+    let out = admit_hertz_modal_impact(elastic_ball(), &[face], 5e-8, SPLIT_BOUND).expect("admit");
+    let oracle = rk4_single_mode(elastic_ball(), face, 5e-8, 0.02);
+    assert_eq!((out.contacts, oracle.contacts), (2, 2), "{out:?}");
+    assert!((out.restitution - 0.9613).abs() < 1e-3, "e = {}", out.restitution);
+    assert!((out.restitution - oracle.e_final).abs() < 1e-4, "integrator {} against RK4 {}", out.restitution, oracle.e_final);
+    assert!(out.contact_duration_s > 5e-3, "the dwell spans the re-strike: {}", out.contact_duration_s);
+    // the rules the margin and the kinetic part of the reach exclude would both have stopped before the second strike,
+    // with the first separation's restitution in place of the impact's
+    assert!(oracle.margin_zero_fires_before_recontact, "x <= 0 is reached before the re-strike");
+    assert!(oracle.strain_reach_fires_before_recontact, "the strain-only reach is cleared before the re-strike");
+    assert!(oracle.e_first < 0.2 && out.restitution - oracle.e_first > 0.5, "first e {}", oracle.e_first);
+    assert!(check_energy_split(kinetic_in_of(elastic_ball()), &out, SPLIT_BOUND).is_ok());
 }
