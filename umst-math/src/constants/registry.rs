@@ -15,7 +15,8 @@ use super::pool_q_constants_manifold::{
 use super::tier1_derivation::{
     JZG1993_LJ_MBWR_DERIVATION, K_B_DERIVATION, LANDAUER_FLOOR_J_PER_BIT_DERIVATION,
     LN_2_DERIVATION, RCC_FLOOR_DERIVATION, REFERENCE_TEMPERATURE_293_15_K_DERIVATION,
-    SI2019_DEFINING_CONSTANTS_DERIVATION, SI_VACUUM_PERMEABILITY_DERIVATION, T_ROOM_DERIVATION,
+    RESTITUTION_UPPER_BOUND_DERIVATION, SI2019_DEFINING_CONSTANTS_DERIVATION,
+    SI_VACUUM_PERMEABILITY_DERIVATION, T_ROOM_DERIVATION,
 };
 use super::tier2_derivation::{
     ADMISSIBILITY_MARGIN_EPS_DERIVATION, AGDA_VERSION_PIN_DERIVATION,
@@ -177,6 +178,13 @@ pub static REGISTRY: &[ConstantEntry] = &[
         evidence: "umst-formal Constants.SI.vacuumPermeability_value (constants table row vacuumPermeability, within CODATA 2022 by vacuumPermeability_within_CODATA2022); bounded mu_0 > 0 by the second law: Constants.SecondLawElectromagnetic.vacuumPermeability_relaxation_secondLaw",
         env_override: None,
         derivation: SI_VACUUM_PERMEABILITY_DERIVATION,
+    },
+    ConstantEntry {
+        name: "restitution_upper_bound",
+        expression: "1 closed upper end of the coefficient of restitution e >= 0 of a passive impact, dimensionless (RESTITUTION_UPPER_BOUND = the upper end of umst_constants::RESTITUTION_AT_MOST_ONE_BOUND)",
+        evidence: "umst-formal ConvexPhiChannels.restitution_le_one (parity row second_law_bound.restitution, Lean, Coq, Agda, Haskell): a passive impact with free energy mu v^2 / 2 before and mu (e v)^2 / 2 after that obeys the second law (transition case) has e <= 1 for e >= 0 and mu v^2 > 0; the row is the end of the bound, never a value of e",
+        env_override: None,
+        derivation: RESTITUTION_UPPER_BOUND_DERIVATION,
     },
     ConstantEntry {
         name: "lj_jzg1993_critical_temperature_reduced",
@@ -1721,6 +1729,23 @@ pub const AVOGADRO_CONSTANT_PER_MOL: f64 = umst_constants::AVOGADRO;
 pub const MOLAR_GAS_CONSTANT_J_PER_MOL_K: f64 = umst_constants::GAS_CONSTANT;
 /// Row `vacuum_magnetic_permeability_n_per_a2` (N/A²): `μ₀ = 2αh/(e²c)`; umst-formal row `vacuumPermeability`.
 pub const VACUUM_MAGNETIC_PERMEABILITY_N_PER_A2: f64 = umst_constants::VACUUM_PERMEABILITY;
+
+/// The closed upper end of the coefficient of restitution of a passive impact (dimensionless), read from the
+/// proved bound `umst_constants::RESTITUTION_AT_MOST_ONE_BOUND` (umst-formal
+/// `ConvexPhiChannels.restitution_le_one`). A bound that lost its upper end, or made it strict, does not compile.
+pub const RESTITUTION_UPPER_BOUND: f64 = match umst_constants::RESTITUTION_AT_MOST_ONE_BOUND.upper {
+    Some(end) if !end.strict => end.at,
+    Some(_) => panic!("RESTITUTION_AT_MOST_ONE_BOUND: the upper end is strict; the registry row states a closed end"),
+    None => panic!("RESTITUTION_AT_MOST_ONE_BOUND carries no upper end"),
+};
+
+/// Whether `e` is the restitution of a passive impact as far as the second law reads it: `0 ≤ e ≤`
+/// [`RESTITUTION_UPPER_BOUND`]. NaN is never admitted. The paddle and ball instances call this in place of a
+/// literal `1.0`.
+#[must_use]
+pub fn restitution_within_passive_bound(e: f64) -> bool {
+    e >= 0.0 && umst_constants::RESTITUTION_AT_MOST_ONE_BOUND.admits(e)
+}
 /// Row `lj_jzg1993_mbwr_gamma` (reduced).
 pub const JZG1993_MBWR_GAMMA: f64 = 3.0;
 /// Row `lj_jzg1993_critical_temperature_reduced` (reduced).
@@ -1865,7 +1890,7 @@ pub const REGISTRY_BATCH_ROW_NAME_LISTS: &[&[&str]] = {
     use super::pool_q_constants_manifold::POOL_Q_REGISTRY_ROW_NAMES;
     use super::tier1_derivation::{
         K2_ISO554_REFERENCE_TEMPERATURE_ROW_NAMES, K2_REGISTRY_ROW_NAMES,
-        K2_SI_AND_CITED_EOS_ROW_NAMES, K2_TIER0_LANDAUER_ROW_NAMES,
+        K2_SI_AND_CITED_EOS_ROW_NAMES, K2_TIER0_LANDAUER_ROW_NAMES, RESTITUTION_BOUND_ROW_NAMES,
     };
     use super::tier2_derivation::{
         FORMAL_CATALOG_PIN_REGISTRY_ROW_NAMES, K3_REGISTRY_ROW_NAMES,
@@ -1888,6 +1913,7 @@ pub const REGISTRY_BATCH_ROW_NAME_LISTS: &[&[&str]] = {
         K2_TIER0_LANDAUER_ROW_NAMES,
         K2_ISO554_REFERENCE_TEMPERATURE_ROW_NAMES,
         K2_SI_AND_CITED_EOS_ROW_NAMES,
+        RESTITUTION_BOUND_ROW_NAMES,
         K3_REGISTRY_ROW_NAMES,
         K3_TIER1_MEASUREMENT_ROW_NAMES,
         K3_TIER2_GATE_ROW_NAMES,
@@ -2100,6 +2126,35 @@ mod tests {
             );
         }
         assert_eq!(REGISTRY.len(), registry_batch_row_name_count());
+    }
+
+    /// The restitution row reads the proved bound of umst-constants: its value is that bound's closed upper end,
+    /// its derivation names the theorem the bound names, and the predicate admits `[0, 1]` and nothing else.
+    #[test]
+    fn restitution_upper_bound_row_reads_the_proved_bound() {
+        use super::{registry_f64_by_name, restitution_within_passive_bound, RESTITUTION_UPPER_BOUND};
+        use crate::constants::tier1_derivation::{derivation_for_registry_row, RESTITUTION_UPPER_BOUND_DERIVATION};
+        let bound = umst_constants::RESTITUTION_AT_MOST_ONE_BOUND;
+        let row = REGISTRY.iter().find(|e| e.name == "restitution_upper_bound").expect("the row is registered");
+        assert_eq!(row.derivation, RESTITUTION_UPPER_BOUND_DERIVATION);
+        assert_eq!(derivation_for_registry_row("restitution_upper_bound"), Some(RESTITUTION_UPPER_BOUND_DERIVATION));
+        // the expression's leading token, the constant and the proved bound's end are one value
+        assert_eq!(registry_f64_by_name("restitution_upper_bound"), Some(RESTITUTION_UPPER_BOUND));
+        assert_eq!(bound.upper.map(|end| (end.at, end.strict)), Some((RESTITUTION_UPPER_BOUND, false)));
+        let Derivation::Theorem { decl, expected_value } = row.derivation else {
+            panic!("the restitution row is a Theorem row: {:?}", row.derivation)
+        };
+        assert_eq!(expected_value, RESTITUTION_UPPER_BOUND);
+        // the declaration the row names is the theorem the proved bound names
+        assert_eq!(format!("UMST.{}.{}", decl.module, decl.name), bound.theorem);
+        assert_eq!(bound.parity, "second_law_bound.restitution");
+        assert!(row.evidence.contains(decl.name) && row.evidence.contains(bound.parity), "{}", row.evidence);
+        // the predicate: the closed interval [0, 1], with the ends in and the next float out
+        assert!(restitution_within_passive_bound(0.0) && restitution_within_passive_bound(RESTITUTION_UPPER_BOUND));
+        assert!(restitution_within_passive_bound(0.43));
+        assert!(!restitution_within_passive_bound(RESTITUTION_UPPER_BOUND + f64::EPSILON));
+        assert!(!restitution_within_passive_bound(-f64::MIN_POSITIVE));
+        assert!(!restitution_within_passive_bound(f64::NAN) && !restitution_within_passive_bound(f64::INFINITY));
     }
 
     #[test]

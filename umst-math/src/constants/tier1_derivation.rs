@@ -87,6 +87,22 @@ pub const LANDAUER_FLOOR_J_PER_BIT_DERIVATION: Derivation = Derivation::Theorem 
         * std::f64::consts::LN_2,
 };
 
+/// `restitution_upper_bound`: the closed upper end, 1, of the coefficient of restitution `e ≥ 0` of a passive
+/// impact. `UMST.ConvexPhiChannels.restitution_le_one` (parity row `second_law_bound.restitution`, proved in Lean,
+/// Coq, Agda and Haskell) states `e ≤ 1` for an impact with free energy `½·μ·v²` before and `½·μ·(e·v)²` after
+/// that obeys the second law (transition case) with `μ·v² > 0`. The statement bounds `e`; the value it fixes is
+/// the end of the bound, read at runtime from `umst_constants::RESTITUTION_AT_MOST_ONE_BOUND`.
+pub const RESTITUTION_UPPER_BOUND_DERIVATION: Derivation = Derivation::Theorem {
+    decl: LeanDecl {
+        module: "ConvexPhiChannels",
+        name: "restitution_le_one",
+    },
+    expected_value: registry::RESTITUTION_UPPER_BOUND,
+};
+
+/// The restitution bound row (a `Theorem` row: the second-law bound of a passive impact).
+pub const RESTITUTION_BOUND_ROW_NAMES: &[&str] = &["restitution_upper_bound"];
+
 /// K-2 deepen: Tier-0 Landauer floor row (reference-T bit energy).
 pub const K2_TIER0_LANDAUER_ROW_NAMES: &[&str] = &["landauer_floor_j_per_bit"];
 
@@ -164,6 +180,7 @@ pub fn derivation_for_registry_row(name: &str) -> Option<Derivation> {
         "reference_temperature_293_15_k" => Some(REFERENCE_TEMPERATURE_293_15_K_DERIVATION),
         "rcc_floor_residual_coherence" => Some(RCC_FLOOR_DERIVATION),
         "landauer_floor_j_per_bit" => Some(LANDAUER_FLOOR_J_PER_BIT_DERIVATION),
+        "restitution_upper_bound" => Some(RESTITUTION_UPPER_BOUND_DERIVATION),
         _ => None,
     }
 }
