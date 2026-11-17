@@ -12,7 +12,10 @@
 //! (`the_production_admits_refuse_a_shortfall_and_a_surplus`), a non-finite restitution
 //! (`a_non_finite_or_negative_restitution_is_refused_typed`), the split check on refused inputs
 //! (`the_split_check_refuses_what_cannot_be_a_passive_split`) and non-finite inputs
-//! (`non_finite_inputs_and_overflow_are_refused`).
+//! (`non_finite_inputs_and_overflow_are_refused`). The re-challenge gaps: a face re-strike folded into one impact
+//! (`a_face_re_strike_is_folded_into_one_impact`), the production Johnson check
+//! (`the_elastic_admit_refuses_a_duration_off_johnson`) and the tolerance cap
+//! (`a_tolerance_that_is_not_finite_and_positive_is_refused`).
 //!
 //! Every input below is a **Policy** test value (a ball near the outdoor-ball mass, a polymer contact modulus and a
 //! face mode near 1 kHz), chosen to exercise the integrator, never a measured paddle.
@@ -21,7 +24,7 @@ use umst_manifold::physics::hertz_contact::{
     admit_hertz_modal_impact, check_duration_against_johnson, check_energy_split, check_rel_tol, check_restitution,
     energy_split_closes, energy_split_residual, hertz_max_compression, hertz_stiffness_n, hunt_crossley_dissipation_rate,
     integrate_hertz_impact, integrate_hertz_modal_impact, johnson_hertz_contact_duration_s, refuse_restitution_above_one,
-    ContactMode, HertzRefusal, ModalEnergy, JOHNSON_DURATION_REL_TOL, RESTITUTION_ABOVE_ONE_BOUND,
+    ContactMode, HertzRefusal, ModalEnergy, JOHNSON_DURATION_REL_TOL, MAX_ENERGY_REL_TOL, RESTITUTION_ABOVE_ONE_BOUND,
 };
 use umst_manifold::physics::modal_loss::ImpactSoundMode;
 use umst_manifold::physics::PhysicsError;
@@ -211,13 +214,20 @@ fn domain_detail<T: std::fmt::Debug>(r: Result<T, PhysicsError>) -> String {
 /// before integrating, so a coarse step whose split misses by a third is never admitted through a NaN.
 #[test]
 fn a_tolerance_that_is_not_finite_and_positive_is_refused() {
-    for tol in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.05] {
-        assert!(matches!(check_rel_tol(tol), Err(HertzRefusal::Tolerance { .. })), "check_rel_tol({tol})");
-        let detail = domain_detail(hertz_sphere_plane_impact(damped_ball(), &[], 5e-8, tol));
-        assert!(detail.contains("tolerance") && detail.contains("not finite and > 0"), "{tol}: {detail}");
-        let detail = domain_detail(admit_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8, tol));
-        assert!(detail.contains("tolerance") && detail.contains("not finite and > 0"), "{tol}: {detail}");
+    for tol in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.05, 1e300, 0.06] {
+        let refusal = check_rel_tol(tol).expect_err("a tolerance that cannot admit");
+        if tol.is_finite() && tol > 0.0 {
+            assert_eq!(refusal, HertzRefusal::ToleranceAboveCap { rel_tol: tol, cap: MAX_ENERGY_REL_TOL });
+        } else {
+            assert!(matches!(refusal, HertzRefusal::Tolerance { .. }), "check_rel_tol({tol})");
+        }
+        let expected = PhysicsError::from(refusal);
+        assert_eq!(hertz_sphere_plane_impact(damped_ball(), &[], 5e-8, tol).expect_err("rigid"), expected, "{tol}");
+        assert_eq!(admit_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8, tol).expect_err("modal"), expected);
     }
+    // the cap itself admits; a 1e300 tolerance on the coarse step (a 31 % residual) is refused
+    assert_eq!(check_rel_tol(MAX_ENERGY_REL_TOL), Ok(MAX_ENERGY_REL_TOL));
+    assert!(hertz_sphere_plane_impact(damped_ball(), &[], 1e-4, 1e300).is_err());
     // the coarse step the challenger admitted through a NaN tolerance misses the split by far more than any bound
     let coarse = integrate_hertz_impact(damped_ball(), &[], 1e-4).expect("coarse integrates");
     let residual = energy_split_residual(kinetic_in_of(damped_ball()), &coarse).expect("split reads");
@@ -285,11 +295,11 @@ fn the_production_admits_refuse_a_shortfall_and_a_surplus() {
     let detail = domain_detail(hertz_sphere_plane_impact(elastic_ball(), &[], 1e-5, 1e-5));
     assert!(detail.contains("energy split does not close") && detail.contains("by -"), "{detail}");
     assert!(hertz_sphere_plane_impact(elastic_ball(), &[], 1e-5, 1e-4).is_ok(), "the same impact closes at 1e-4");
-    // the modal admit shares the check: its surplus at dt = 2e-8 s (1.8e-5 of kinetic in) is refused at 1e-5
+    // the modal admit shares the check: its surplus at dt = 2e-8 s (5.2e-6 of kinetic in) is refused at 1e-6
     let modal = integrate_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8).expect("modal");
     let r_modal = energy_split_residual(kinetic_in_of(damped_ball()), &modal).expect("split");
-    assert!(r_modal > 1e-5, "modal surplus residual {r_modal:e}");
-    let detail = domain_detail(admit_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8, 1e-5));
+    assert!(r_modal > 1e-6, "modal surplus residual {r_modal:e}");
+    let detail = domain_detail(admit_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8, 1e-6));
     assert!(detail.contains("energy split does not close"), "{detail}");
     // no modal configuration probed (chi 0, 0.05, 0.15 at dt 1e-7 to 3e-5) leaves a shortfall: the modal admit's
     // shortfall side is the same check_energy_split the rigid shortfall above refuses
@@ -370,4 +380,57 @@ fn non_finite_inputs_and_overflow_are_refused() {
         assert!(integrate_hertz_modal_impact(mass, &face_modes(), 1e-6).is_err(), "modal mass {bad}");
         assert!(integrate_hertz_modal_impact(speed, &face_modes(), 1e-6).is_err(), "modal speed {bad}");
     }
+}
+
+
+/// Re-challenge gap 2: the production admit applies the Johnson check. The first step of a geometric dt grid whose
+/// elastic impact integrates (e <= 1) with its duration more than the Policy bound off Johnson is refused by the admit
+/// as DurationOffJohnson, though its split closes within the cap.
+#[test]
+fn the_elastic_admit_refuses_a_duration_off_johnson() {
+    let params = elastic_ball();
+    let n = hertz_stiffness_n(params.e_star_pa, params.radius_m).expect("n");
+    let t_johnson = johnson_hertz_contact_duration_s(params.mass_kg, params.v_in_m_s, n).expect("Johnson");
+    let found = (0..40)
+        .map(|k| 1e-5 * 1.08_f64.powi(k))
+        .find_map(|dt| {
+            let out = integrate_hertz_impact(params, &[], dt).ok()?;
+            let off = check_duration_against_johnson(out.contact_duration_s, t_johnson).err()?;
+            Some((dt, out, off))
+        });
+    let (dt, out, off) = found.expect("a dt with e <= 1 and the duration off Johnson");
+    assert!(matches!(off, HertzRefusal::DurationOffJohnson { .. }), "{off:?}");
+    assert!(check_energy_split(kinetic_in_of(params), &out, MAX_ENERGY_REL_TOL).is_ok(), "the split closes at {dt}");
+    assert_eq!(hertz_sphere_plane_impact(params, &[], dt, MAX_ENERGY_REL_TOL).expect_err("off Johnson"), PhysicsError::from(off));
+}
+
+/// Re-challenge gap 1: a compliant face re-strikes a slow-leaving ball. The impact integrates on past the first
+/// separation until the outbound ball clears the face's reach, folding each re-contact into one outcome: below about
+/// chi = 0.08 the face of face_modes() strikes twice, the final restitution falls monotonically with chi, and the
+/// four-term split closes over the whole history.
+#[test]
+fn a_face_re_strike_is_folded_into_one_impact() {
+    let elastic = HertzImpactParams { hunt_crossley_chi_s_per_m: 0.0, ..damped_ball() };
+    let out = admit_hertz_modal_impact(elastic, &face_modes(), 2e-8, SPLIT_BOUND).expect("elastic modal admit");
+    assert_eq!(out.contacts, 2, "{out:?}");
+    // an independent RK4 of the same equations (challenger probe b10r_probe.rs) reads e = 0.919 after the re-strike
+    assert!((out.restitution - 0.919).abs() < 1e-3, "e = {}", out.restitution);
+    // the dwell spans both contacts, beyond the first separation near 0.33 ms
+    assert!(out.contact_duration_s > 6e-4, "dwell {}", out.contact_duration_s);
+    let kinetic_in = kinetic_in_of(elastic);
+    let mut last = f64::INFINITY;
+    for chi in [0.0, 0.01, 0.02, 0.03, 0.05, 0.07, 0.08, 0.1, 0.12, 0.15, 0.2, 0.3] {
+        let params = HertzImpactParams { hunt_crossley_chi_s_per_m: chi, ..damped_ball() };
+        let out = admit_hertz_modal_impact(params, &face_modes(), 2e-8, SPLIT_BOUND).expect("modal admit");
+        assert!(out.restitution < last, "e = {} at chi {chi} is not below {last}", out.restitution);
+        last = out.restitution;
+        let r = check_energy_split(kinetic_in, &out, SPLIT_BOUND).expect("the split closes over every contact");
+        assert!(r.abs() <= SPLIT_BOUND, "chi {chi}: residual {r}");
+        assert_eq!(out.contacts, if chi < 0.08 { 2 } else { 1 }, "chi {chi}");
+    }
+    // a rigid plane has no reach: one contact, closed at its separation
+    assert_eq!(integrate_hertz_impact(damped_ball(), &[], 5e-8).expect("rigid").contacts, 1);
+    // a step that does not resolve a mode is refused before the reach margin is relied on
+    let detail = domain_detail(integrate_hertz_modal_impact(damped_ball(), &face_modes(), 2e-5));
+    assert!(detail.contains("does not resolve the mode"), "{detail}");
 }

@@ -24,8 +24,12 @@
 //! `δ = x_b − Σ φ_k q_k`, the contact force `F(δ, δ̇)` pushes the ball back and drives each mode,
 //! `M_k q̈_k + c_k q̇_k + M_k ω_k² q_k = φ_k F`, with the viscous coefficient equivalent to the loss factor at the
 //! mode's own frequency, `c_k = η_k M_k ω_k` (**Derived** from the loss-factor definition `η = c ω / K` at `ω = ω_k`).
-//! Each modal damper is the passive quadratic `φ(q̇) = ½ c_k q̇²`, so the split at separation is
+//! Each modal damper is the passive quadratic `φ(q̇) = ½ c_k q̇²`, so the split at the impact's end is
 //! `kinetic_in = kinetic_out + contact dissipated + modal stored + modal dissipated`, every term non-negative.
+//! A compliant face can re-strike a ball that leaves slowly: the integration goes on past each separation until the
+//! outbound ball clears [`RECONTACT_REACH_MARGIN`] times the free face's energy reach `Σ |φ_k| √(2 E_k / K_k)`, which no
+//! force feeds out of contact and the dampers only drain, so the gap cannot close again; every re-contact is folded
+//! into the one outcome ([`HertzImpactOutcome::contacts`]) and the split covers the whole history.
 //! The modes the acoustic identification gives ([`ImpactSoundMode`]: a pressure amplitude, a frequency and a loss
 //! factor) carry no modal mass and no shape at the contact point; a contact with those modes alone meets a rigid plane
 //! and the modal term is the typed absence [`ModalEnergy::NotCoupled`], never a number invented from the amplitudes.
@@ -128,6 +132,8 @@ pub fn check_duration_against_johnson(t_numeric_s: f64, t_johnson_s: f64) -> Res
 pub enum HertzRefusal {
     /// A relative tolerance that is NaN, infinite, zero or negative: no tolerance at all, never an admit.
     Tolerance { rel_tol: f64 },
+    /// A finite tolerance wider than [`MAX_ENERGY_REL_TOL`], which would admit an unconverged split.
+    ToleranceAboveCap { rel_tol: f64, cap: f64 },
     /// A restitution coefficient that is NaN or infinite.
     RestitutionNonFinite { e: f64 },
     /// A negative restitution coefficient (the outgoing speed is a magnitude).
@@ -152,6 +158,7 @@ impl core::fmt::Display for HertzRefusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match *self {
             Self::Tolerance { rel_tol } => write!(f, "hertz: tolerance {rel_tol} is not finite and > 0"),
+            Self::ToleranceAboveCap { rel_tol, cap } => write!(f, "hertz: tolerance {rel_tol} exceeds the cap {cap}"),
             Self::RestitutionNonFinite { e } => write!(f, "hertz: restitution e={e} must be finite"),
             Self::RestitutionNegative { e } => write!(f, "hertz: restitution e={e} < 0 refused"),
             Self::RestitutionAboveOne { e } => write!(f, "hertz: restitution e={e} > 1 refused (passive transition)"),
@@ -179,16 +186,25 @@ impl From<HertzRefusal> for PhysicsError {
     }
 }
 
-/// A relative tolerance, admitted only when finite and positive.
+/// The widest relative tolerance an energy split admits (**Policy**). Reason: the split is a fraction of the incident
+/// kinetic energy, and a tolerance wider than the 5 % every caller passes (the crate-root keeper and the suite) stops
+/// telling a closed split from an unconverged integration: the damped ball misses by 3 % at dt = 3e-5 s and by 31 % at
+/// dt = 1e-4 s, against 5e-5 at the suite's dt = 1e-7 s.
+pub const MAX_ENERGY_REL_TOL: f64 = 0.05;
+
+/// A relative tolerance, admitted only when finite, positive and at most [`MAX_ENERGY_REL_TOL`].
 ///
 /// # Errors
-/// [`HertzRefusal::Tolerance`] for NaN, ±inf, zero or a negative value.
+/// [`HertzRefusal::Tolerance`] for NaN, ±inf, zero or a negative value; [`HertzRefusal::ToleranceAboveCap`] above
+/// the cap.
 pub fn check_rel_tol(rel_tol: f64) -> Result<f64, HertzRefusal> {
-    if rel_tol.is_finite() && rel_tol > 0.0 {
-        Ok(rel_tol)
-    } else {
-        Err(HertzRefusal::Tolerance { rel_tol })
+    if !(rel_tol.is_finite() && rel_tol > 0.0) {
+        return Err(HertzRefusal::Tolerance { rel_tol });
     }
+    if rel_tol > MAX_ENERGY_REL_TOL {
+        return Err(HertzRefusal::ToleranceAboveCap { rel_tol, cap: MAX_ENERGY_REL_TOL });
+    }
+    Ok(rel_tol)
 }
 
 /// Parameters for a sphere-on-plane impact integration.
@@ -284,7 +300,12 @@ impl ContactMode {
 /// Integrated impact outcome.
 #[derive(Debug, Clone, Copy)]
 pub struct HertzImpactOutcome {
+    /// Time from first touch to the last separation [s]: the single contact's duration on a rigid plane, the dwell
+    /// over every re-contact on a compliant face.
     pub contact_duration_s: f64,
+    /// The number of contact intervals folded into this outcome (**Definition**): 1 on a rigid plane; more when the
+    /// face re-strikes the ball after a separation.
+    pub contacts: usize,
     pub v_out_m_s: f64,
     pub kinetic_out_j: f64,
     /// Work of the Hunt–Crossley damping force over the whole contact ([`hunt_crossley_dissipation_rate`]).
@@ -313,6 +334,16 @@ pub const MAX_CONTACT_STEPS: usize = 2_000_000;
 
 /// The contact-time cap [s] (**Policy**: a divergence guard; an integrated contact longer than it is refused).
 pub const MAX_CONTACT_DURATION_S: f64 = 10.0;
+
+/// The factor by which an outbound ball must clear the free face's energy reach `Σ |φ_k| √(2 E_k / K_k)` before the
+/// impact is closed (**Policy**). Reason: in continuous time the reach bounds the face for all later times, so a factor
+/// of 1 would do; the semi-implicit Euler amplitude departs from `√(2E/K)` by a relative `O(ω dt / 2)`, at most 10 %
+/// under [`MODAL_STEP_RESOLUTION`], and the factor 2 covers that departure with room.
+pub const RECONTACT_REACH_MARGIN: f64 = 2.0;
+
+/// The largest `ω_k dt` a modal impact admits (**Policy**): the step resolves each mode with at least `2π / 0.2 ≈ 31`
+/// steps per period, the precondition of [`RECONTACT_REACH_MARGIN`].
+pub const MODAL_STEP_RESOLUTION: f64 = 0.2;
 
 /// A restitution coefficient admitted only when finite, non-negative and at most `1 + RESTITUTION_ABOVE_ONE_BOUND`.
 ///
@@ -445,6 +476,13 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
             detail: "hertz: Hunt–Crossley χ must be finite and ≥ 0".into(),
         });
     }
+    if let Some(omega_dt) = modes.iter().map(|m| m.omega_rad_s * dt_s).find(|w| *w > MODAL_STEP_RESOLUTION) {
+        return Err(PhysicsError::Domain {
+            detail: format!(
+                "hertz: modal step ω dt = {omega_dt} exceeds {MODAL_STEP_RESOLUTION}: the step does not resolve the mode"
+            ),
+        });
+    }
     // each modal damper as the API's passive quadratic φ(q̇) = ½ c_k q̇², built once
     let dampers = modes
         .iter()
@@ -463,12 +501,27 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
     let mut q = vec![0.0_f64; modes.len()];
     let mut q_dot = vec![0.0_f64; modes.len()];
     let surface = |q: &[f64]| modes.iter().zip(q).map(|(m, qk)| m.shape_at_contact * qk).sum::<f64>();
+    // the reach of the free face: |Σ φ_k q_k| ≤ Σ |φ_k| √(2 E_k / K_k) with E_k the mode's kinetic plus strain energy,
+    // which out of contact no force feeds and the damper only drains (dE_k/dt = −c_k q̇_k² ≤ 0), so the reach never grows
+    let reach = |q: &[f64], q_dot: &[f64]| {
+        modes
+            .iter()
+            .zip(q.iter().zip(q_dot))
+            .map(|(mode, (qk, vk))| {
+                let energy = half_square(mode.modal_mass_kg, *vk) + half_square(mode.stiffness(), *qk);
+                mode.shape_at_contact.abs() * (2.0 * energy / mode.stiffness()).sqrt()
+            })
+            .sum::<f64>()
+    };
     let mut delta = x_ball - surface(&q);
     let mut t = 0.0_f64;
     let mut work_damp = 0.0_f64;
     let mut work_modal = 0.0_f64;
     let max_steps = MAX_CONTACT_STEPS;
     let mut separated = false;
+    let mut in_contact = true;
+    let mut contacts = 1_usize;
+    let mut last_separation_s = 0.0_f64;
 
     for _ in 0..max_steps {
         let delta_dot = v - surface(&q_dot);
@@ -489,7 +542,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
         let delta_next = x_ball - surface(&q);
         t += dt_s;
 
-        if delta > 0.0 && delta_next <= 0.0 {
+        if in_contact && delta > 0.0 && delta_next <= 0.0 {
             let denom = delta - delta_next;
             if !(denom > 0.0) {
                 return Err(PhysicsError::Domain {
@@ -502,7 +555,16 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
                     detail: format!("hertz: exit fraction frac={frac} outside [0,1] refused"),
                 });
             }
-            t -= dt_s * (1.0 - frac);
+            last_separation_s = t - dt_s * (1.0 - frac);
+            in_contact = false;
+        } else if !in_contact && delta_next > 0.0 {
+            // the face (or a still-inbound ball) closes the gap again: one more contact of the same impact
+            in_contact = true;
+            contacts += 1;
+        }
+        // the impact is over once the ball is outbound and beyond the margin times the face's reach: it moves away at
+        // constant speed and the reach never grows, so the gap cannot close again (a rigid plane has reach zero)
+        if !in_contact && v <= 0.0 && x_ball <= -RECONTACT_REACH_MARGIN * reach(&q, &q_dot) {
             separated = true;
             break;
         }
@@ -515,7 +577,9 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
     }
     if !separated {
         return Err(PhysicsError::Domain {
-            detail: format!("hertz: no separation within {max_steps} steps of {dt_s} s"),
+            detail: format!(
+                "hertz: no final separation within {max_steps} steps of {dt_s} s ({contacts} contacts, in contact {in_contact})"
+            ),
         });
     }
 
@@ -536,7 +600,8 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
         .sum();
 
     Ok(HertzImpactOutcome {
-        contact_duration_s: t,
+        contact_duration_s: last_separation_s,
+        contacts,
         v_out_m_s: v_out,
         kinetic_out_j: kinetic_out,
         dissipated_j: work_damp,
