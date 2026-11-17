@@ -474,13 +474,28 @@ impl Context<'_> {
         } else {
             k.beta[m - 1]
         };
-        let worst = (0..self.wanted).fold(0.0_f64, |worst, r| {
+        // A Ritz value of exactly zero has no relative residual; the smallest positive `f64` as its divisor turns
+        // a non-zero numerator into an estimate too large to meet any tolerance (never a pass), and leaves a
+        // zero numerator (an invariant subspace) at zero.
+        let worst = worst_estimate((0..self.wanted).map(|r| {
             let i = m - 1 - r;
-            let est = (tail * s[m - 1][i]).abs() / theta[i].abs().max(f64::MIN_POSITIVE);
-            worst.max(est)
-        });
+            (tail * s[m - 1][i]).abs() / theta[i].abs().max(f64::MIN_POSITIVE)
+        }));
         not_nan(worst)
     }
+}
+
+/// The largest of the estimates, zero for none, and NaN as soon as one of them is NaN: `f64::max` returns its
+/// other operand for a NaN, which would report the residual of the remaining pairs and hide the one that has no
+/// value. The caller refuses the NaN ([`not_nan`]).
+fn worst_estimate(estimates: impl Iterator<Item = f64>) -> f64 {
+    estimates.fold(0.0_f64, |worst, est| {
+        if worst.is_nan() || est.is_nan() {
+            f64::NAN
+        } else {
+            worst.max(est)
+        }
+    })
 }
 
 /// A residual that is a number; NaN is the non-finite refusal of the profile layer.
@@ -1077,7 +1092,9 @@ fn kato_temple(
 /// practice cubically, so a longer run is a failure, not slow progress.
 ///
 /// # Errors
-/// [`EigenRefuse::TridiagonalNoConvergence`] when an eigenvalue exceeds its sweeps, or a length mismatch.
+/// [`EigenRefuse::TridiagonalNoConvergence`] when an eigenvalue exceeds its sweeps or a computed eigenvalue is not
+/// finite (overflow inside the sweep); [`EigenRefuse::Profile`] with [`ProfileRefuse::DimMismatch`] for a length
+/// mismatch or no rows, and with [`ProfileRefuse::NonFinite`] for a NaN or infinite entry of `alpha` or `beta`.
 pub fn tridiagonal_eigen(
     alpha: &[f64],
     beta: &[f64],
@@ -1085,6 +1102,11 @@ pub fn tridiagonal_eigen(
     let n = alpha.len();
     if n == 0 || beta.len() + 1 != n {
         return Err(EigenRefuse::Profile(ProfileRefuse::DimMismatch));
+    }
+    // An infinite entry would make the scale `tst1` infinite and every off-diagonal, the infinite one included,
+    // negligible against it: the sweep would return the diagonal as converged eigenvalues.
+    if alpha.iter().chain(beta).any(|x| !x.is_finite()) {
+        return Err(EigenRefuse::Profile(ProfileRefuse::NonFinite));
     }
     let mut d = alpha.to_vec();
     let mut e: Vec<f64> = beta.iter().copied().chain(std::iter::once(0.0)).collect();
@@ -1096,9 +1118,15 @@ pub fn tridiagonal_eigen(
     let mut tst1 = 0.0_f64;
     for l in 0..n {
         tst1 = tst1.max(d[l].abs() + e[l].abs());
-        let m = (l..n)
-            .find(|&m| e[m].abs() <= f64::EPSILON * tst1)
-            .unwrap_or(n - 1);
+        // The unreduced block that starts at row `l` ends at the first row `m ≥ l` whose off-diagonal to row
+        // `m + 1` is negligible. Row `n − 1` is the last row of the matrix and has no row below it (`e[n − 1]` is
+        // padding, not an entry), so a block that meets no negligible off-diagonal ends there: the count of
+        // rows in `l..n − 1` before the first negligible one is the whole search, with no case left over. A NaN
+        // off-diagonal is never negligible (the comparison is false).
+        let m = l
+            + (l..n - 1)
+                .take_while(|&row| e[row].abs() > f64::EPSILON * tst1 || e[row].is_nan())
+                .count();
         if m > l {
             let mut iter = 0_u32;
             loop {
@@ -1296,14 +1324,38 @@ mod tests {
             exhausted: true,
             ..state(&[1.0, 0.0], &[1.0, 0.0])
         };
+        // `tridiagonal_eigen` refuses the NaN entry as non-finite (it was `TridiagonalNoConvergence` until the
+        // entry check of rework 2); `residual` returns that refusal as itself and the step carries it.
+        let refusal = EigenRefuse::Profile(ProfileRefuse::NonFinite);
         assert_eq!(
-            ctx.residual(&bad),
-            Err(EigenRefuse::TridiagonalNoConvergence)
+            tridiagonal_eigen(&bad.alpha, &bad.beta).err(),
+            Some(refusal)
         );
+        assert_eq!(ctx.residual(&bad), Err(refusal));
         let before = state(&[1.0, 0.0], &[1.0, 0.0]);
         let carried = ctx.measured(bad, &before);
-        assert_eq!(carried.refusal, Some(EigenRefuse::TridiagonalNoConvergence));
+        assert_eq!(carried.refusal, Some(refusal));
         assert!(carried.exhausted && carried.alpha.is_empty());
+    }
+
+    #[test]
+    fn the_worst_estimate_keeps_a_nan_wherever_it_stands() {
+        assert_eq!(worst_estimate(std::iter::empty()), 0.0);
+        assert_eq!(worst_estimate([0.5, 2.0, 1.0].into_iter()), 2.0);
+        assert_eq!(
+            worst_estimate([0.5, f64::INFINITY].into_iter()),
+            f64::INFINITY
+        );
+        for at in 0..3 {
+            let mut ests = [0.5, 2.0, 1.0];
+            ests[at] = f64::NAN;
+            let worst = worst_estimate(ests.into_iter());
+            assert!(worst.is_nan(), "NaN at {at} gave {worst}");
+            assert_eq!(
+                not_nan(worst),
+                Err(EigenRefuse::Profile(ProfileRefuse::NonFinite))
+            );
+        }
     }
 
     #[test]

@@ -1347,3 +1347,119 @@ fn kato_temple_closes_the_gap_above_the_last_pair_at_the_certified_sturm_shift()
         assert!(exact < tau && tau < bar_exact(n_el, wanted + 1), "{case}");
     }
 }
+
+// Rework 2, third item (coordinator): the block search of the tridiagonal QL sweep is total, with no fallback.
+
+#[test]
+fn tridiagonal_ql_blocks_end_at_a_negligible_off_diagonal_or_at_the_last_row() {
+    // No negligible off-diagonal: the one block runs to the last row. [[2, 1], [1, 2]] has eigenvalues 1 and 3
+    // with eigenvectors (1, ∓1)/√2; an end anywhere before the last row would leave the diagonal (2, 2).
+    let (values, vectors) = tridiagonal_eigen(&[2.0, 2.0], &[1.0]).expect("ql");
+    assert!(
+        (values[0] - 1.0).abs() < 1e-15 && (values[1] - 3.0).abs() < 1e-15,
+        "{values:?}"
+    );
+    let h = 0.5_f64.sqrt();
+    assert!((vectors[0][0].abs() - h).abs() < 1e-15 && (vectors[1][0].abs() - h).abs() < 1e-15);
+    assert!(vectors[0][0] * vectors[1][0] < 0.0 && vectors[0][1] * vectors[1][1] > 0.0);
+    // The same holds from every start row of a longer unreduced matrix: T v = λ v for every pair.
+    let residual = |alpha: &[f64], beta: &[f64]| -> f64 {
+        let n = alpha.len();
+        let (values, vectors) = tridiagonal_eigen(alpha, beta).expect("ql");
+        assert!(
+            values.windows(2).all(|w| w[0] <= w[1]),
+            "ascending: {values:?}"
+        );
+        (0..n)
+            .flat_map(|j| (0..n).map(move |r| (j, r)))
+            .map(|(j, r)| {
+                let below = if r > 0 {
+                    beta[r - 1] * vectors[r - 1][j]
+                } else {
+                    0.0
+                };
+                let above = if r + 1 < n {
+                    beta[r] * vectors[r + 1][j]
+                } else {
+                    0.0
+                };
+                (below + alpha[r] * vectors[r][j] + above - values[j] * vectors[r][j]).abs()
+            })
+            .fold(0.0, f64::max)
+    };
+    let alpha = [4.0, -1.0, 3.0, 0.5, 2.0, -2.5];
+    assert!(residual(&alpha, &[1.0, 2.0, -1.5, 0.75, 3.0]) < 1e-13);
+    // Exact zeros split the matrix: each block ends at its zero, the last at the last row. Blocks
+    // [[2, 1], [1, 2]], [5] and [[0, 2], [2, 0]] give 1, 3; 5; −2, 2, and the vectors do not mix blocks.
+    let (values, vectors) =
+        tridiagonal_eigen(&[2.0, 2.0, 5.0, 0.0, 0.0], &[1.0, 0.0, 0.0, 2.0]).expect("ql");
+    for (v, exact) in values.iter().zip([-2.0, 1.0, 2.0, 3.0, 5.0]) {
+        assert!((v - exact).abs() < 1e-14, "{values:?}");
+    }
+    let block = |row: usize| [0, 0, 1, 2, 2][row];
+    let home = [2, 0, 2, 0, 1];
+    for (j, &b) in home.iter().enumerate() {
+        for (r, row) in vectors.iter().enumerate() {
+            assert!(
+                block(r) == b || row[j] == 0.0,
+                "pair {j} leaks into row {r}: {}",
+                row[j]
+            );
+        }
+    }
+    // A negligible, non-zero off-diagonal ends a block as a zero does: the eigenvalues are the diagonal.
+    let (values, _) = tridiagonal_eigen(&[1.0, 2.0, 3.0], &[1e-300, 1e-300]).expect("ql");
+    assert_eq!(values, vec![1.0, 2.0, 3.0]);
+    // A single row is its own block; the search range is empty and the end is that row.
+    assert_eq!(
+        tridiagonal_eigen(&[7.0], &[]),
+        Ok((vec![7.0], vec![vec![1.0]]))
+    );
+    // A non-finite entry anywhere refuses as itself. Before this rework an infinite off-diagonal made the scale
+    // infinite and itself negligible against it: `tridiagonal_eigen(&[2, 2], &[∞])` returned the diagonal (2, 2).
+    for n in 1..=4_usize {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for at in 0..2 * n - 1 {
+                let mut alpha = vec![2.0; n];
+                let mut beta = vec![-1.0; n - 1];
+                if at < n {
+                    alpha[at] = bad;
+                } else {
+                    beta[at - n] = bad;
+                }
+                assert_eq!(
+                    tridiagonal_eigen(&alpha, &beta),
+                    Err(EigenRefuse::Profile(ProfileRefuse::NonFinite)),
+                    "n = {n}, {bad} at {at}"
+                );
+            }
+        }
+    }
+    // Finite entries near the top of the range: whatever the sweep overflows to is refused, never returned.
+    for big in [1e150, 1e300, f64::MAX] {
+        for (alpha, beta) in [
+            (vec![big, -big, big], vec![big, big]),
+            (vec![big, big], vec![big]),
+            (vec![1.0, big, 1.0], vec![big, 1.0]),
+        ] {
+            match tridiagonal_eigen(&alpha, &beta) {
+                Ok((values, vectors)) => assert!(
+                    values
+                        .iter()
+                        .chain(vectors.iter().flatten())
+                        .all(|x| x.is_finite()),
+                    "big = {big}: {values:?} {vectors:?}"
+                ),
+                Err(e) => assert_eq!(e, EigenRefuse::TridiagonalNoConvergence, "big = {big}"),
+            }
+        }
+    }
+    assert_eq!(
+        tridiagonal_eigen(&[], &[]),
+        Err(EigenRefuse::Profile(ProfileRefuse::DimMismatch))
+    );
+    assert_eq!(
+        tridiagonal_eigen(&[1.0, 2.0], &[]),
+        Err(EigenRefuse::Profile(ProfileRefuse::DimMismatch))
+    );
+}

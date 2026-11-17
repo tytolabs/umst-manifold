@@ -257,15 +257,15 @@ impl SymmetricProfile {
             .sum()
     }
 
-    /// The widest stored row (profile bandwidth plus one).
+    /// The widest stored row (profile bandwidth plus one); zero for a profile of no rows, the maximum over no
+    /// widths (every width is at least one, so zero is the identity of that maximum, not a stand-in).
     #[must_use]
     pub fn max_row_width(&self) -> usize {
         self.first
             .iter()
             .enumerate()
             .map(|(i, f)| i - f + 1)
-            .max()
-            .unwrap_or(0)
+            .fold(0, usize::max)
     }
 
     /// `y = A x` as a new vector.
