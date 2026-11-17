@@ -26,7 +26,8 @@
 //! gaps, the seven refusal variants no test reached (`the_passive_potential_refusals_are_reached_typed`,
 //! `a_dissipation_rate_that_is_not_passive_is_refused_typed`, `an_overflowing_step_is_refused_as_force_or_exit`,
 //! `the_duration_and_step_caps_are_reached_typed`, `a_ball_still_inbound_is_refused_typed`) and the standalone
-//! closed form's factor check (`the_standalone_johnson_duration_carries_the_factor_check_witness`).
+//! closed form's factor check (`the_standalone_johnson_duration_carries_the_factor_check_witness`); king ruling 178 (a),
+//! the duration factor's Derived form with its rational enclosure (`the_duration_factor_lies_in_its_derived_enclosure`).
 //!
 //! Every input below is a **Policy** test value (a ball near the outdoor-ball mass, a polymer contact modulus and a
 //! face mode near 1 kHz), chosen to exercise the integrator, never a measured paddle.
@@ -642,9 +643,9 @@ fn a_refused_contact_reaches_the_posture_as_a_hertz_refusal_variant() {
     assert_eq!(check_outcome_citation_pin(&out), Err(HertzRefusal::CitationDrift { cited: "drifted" }));
 }
 
-/// Haiku gap 1: the citation is checked against an independent value, not against itself. The cited 2.94 agrees with
-/// the duration coefficient computed from the module's own energy balance (the beta integral, 2.9432) within the
-/// print rounding; a factor off by more than that is refused typed, and the admit path runs the check.
+/// Haiku gap 1: the factor is checked against an independent value, not against itself. Johnson's printed 2.94 agrees
+/// with the duration coefficient computed from the module's own energy balance (the beta integral, 2.9432) within the
+/// print's half unit; a factor outside the Derived enclosure is refused typed, and the admit path runs the check.
 #[test]
 fn the_cited_johnson_factor_agrees_with_the_beta_integral() {
     use umst_manifold::physics::hertz_contact::{
@@ -652,7 +653,7 @@ fn the_cited_johnson_factor_agrees_with_the_beta_integral() {
         JOHNSON_FACTOR_PRINT_HALF_UNIT,
     };
     let derived = johnson_factor_from_beta_integral();
-    // (4/5) B(2/5, 1/2) = 2.94323... (Gamma(2/5) = 2.21816, Gamma(1/2) = sqrt(pi), Gamma(9/10) = 1.06863)
+    // (4/5) B(2/5, 1/2) = 2.94328... (Gamma(2/5) = 2.21816, Gamma(1/2) = sqrt(pi), Gamma(9/10) = 1.06863)
     let closed_form = 0.8 * 2.218_159_543_757_688 * std::f64::consts::PI.sqrt() / 1.068_628_702_119_319;
     assert!((derived - closed_form).abs() < 1e-3, "quadrature {derived} against closed form {closed_form}");
     assert!((JOHNSON_DURATION_FACTOR - derived).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT, "{derived}");
@@ -713,9 +714,9 @@ fn the_refusals_stay_typed_end_to_end() {
     assert!(matches!(energy_split_residual_typed(f64::NAN, &out), Err(HertzRefusal::SplitUnreadable { .. })));
 }
 
-/// Haiku gap on c7b12c4f (checklist item 2): the factor check's own refusal has a test. A cited factor off the beta
-/// integral by more than the print rounding (2.90, 2.99), a NaN and an infinite one are each refused as
-/// [`HertzRefusal::JohnsonFactorUnsupported`] naming the cited value and the derived coefficient; the cited 2.94 is
+/// Haiku gap on c7b12c4f (checklist item 2): the factor check's own refusal has a test. A factor outside the Derived
+/// enclosure (2.90, 2.99, one print half unit off), a NaN and an infinite one are each refused as
+/// [`HertzRefusal::JohnsonFactorUnsupported`] naming the factor and the derived coefficient; the Derived factor is
 /// admitted as a witness carrying both, and the closed-form duration is the witness's.
 #[test]
 fn a_cited_factor_off_the_beta_integral_is_refused_typed() {
@@ -738,7 +739,7 @@ fn a_cited_factor_off_the_beta_integral_is_refused_typed() {
     }
     let refused = PhysicsError::from(HertzRefusal::JohnsonFactorUnsupported { cited: 2.90, derived });
     assert!(matches!(refused, PhysicsError::Domain { .. }), "{refused:?}");
-    let checked = check_johnson_factor(JOHNSON_DURATION_FACTOR).expect("2.94 within the print rounding");
+    let checked = check_johnson_factor(JOHNSON_DURATION_FACTOR).expect("the Derived factor lies in its enclosure");
     assert_eq!(checked.cited(), JOHNSON_DURATION_FACTOR);
     assert_eq!(checked.derived(), derived);
     assert_eq!(check_johnson_factor_against_beta_integral(), Ok(derived));
@@ -937,4 +938,55 @@ fn the_standalone_johnson_duration_carries_the_factor_check_witness() {
         "johnson_hertz_contact_duration_s_typed(mass_kg, v_in_m_s, n).map(|d| d.seconds()).map_err(PhysicsError::from)"
     ));
     assert!(source.contains("check_johnson_factor(JOHNSON_DURATION_FACTOR)?.contact_duration(mass_kg, v_in_m_s, n)"));
+}
+
+/// King ruling 178 (a): the duration factor is Derived. The monotone Riemann bracket of the beta integral at 65536
+/// panels, widened by its stated float bound, lies inside the rational enclosure [294326/100000, 294329/100000]; the
+/// factor, the Simpson quadrature and the gamma closed form lie in it; the print 2.94 lies outside it (so a factor
+/// reverted to the print is refused) yet within the print's half unit of the factor; the enclosure is narrower than
+/// 4e-5, and the integrand is increasing on the bracket's grid.
+#[test]
+fn the_duration_factor_lies_in_its_derived_enclosure() {
+    use umst_manifold::physics::hertz_contact::{
+        check_johnson_factor, johnson_factor_from_beta_integral, johnson_factor_in_enclosure,
+        johnson_factor_riemann_bracket, JOHNSON_DURATION_FACTOR, JOHNSON_DURATION_FACTOR_HI, JOHNSON_DURATION_FACTOR_LO,
+        JOHNSON_FACTOR_PRINT_HALF_UNIT,
+    };
+    use umst_math::exact::{Enclosure, Rational};
+    let enclosure = Enclosure::new(JOHNSON_DURATION_FACTOR_LO, JOHNSON_DURATION_FACTOR_HI).expect("ordered ends");
+    assert_eq!(JOHNSON_DURATION_FACTOR_LO, Rational::new(294_326, 100_000).expect("lo"));
+    assert_eq!(JOHNSON_DURATION_FACTOR_HI, Rational::new(294_329, 100_000).expect("hi"));
+    assert!(enclosure.width().expect("width") < Rational::new(4, 100_000).expect("4e-5"));
+    let panels = core::num::NonZeroUsize::new(65_536).expect("panels");
+    let (lower, upper) = johnson_factor_riemann_bracket(panels);
+    assert!(lower < upper && upper - lower < 3e-5, "bracket [{lower}, {upper}]");
+    const FLOAT_BOUND: f64 = 1e-9;
+    let bracket = Enclosure::new(
+        Enclosure::around_f64(lower, FLOAT_BOUND).expect("lower").lo(),
+        Enclosure::around_f64(upper, FLOAT_BOUND).expect("upper").hi(),
+    )
+    .expect("bracket");
+    assert!(enclosure.encloses(&bracket), "bracket [{lower}, {upper}] inside [2.94326, 2.94329]");
+    // the gamma closed form 0.8 Γ(2/5) Γ(1/2) / Γ(9/10) (Γ(2/5) = 2.218159543757688, Γ(9/10) = 1.068628702119319)
+    let closed_form = 0.8 * 2.218_159_543_757_688 * std::f64::consts::PI.sqrt() / 1.068_628_702_119_319;
+    for (name, x) in [("factor", JOHNSON_DURATION_FACTOR), ("simpson", johnson_factor_from_beta_integral()), ("gamma", closed_form)] {
+        assert!(johnson_factor_in_enclosure(x) && lower <= x && x <= upper, "{name} {x}");
+    }
+    assert!((JOHNSON_DURATION_FACTOR - closed_form).abs() < 1e-12, "{closed_form}");
+    // the print: outside the enclosure, refused as a factor, within its half unit of the Derived factor
+    assert!(!johnson_factor_in_enclosure(2.94));
+    assert!(matches!(check_johnson_factor(2.94), Err(HertzRefusal::JohnsonFactorUnsupported { cited, .. }) if cited == 2.94));
+    assert!((2.94 - JOHNSON_DURATION_FACTOR).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT);
+    // just outside each end, and the non-finite, are outside
+    for x in [2.943_259, 2.943_291, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!johnson_factor_in_enclosure(x), "{x}");
+    }
+    // the integrand is increasing on the grid (the analytic argument of johnson_factor_riemann_bracket, sampled)
+    let sums: Vec<(f64, f64)> = [1_usize, 2, 4, 64, 4096]
+        .iter()
+        .map(|&k| johnson_factor_riemann_bracket(core::num::NonZeroUsize::new(k).expect("k")))
+        .collect();
+    for pair in sums.windows(2) {
+        assert!(pair[0].0 <= pair[1].0 && pair[1].1 <= pair[0].1, "refining narrows the bracket: {pair:?}");
+    }
 }

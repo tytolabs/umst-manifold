@@ -4,12 +4,12 @@
 //!
 //! Elastic Hertz force `F = n δ^{3/2}` with `n = (4/3) E* √R`. Maximum compression
 //! follows energy balance `(2/5) n δ_max^{5/2} = (1/2) m v²` (**Derived**).
-//! Elastic contact duration closed form
-//! `t_c = JOHNSON_DURATION_FACTOR · δ_max / v` (**Cited**: Johnson, K. L.,
-//! *Contact Mechanics*, Cambridge University Press, 1985, Ch. 11 Impact; the
-//! numerical factor 2.94 is the elastic Hertz impact duration coefficient from
-//! the beta-function integral in that chapter. Exact print equation number is
-//! typed **Absent**, owned by PB-B10-CONTACT, which holds the pin until the factor takes its Derived form).
+//! Elastic contact duration closed form `t_c = JOHNSON_DURATION_FACTOR · δ_max / v` with the factor **Derived** from
+//! the same energy balance: `t_c v / δ_max = 2 ∫₀¹ dx / √(1 − x^{5/2}) = (4/5) B(2/5, 1/2) = 2.943275…`, enclosed in
+//! the rational interval from [`JOHNSON_DURATION_FACTOR_LO`] to [`JOHNSON_DURATION_FACTOR_HI`], [294326/100000, 294329/100000],
+//! by the monotone Riemann bracket [`johnson_factor_riemann_bracket`]. Johnson, K. L., *Contact Mechanics*, Cambridge
+//! University Press, 1985, Ch. 11 (Impact) prints the same coefficient to three figures, 2.94, which agrees within
+//! [`JOHNSON_FACTOR_PRINT_HALF_UNIT`]; the Derived form needs no printed equation number.
 //!
 //! Hunt–Crossley damping: `F = n δ^{3/2} (1 + (3/2) χ δ̇)` while `δ > 0`. Its damping part is passive: with
 //! `c(δ) = (3/2) χ n δ^{3/2} ≥ 0` the dissipation potential `φ(δ̇) = ½ c δ̇²` is convex with `φ(0) = 0`, so the
@@ -37,17 +37,45 @@
 use crate::physics::modal_loss::ImpactSoundMode;
 use crate::physics::PhysicsError;
 use umst_cartridge_api::convex_phi::PassivePhi;
+use umst_math::exact::{Enclosure, Rational};
 
-/// Johnson (1985) Ch. 11 elastic Hertz impact duration coefficient (**Cited**).
-///
-/// Total contact time `t_c ≈ 2.94 δ_max / v_0` for elastic sphere–plane impact.
-pub const JOHNSON_DURATION_FACTOR: f64 = 2.94;
+/// The elastic Hertz impact duration coefficient `t_c v_0 / δ_max` (**Derived**): `(4/5) B(2/5, 1/2)` from the energy
+/// balance `½ m δ̇² + (2/5) n δ^{5/2} = ½ m v²` ([`johnson_factor_from_beta_integral`]), the f64 of
+/// `0.8 Γ(2/5) Γ(1/2) / Γ(9/10)`. It lies in the rational enclosure from
+/// [`JOHNSON_DURATION_FACTOR_LO`] to [`JOHNSON_DURATION_FACTOR_HI`], which [`check_johnson_factor`] requires of it. Johnson (1985) Ch. 11 prints it as
+/// 2.94.
+pub const JOHNSON_DURATION_FACTOR: f64 = 2.943_275_184_324_704_7;
 
-/// Citation pin for the Johnson duration factor (print equation number not yet recorded).
+/// A rational fixed at compile time; a zero denominator fails the build, never a run.
+const fn pinned_rational(num: i128, den: i128) -> Rational {
+    match Rational::new(num, den) {
+        Ok(r) => r,
+        Err(_) => panic!("a pinned rational needs a non-zero denominator"),
+    }
+}
+
+/// Lower end of the duration coefficient's enclosure, 294326/100000 (**Derived**): below the left Riemann sum of
+/// [`johnson_factor_riemann_bracket`] at 65536 panels (2.9432640) less its float bound.
+pub const JOHNSON_DURATION_FACTOR_LO: Rational = pinned_rational(294_326, 100_000);
+
+/// Upper end of the duration coefficient's enclosure, 294329/100000 (**Derived**): above the right Riemann sum at
+/// 65536 panels (2.9432864) plus its float bound.
+pub const JOHNSON_DURATION_FACTOR_HI: Rational = pinned_rational(294_329, 100_000);
+
+/// `true` when `x` is finite and lies from [`JOHNSON_DURATION_FACTOR_LO`] to [`JOHNSON_DURATION_FACTOR_HI`]: the point's
+/// outward enclosure on the 1e-9 grid (`Enclosure::around_f64`) lies inside the rational one, so a `true` holds for the
+/// exact value of `x`. A non-finite `x` has no enclosure and is outside.
+#[must_use]
+pub fn johnson_factor_in_enclosure(x: f64) -> bool {
+    Enclosure::around_f64(x, 0.0)
+        .is_ok_and(|point| point.lo() >= JOHNSON_DURATION_FACTOR_LO && point.hi() <= JOHNSON_DURATION_FACTOR_HI)
+}
+
+/// The pin every outcome carries for its duration factor: the Derived form, with the chapter that prints it.
 pub const JOHNSON_1985_DURATION_CITATION: &str =
-    "Johnson, K. L., Contact Mechanics, Cambridge Univ. Press, 1985, Ch. 11 (Impact); \
-     duration factor 2.94 for elastic Hertz sphere impact (t_c = 2.94 δ_max / v_0). \
-     Print equation number: Absent (owned by PB-B10-CONTACT until the factor takes its Derived form)";
+    "Derived: t_c = (4/5) B(2/5, 1/2) δ_max / v_0 = 2.943275 δ_max / v_0 from the elastic Hertz energy balance, \
+     enclosed in [294326/100000, 294329/100000] (monotone Riemann bracket, umst-manifold hertz_contact); \
+     Johnson, K. L., Contact Mechanics, Cambridge Univ. Press, 1985, Ch. 11 (Impact) prints it as 2.94";
 
 /// Half of `x`: the ½ of every quadratic energy and quadratic potential of this module (**Definition**: a kinetic
 /// energy ½ m v², a strain energy ½ K q², a dissipation potential ½ c v²).
@@ -162,8 +190,9 @@ pub fn check_duration_against_johnson(t_numeric_s: f64, t_johnson_s: f64) -> Res
     Ok(rel)
 }
 
-/// The rounding of the cited factor (**Policy**): Johnson prints 2.94, three significant figures, so the cited value
-/// stands for the exact coefficient within half a unit of its last place.
+/// The rounding of Johnson's print (**Policy**): Johnson (1985) Ch. 11 prints the coefficient as 2.94, three
+/// significant figures, so the print stands for the Derived factor within half a unit of its last place; a test checks
+/// that agreement. It admits nothing: [`check_johnson_factor`] reads the Derived enclosure.
 pub const JOHNSON_FACTOR_PRINT_HALF_UNIT: f64 = 0.005;
 
 /// The elastic Hertz duration coefficient computed independently of the citation: with the energy balance
@@ -173,17 +202,38 @@ pub const JOHNSON_FACTOR_PRINT_HALF_UNIT: f64 = 0.005;
 /// over 2048 panels evaluates it (the closed form is `(4/5) B(2/5, 1/2) ≈ 2.9432`).
 #[must_use]
 pub fn johnson_factor_from_beta_integral() -> f64 {
-    let g = |u: f64| {
-        if u == 0.0 {
-            2.0 / 2.5_f64.sqrt()
-        } else {
-            2.0 * u / (1.0 - (1.0 - u * u).powf(2.5)).sqrt()
-        }
-    };
+    let g = beta_integrand;
     let panels = 2048_usize;
     let h = 1.0 / panels as f64;
     let interior: f64 = (1..panels).map(|i| g(i as f64 * h) * if i % 2 == 1 { 4.0 } else { 2.0 }).sum();
     2.0 * h / 3.0 * (g(0.0) + interior + g(1.0))
+}
+
+/// The integrand `g(u) = 2u / √(1 − (1 − u²)^{5/2})` of the duration coefficient after `x = 1 − u²`, `2 / √(5/2)` at
+/// `u = 0`. The difference `1 − (1 − u²)^{5/2}` is evaluated as `−expm1((5/2) ln1p(−u²))`, free of the cancellation
+/// that `1 − powf` suffers near `u = 0`.
+fn beta_integrand(u: f64) -> f64 {
+    if u == 0.0 {
+        2.0 / 2.5_f64.sqrt()
+    } else {
+        2.0 * u / (-(2.5 * (-(u * u)).ln_1p()).exp_m1()).sqrt()
+    }
+}
+
+/// The lower and upper Riemann sums of the duration coefficient `∫₀¹ 2 g(u) du` over `panels` equal panels.
+///
+/// `g` is increasing on [0, 1]: with `s = u²`, `h(s) = 1 − (1 − s)^{5/2}` is concave with `h(0) = 0`, so `h(s) / s`
+/// decreases and `g = 2 √(s / h(s))` increases. The left sum is therefore at most the integral and the right sum at
+/// least it (**Derived**), up to the float rounding of `2 · panels` evaluations and their sums, below 1e-9 of the value
+/// for 65536 panels (a few ε per evaluation, `panels · ε` for each sum).
+#[must_use]
+pub fn johnson_factor_riemann_bracket(panels: core::num::NonZeroUsize) -> (f64, f64) {
+    let panels = panels.get();
+    let h = 1.0 / panels as f64;
+    let at = |i: usize| 2.0 * beta_integrand(i as f64 * h);
+    let lower: f64 = (0..panels).map(at).sum::<f64>() * h;
+    let upper: f64 = (1..=panels).map(at).sum::<f64>() * h;
+    (lower, upper)
 }
 
 pub use johnson_witness::{check_johnson_factor, JohnsonDuration, JohnsonFactorChecked};
@@ -193,8 +243,10 @@ pub use johnson_witness::{check_johnson_factor, JohnsonDuration, JohnsonFactorCh
 /// [`JohnsonFactorChecked::contact_duration`] the only constructor of the second, for every caller, this file's
 /// admits and closed form included.
 mod johnson_witness {
-    use super::{finite_positive, hertz_max_compression_typed, johnson_factor_from_beta_integral, HertzRefusal};
-    use super::JOHNSON_FACTOR_PRINT_HALF_UNIT;
+    use super::{
+        finite_positive, hertz_max_compression_typed, johnson_factor_from_beta_integral, johnson_factor_in_enclosure,
+        HertzRefusal,
+    };
 
     /// The witness that a duration factor passed [`check_johnson_factor`]: its fields are private to this module, so
     /// no value of it exists except one that check returned, and the sphere-plane admit's `Ok` value
@@ -261,22 +313,23 @@ mod johnson_witness {
         }
     }
 
-    /// A duration factor checked against the independently computed coefficient: admitted, as a
-    /// [`JohnsonFactorChecked`] witness, only when both are finite and differ by at most
-    /// [`JOHNSON_FACTOR_PRINT_HALF_UNIT`].
+    /// A duration factor checked against the Derived coefficient: admitted, as a [`JohnsonFactorChecked`] witness, only
+    /// when the factor and the independently computed quadrature ([`johnson_factor_from_beta_integral`]) both lie in
+    /// the rational enclosure from [`super::JOHNSON_DURATION_FACTOR_LO`] to [`super::JOHNSON_DURATION_FACTOR_HI`]
+    /// ([`johnson_factor_in_enclosure`]).
     ///
     /// # Errors
     /// [`HertzRefusal::JohnsonFactorUnsupported`] naming both values (a NaN or infinite factor included).
     pub fn check_johnson_factor(cited: f64) -> Result<JohnsonFactorChecked, HertzRefusal> {
         let derived = johnson_factor_from_beta_integral();
-        if !(cited.is_finite() && derived.is_finite() && (cited - derived).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT) {
+        if !(johnson_factor_in_enclosure(cited) && johnson_factor_in_enclosure(derived)) {
             return Err(HertzRefusal::JohnsonFactorUnsupported { cited, derived });
         }
         Ok(JohnsonFactorChecked { cited, derived })
     }
 }
 
-/// The cited [`JOHNSON_DURATION_FACTOR`] through [`check_johnson_factor`], returning the derived coefficient.
+/// The Derived [`JOHNSON_DURATION_FACTOR`] through [`check_johnson_factor`], returning the quadrature coefficient.
 ///
 /// # Errors
 /// [`HertzRefusal::JohnsonFactorUnsupported`] naming both values.
@@ -310,8 +363,8 @@ pub enum HertzRefusal {
     DurationUnreadable { t_numeric_s: f64, t_johnson_s: f64 },
     /// The elastic duration is `rel` of the Johnson duration away, beyond [`JOHNSON_DURATION_REL_TOL`].
     DurationOffJohnson { rel: f64, t_johnson_s: f64 },
-    /// The cited duration factor differs from the independently computed beta integral by more than its print
-    /// rounding.
+    /// The duration factor offered (`cited`), or the independently computed beta integral (`derived`), lies outside
+    /// the Derived enclosure from [`JOHNSON_DURATION_FACTOR_LO`] to [`JOHNSON_DURATION_FACTOR_HI`].
     JohnsonFactorUnsupported { cited: f64, derived: f64 },
     /// An input that is not finite or outside its domain (`what` names it: E*, R, m, v_in, n, dt, chi, a modal mass,
     /// frequency, loss factor or shape).
@@ -364,9 +417,10 @@ impl core::fmt::Display for HertzRefusal {
             Self::DurationOffJohnson { rel, t_johnson_s } => {
                 write!(f, "hertz: duration rel={rel} exceeds {JOHNSON_DURATION_REL_TOL} of Johnson t={t_johnson_s}")
             }
-            Self::JohnsonFactorUnsupported { cited, derived } => {
-                write!(f, "hertz: cited Johnson factor {cited} differs from the beta integral {derived}")
-            }
+            Self::JohnsonFactorUnsupported { cited, derived } => write!(
+                f,
+                "hertz: Johnson factor {cited} or the beta integral {derived} lies outside the derived enclosure [2.94326, 2.94329]"
+            ),
             Self::Input { what, value } => write!(f, "hertz: input {what} = {value} is not finite or outside its domain"),
             Self::NonFinite { what, value } => write!(f, "hertz: {what} = {value} is not finite and > 0"),
             Self::PotentialRefused { what } => write!(f, "hertz: the passive potential of {what} was refused"),
@@ -521,7 +575,8 @@ pub struct HertzImpactOutcome {
     pub dissipated_j: f64,
     pub modal: ModalEnergy,
     pub restitution: f64,
-    /// Johnson (1985) Ch. 11 duration citation pin carried on every outcome (**Cited**).
+    /// The duration factor's pin carried on every outcome ([`JOHNSON_1985_DURATION_CITATION`]: the Derived form and
+    /// the Johnson (1985) Ch. 11 print).
     pub johnson_duration_citation: &'static str,
 }
 
