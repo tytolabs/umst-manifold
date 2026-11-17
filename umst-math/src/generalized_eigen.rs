@@ -488,7 +488,10 @@ fn not_nan(x: f64) -> Result<NotNan<f64>, EigenRefuse> {
 }
 
 /// The progress window of the unfold, twice the number wanted, as the `u32` the window type holds.
-fn progress_window_len(wanted: usize) -> Result<u32, EigenRefuse> {
+///
+/// # Errors
+/// [`EigenRefuse::ProgressWindowOverflow`] when twice `wanted` does not fit a `u32` (or overflows `usize`).
+pub fn progress_window_len(wanted: usize) -> Result<u32, EigenRefuse> {
     wanted
         .checked_mul(2)
         .and_then(|len| u32::try_from(len).ok())

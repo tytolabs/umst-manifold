@@ -194,6 +194,8 @@ pub use generalized_eigen::{
 pub use generalized_eigen::{
     mass_norm, rounding_gamma, sturm_count, MassNorm, SturmEvidence, SturmTrial, SturmUpper, UncheckedReason,
 };
+/// The progress window of the eigen unfold with its typed overflow refusal.
+pub use generalized_eigen::progress_window_len;
 /// THEOREM-BOUND: Clausius–Duhem admissibility (`Gate.lean` conjunct; SSOT for ucrs/formal drift)
 pub use manifold::csg::{clausius_duhem_admissible, ThermoGateState};
 /// THEOREM-BOUND: `credit_greedy_optimal` (re-export: PMIC / residual coherence capacity)
