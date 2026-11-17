@@ -20,7 +20,9 @@
 //! (`the_reach_margin_and_its_kinetic_part_hold_a_re_strike_past_the_plane`); gap 9, the posture keeper carrying the
 //! Hertz surface's refusal (`a_refused_hertz_surface_makes_the_keeper_refuse`); the b2837977 review gap, the keeper's
 //! refusal reaching the posture as its HertzRefusal variant
-//! (`a_refused_contact_reaches_the_posture_as_a_hertz_refusal_variant`).
+//! (`a_refused_contact_reaches_the_posture_as_a_hertz_refusal_variant`); the c7b12c4f Haiku gaps, a cited factor off
+//! the beta integral refused typed (`a_cited_factor_off_the_beta_integral_is_refused_typed`) and the admit path's
+//! factor check that cannot be dropped silently (`the_admit_path_refuses_when_the_factor_check_fails`).
 //!
 //! Every input below is a **Policy** test value (a ball near the outdoor-ball mass, a polymer contact modulus and a
 //! face mode near 1 kHz), chosen to exercise the integrator, never a measured paddle.
@@ -630,7 +632,7 @@ fn a_refused_contact_reaches_the_posture_as_a_hertz_refusal_variant() {
     assert_eq!(time_orchestration_refuse_overclaim_typed(&production), Ok(()));
     // the citation pin of the crate-root surface is typed on the keeper's path too
     use umst_manifold::physics::hertz_contact::check_outcome_citation_pin;
-    let mut out = admitted.expect("production keeper admits");
+    let mut out = admitted.expect("production keeper admits").outcome;
     assert_eq!(check_outcome_citation_pin(&out), Ok(()));
     out.johnson_duration_citation = "drifted";
     assert_eq!(check_outcome_citation_pin(&out), Err(HertzRefusal::CitationDrift { cited: "drifted" }));
@@ -705,4 +707,84 @@ fn the_refusals_stay_typed_end_to_end() {
     assert!(matches!(johnson_hertz_contact_duration_s_typed(0.045, 2.0, f64::INFINITY), Err(HertzRefusal::Input { what: "n", .. })));
     let out = integrate_hertz_impact_typed(elastic_ball(), &[], 1e-7).expect("elastic");
     assert!(matches!(energy_split_residual_typed(f64::NAN, &out), Err(HertzRefusal::SplitUnreadable { .. })));
+}
+
+/// Haiku gap on c7b12c4f (checklist item 2): the factor check's own refusal has a test. A cited factor off the beta
+/// integral by more than the print rounding (2.90, 2.99), a NaN and an infinite one are each refused as
+/// [`HertzRefusal::JohnsonFactorUnsupported`] naming the cited value and the derived coefficient; the cited 2.94 is
+/// admitted as a witness carrying both, and the closed-form duration is the witness's.
+#[test]
+fn a_cited_factor_off_the_beta_integral_is_refused_typed() {
+    use umst_manifold::physics::hertz_contact::{
+        check_johnson_factor, check_johnson_factor_against_beta_integral, johnson_factor_from_beta_integral,
+        johnson_hertz_contact_duration_s_typed, JOHNSON_DURATION_FACTOR, JOHNSON_FACTOR_PRINT_HALF_UNIT,
+    };
+    let derived = johnson_factor_from_beta_integral();
+    for cited in [2.90, 2.99, derived + 2.0 * JOHNSON_FACTOR_PRINT_HALF_UNIT, -JOHNSON_DURATION_FACTOR, 0.0] {
+        let refused = check_johnson_factor(cited);
+        assert_eq!(refused, Err(HertzRefusal::JohnsonFactorUnsupported { cited, derived }), "{cited}");
+    }
+    for cited in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let refused = check_johnson_factor(cited).expect_err("non-finite factor");
+        assert!(
+            matches!(refused, HertzRefusal::JohnsonFactorUnsupported { cited: c, derived: d }
+                if c.to_bits() == cited.to_bits() && d == derived),
+            "{refused:?}"
+        );
+    }
+    let refused = PhysicsError::from(HertzRefusal::JohnsonFactorUnsupported { cited: 2.90, derived });
+    assert!(matches!(refused, PhysicsError::Domain { .. }), "{refused:?}");
+    let checked = check_johnson_factor(JOHNSON_DURATION_FACTOR).expect("2.94 within the print rounding");
+    assert_eq!(checked.cited(), JOHNSON_DURATION_FACTOR);
+    assert_eq!(checked.derived(), derived);
+    assert_eq!(check_johnson_factor_against_beta_integral(), Ok(derived));
+    let n = hertz_stiffness_n(1e9, 0.037).expect("n");
+    let delta_max = hertz_max_compression(0.045, 2.0, n).expect("delta max");
+    let t = checked.contact_duration_s(0.045, 2.0, n).expect("duration");
+    assert_eq!(t, JOHNSON_DURATION_FACTOR * delta_max / 2.0);
+    assert_eq!(johnson_hertz_contact_duration_s_typed(0.045, 2.0, n), Ok(t));
+    assert!(matches!(checked.contact_duration_s(0.045, f64::NAN, n), Err(HertzRefusal::Input { what: "v_in", .. })));
+}
+
+/// Haiku gap on c7b12c4f (plant 2 survived): the admit path's factor check cannot be dropped silently. The admit's
+/// `Ok` value carries a `JohnsonFactorChecked` witness that only the check constructs; against a cited 2.90 the admit
+/// refuses with the check's variant before any integration (the same ball admits against 2.94), and the production
+/// admit, the crate-root surface's keeper and the posture's keeper each hold a witness whose derived coefficient is the
+/// beta integral's and whose cited value is the pinned factor, so a forged witness fails here.
+#[test]
+fn the_admit_path_refuses_when_the_factor_check_fails() {
+    use umst_manifold::physics::hertz_contact::{
+        admit_hertz_sphere_plane_impact_against_factor, admit_hertz_sphere_plane_impact_typed,
+        admit_hertz_sphere_plane_impact_witnessed, check_johnson_factor, johnson_factor_from_beta_integral,
+        JOHNSON_DURATION_FACTOR,
+    };
+    use umst_manifold::physics::hertz_contact_surface_keeper;
+    let derived = johnson_factor_from_beta_integral();
+    let refused = admit_hertz_sphere_plane_impact_against_factor(elastic_ball(), &[], 1e-7, 0.05, 2.90)
+        .expect_err("a factor off the beta integral");
+    assert_eq!(refused, HertzRefusal::JohnsonFactorUnsupported { cited: 2.90, derived });
+    // refused before integration: a step that would refuse e > 1 still reports the factor
+    let early =
+        admit_hertz_sphere_plane_impact_against_factor(elastic_ball(), &[], 3e-5, 0.05, 2.90).expect_err("factor");
+    assert_eq!(early, HertzRefusal::JohnsonFactorUnsupported { cited: 2.90, derived });
+    let nan =
+        admit_hertz_sphere_plane_impact_against_factor(elastic_ball(), &[], 1e-7, 0.05, f64::NAN).expect_err("NaN");
+    assert!(matches!(nan, HertzRefusal::JohnsonFactorUnsupported { cited, .. } if cited.is_nan()), "{nan:?}");
+    let pinned = check_johnson_factor(JOHNSON_DURATION_FACTOR).expect("pinned factor checks");
+    let admitted =
+        admit_hertz_sphere_plane_impact_against_factor(elastic_ball(), &[], 1e-7, 0.05, JOHNSON_DURATION_FACTOR)
+            .expect("the same ball admits against 2.94");
+    assert_eq!(admitted.johnson_factor(), pinned);
+    let witnessed =
+        admit_hertz_sphere_plane_impact_witnessed(elastic_ball(), &[], 1e-7, 0.05).expect("production admit");
+    assert_eq!(witnessed.johnson_factor().derived(), derived);
+    assert_eq!(witnessed.johnson_factor().cited(), JOHNSON_DURATION_FACTOR);
+    let typed = admit_hertz_sphere_plane_impact_typed(elastic_ball(), &[], 1e-7, 0.05).expect("typed admit");
+    assert_eq!(typed.contact_duration_s, witnessed.outcome.contact_duration_s);
+    let keeper = hertz_contact_surface_keeper(elastic_ball()).expect("keeper admits");
+    assert_eq!(keeper.johnson_factor(), pinned);
+    // the admit's closed form is the witness's: the integrated duration is within the policy bound of it
+    let n = hertz_stiffness_n(elastic_ball().e_star_pa, elastic_ball().radius_m).expect("n");
+    let t_johnson = pinned.contact_duration_s(elastic_ball().mass_kg, elastic_ball().v_in_m_s, n).expect("t");
+    assert!(check_duration_against_johnson(witnessed.outcome.contact_duration_s, t_johnson).is_ok());
 }

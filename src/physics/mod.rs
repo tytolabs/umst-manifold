@@ -40,9 +40,14 @@ pub use modal_loss::{ImpactBandEnergies, ImpactSoundBands, ImpactSoundMode, Moda
 /// form of the surface ([`hertz_contact::hertz_sphere_plane_surface_typed`]: the admit and the citation pin), so a
 /// refusal reaches the posture as its [`HertzRefusal`] variant, never as a [`PhysicsError`] string.
 ///
+/// The `Ok` value is the surface's [`hertz_contact::AdmittedSpherePlaneImpact`], so the keeper holds the witness that
+/// the cited Johnson factor passed its check.
+///
 /// # Errors
 /// The surface's own [`HertzRefusal`], unchanged.
-pub fn hertz_contact_surface_keeper(params: HertzImpactParams) -> Result<HertzImpactOutcome, HertzRefusal> {
+pub fn hertz_contact_surface_keeper(
+    params: HertzImpactParams,
+) -> Result<hertz_contact::AdmittedSpherePlaneImpact, HertzRefusal> {
     hertz_contact::hertz_sphere_plane_surface_typed(params, &[], 1e-7, 0.05)
 }
 
@@ -72,7 +77,7 @@ pub fn clocks_landed_with_hertz_keeper<T>(
 /// Private so the keeper itself is not a new unwired pub; [`time_orchestration`]
 /// calls it so the typed surface has a non-test reader, and carries its result, a refusal
 /// included, into [`clocks_landed_with_hertz_keeper`].
-pub(crate) fn hertz_contact_surface_holds() -> Result<HertzImpactOutcome, HertzRefusal> {
+pub(crate) fn hertz_contact_surface_holds() -> Result<hertz_contact::AdmittedSpherePlaneImpact, HertzRefusal> {
     // Type ascription (with `=`) so the wire gate counts HertzImpactParams as a reader;
     // a bare `HertzImpactParams { ... }` line matches the re-export-list refuse pattern.
     let params: HertzImpactParams = HertzImpactParams {

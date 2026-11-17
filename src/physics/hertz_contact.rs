@@ -48,7 +48,7 @@ pub const JOHNSON_DURATION_FACTOR: f64 = 2.94;
 pub const JOHNSON_1985_DURATION_CITATION: &str =
     "Johnson, K. L., Contact Mechanics, Cambridge Univ. Press, 1985, Ch. 11 (Impact); \
      duration factor 2.94 for elastic Hertz sphere impact (t_c = 2.94 δ_max / v_0). \
-     Print equation number: Absent until operator desk consult";
+     Print equation number: Absent (no worklist cell supplies it yet; worklist searched at node-0 head f12bca29f1)";
 
 /// Half of `x`: the ½ of every quadratic energy and quadratic potential of this module (**Definition**: a kinetic
 /// energy ½ m v², a strain energy ½ K q², a dissipation potential ½ c v²).
@@ -128,9 +128,11 @@ pub fn johnson_hertz_contact_duration_s(
 ///
 /// # Errors
 /// As [`hertz_max_compression_typed`].
+/// The closed form is the checked factor's ([`JohnsonFactorChecked::contact_duration_s`]), so the cited value reaches
+/// it only through [`check_johnson_factor`]; [`HertzRefusal::JohnsonFactorUnsupported`] if the cited value ever leaves
+/// the beta integral's print rounding.
 pub fn johnson_hertz_contact_duration_s_typed(mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, HertzRefusal> {
-    let delta_max = hertz_max_compression_typed(mass_kg, v_in_m_s, n)?;
-    finite_positive(JOHNSON_DURATION_FACTOR * delta_max / v_in_m_s, "Johnson duration")
+    check_johnson_factor(JOHNSON_DURATION_FACTOR)?.contact_duration_s(mass_kg, v_in_m_s, n)
 }
 
 /// The stated relative bound on `|t_numeric − t_Johnson| / t_Johnson` for an elastic impact (**Policy**: the cell's
@@ -178,17 +180,59 @@ pub fn johnson_factor_from_beta_integral() -> f64 {
     2.0 * h / 3.0 * (g(0.0) + interior + g(1.0))
 }
 
-/// The cited [`JOHNSON_DURATION_FACTOR`] checked against the independently computed coefficient: admitted only when
-/// they differ by at most [`JOHNSON_FACTOR_PRINT_HALF_UNIT`].
+/// The witness that a cited duration factor passed [`check_johnson_factor`]: its fields are private, so outside this
+/// module no value of it exists except one that check returned, and the sphere-plane admit's `Ok` value
+/// ([`AdmittedSpherePlaneImpact`]) cannot be built without one. The Johnson closed form is a method of the witness, so
+/// the cited value reaches a duration only through the check.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JohnsonFactorChecked {
+    cited: f64,
+    derived: f64,
+}
+
+impl JohnsonFactorChecked {
+    /// The cited factor the check admitted.
+    #[must_use]
+    pub fn cited(&self) -> f64 {
+        self.cited
+    }
+
+    /// The beta-integral coefficient it was checked against ([`johnson_factor_from_beta_integral`]).
+    #[must_use]
+    pub fn derived(&self) -> f64 {
+        self.derived
+    }
+
+    /// The closed-form elastic duration with the checked factor, `t_c = cited · δ_max / v_0`.
+    ///
+    /// # Errors
+    /// As [`hertz_max_compression_typed`]; [`HertzRefusal::NonFinite`] for an overflow.
+    pub fn contact_duration_s(&self, mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, HertzRefusal> {
+        let delta_max = hertz_max_compression_typed(mass_kg, v_in_m_s, n)?;
+        finite_positive(self.cited * delta_max / v_in_m_s, "Johnson duration")
+    }
+}
+
+/// A cited duration factor checked against the independently computed coefficient: admitted, as a
+/// [`JohnsonFactorChecked`] witness, only when both are finite and differ by at most
+/// [`JOHNSON_FACTOR_PRINT_HALF_UNIT`].
+///
+/// # Errors
+/// [`HertzRefusal::JohnsonFactorUnsupported`] naming both values (a NaN or infinite cited value included).
+pub fn check_johnson_factor(cited: f64) -> Result<JohnsonFactorChecked, HertzRefusal> {
+    let derived = johnson_factor_from_beta_integral();
+    if !(cited.is_finite() && derived.is_finite() && (cited - derived).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT) {
+        return Err(HertzRefusal::JohnsonFactorUnsupported { cited, derived });
+    }
+    Ok(JohnsonFactorChecked { cited, derived })
+}
+
+/// The cited [`JOHNSON_DURATION_FACTOR`] through [`check_johnson_factor`], returning the derived coefficient.
 ///
 /// # Errors
 /// [`HertzRefusal::JohnsonFactorUnsupported`] naming both values.
 pub fn check_johnson_factor_against_beta_integral() -> Result<f64, HertzRefusal> {
-    let derived = johnson_factor_from_beta_integral();
-    if !(derived.is_finite() && (JOHNSON_DURATION_FACTOR - derived).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT) {
-        return Err(HertzRefusal::JohnsonFactorUnsupported { cited: JOHNSON_DURATION_FACTOR, derived });
-    }
-    Ok(derived)
+    check_johnson_factor(JOHNSON_DURATION_FACTOR).map(|checked| checked.derived())
 }
 
 /// The typed refusals of the contact checks: each names the value refused; [`From`] carries one into
@@ -828,7 +872,8 @@ pub fn admit_hertz_sphere_plane_impact(
     admit_hertz_sphere_plane_impact_typed(params, modal, dt_s, energy_rel_tol).map_err(PhysicsError::from)
 }
 
-/// [`admit_hertz_sphere_plane_impact`] with its refusal as a typed [`HertzRefusal`], end to end.
+/// [`admit_hertz_sphere_plane_impact`] with its refusal as a typed [`HertzRefusal`], end to end: the outcome of
+/// [`admit_hertz_sphere_plane_impact_witnessed`].
 ///
 /// # Errors
 /// Every refusal of the tolerance, the Johnson checks, the integrator and the split, typed.
@@ -838,15 +883,64 @@ pub fn admit_hertz_sphere_plane_impact_typed(
     dt_s: f64,
     energy_rel_tol: f64,
 ) -> Result<HertzImpactOutcome, HertzRefusal> {
+    admit_hertz_sphere_plane_impact_witnessed(params, modal, dt_s, energy_rel_tol).map(|admitted| admitted.outcome)
+}
+
+/// An admitted sphere-plane impact: the outcome and the [`JohnsonFactorChecked`] witness of the factor its Johnson
+/// duration used. The witness field is private, so a value exists only where [`check_johnson_factor`] passed on the
+/// admit path; dropping that call leaves the admit with nothing to build its `Ok` from.
+#[derive(Debug, Clone, Copy)]
+pub struct AdmittedSpherePlaneImpact {
+    pub outcome: HertzImpactOutcome,
+    johnson: JohnsonFactorChecked,
+}
+
+impl AdmittedSpherePlaneImpact {
+    /// The witness of the factor check the admit passed.
+    #[must_use]
+    pub fn johnson_factor(&self) -> JohnsonFactorChecked {
+        self.johnson
+    }
+}
+
+/// [`admit_hertz_sphere_plane_impact_typed`] with the factor check's witness in its `Ok` value, against the cited
+/// [`JOHNSON_DURATION_FACTOR`].
+///
+/// # Errors
+/// As [`admit_hertz_sphere_plane_impact_against_factor`].
+pub fn admit_hertz_sphere_plane_impact_witnessed(
+    params: HertzImpactParams,
+    modal: &[ImpactSoundMode],
+    dt_s: f64,
+    energy_rel_tol: f64,
+) -> Result<AdmittedSpherePlaneImpact, HertzRefusal> {
+    admit_hertz_sphere_plane_impact_against_factor(params, modal, dt_s, energy_rel_tol, JOHNSON_DURATION_FACTOR)
+}
+
+/// The sphere-plane admit against a given cited duration factor: the tolerance, then [`check_johnson_factor`] (whose
+/// witness supplies the closed-form duration and the `Ok` value), the integrator, the elastic duration against Johnson
+/// and the two-sided split.
+///
+/// # Errors
+/// [`HertzRefusal::JohnsonFactorUnsupported`] for a factor off the beta integral, before any integration; every other
+/// refusal of the tolerance, the inputs, the integrator, the duration and the split, typed.
+pub fn admit_hertz_sphere_plane_impact_against_factor(
+    params: HertzImpactParams,
+    modal: &[ImpactSoundMode],
+    dt_s: f64,
+    energy_rel_tol: f64,
+    cited_factor: f64,
+) -> Result<AdmittedSpherePlaneImpact, HertzRefusal> {
     check_rel_tol(energy_rel_tol)?;
+    let johnson = check_johnson_factor(cited_factor)?;
     let n = hertz_stiffness_n_typed(params.e_star_pa, params.radius_m)?;
-    let t_johnson = johnson_hertz_contact_duration_s_typed(params.mass_kg, params.v_in_m_s, n)?;
+    let t_johnson = johnson.contact_duration_s(params.mass_kg, params.v_in_m_s, n)?;
     let outcome = integrate_hertz_impact_typed(params, modal, dt_s)?;
-    check_johnson_factor_against_beta_integral()?;
     if params.hunt_crossley_chi_s_per_m == 0.0 {
         check_duration_against_johnson(outcome.contact_duration_s, t_johnson)?;
     }
-    admit_energy_split(params, outcome, energy_rel_tol)
+    let outcome = admit_energy_split(params, outcome, energy_rel_tol)?;
+    Ok(AdmittedSpherePlaneImpact { outcome, johnson })
 }
 
 /// `Ok` when `outcome` carries [`JOHNSON_1985_DURATION_CITATION`], the pin the crate-root surface checks.
@@ -865,15 +959,17 @@ pub fn check_outcome_citation_pin(outcome: &HertzImpactOutcome) -> Result<(), He
 /// typed admit composed with the citation pin, so the time-orchestration keeper reads the same path without the
 /// [`PhysicsError`] string between it and the posture.
 ///
+/// The `Ok` value keeps the admit's [`JohnsonFactorChecked`] witness, so the keeper holds the factor check's proof.
+///
 /// # Errors
-/// Every refusal of [`admit_hertz_sphere_plane_impact_typed`], and [`HertzRefusal::CitationDrift`].
+/// Every refusal of [`admit_hertz_sphere_plane_impact_witnessed`], and [`HertzRefusal::CitationDrift`].
 pub fn hertz_sphere_plane_surface_typed(
     params: HertzImpactParams,
     modal: &[ImpactSoundMode],
     dt_s: f64,
     energy_rel_tol: f64,
-) -> Result<HertzImpactOutcome, HertzRefusal> {
-    let outcome = admit_hertz_sphere_plane_impact_typed(params, modal, dt_s, energy_rel_tol)?;
-    check_outcome_citation_pin(&outcome)?;
-    Ok(outcome)
+) -> Result<AdmittedSpherePlaneImpact, HertzRefusal> {
+    let admitted = admit_hertz_sphere_plane_impact_witnessed(params, modal, dt_s, energy_rel_tol)?;
+    check_outcome_citation_pin(&admitted.outcome)?;
+    Ok(admitted)
 }
