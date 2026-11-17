@@ -322,9 +322,10 @@ fn scale(x: &[f64], a: f64) -> Vec<f64> {
 ///   (`f64::EPSILON` is the spacing `2⁻⁵²` at 1).
 /// - **Cited**: N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., 2002, §3.1: a product of
 ///   `k` factors `(1 + δᵢ)^{±1}` with `|δᵢ| ≤ u` and `k u < 1` equals `1 + θ` with `|θ| ≤ γ_k`.
-/// - **Absent** (PB-B8-SDF-EIGEN-CORE-CONNECTIONS-REWORK): the lemma number within §3.1, the publisher and the
-///   DOI of that edition. No file of this repository states them, so they are not written here; the cell that
-///   reads the book supplies them.
+/// - **Absent** (follow-up cell: none filed): the lemma number within §3.1, the publisher and the DOI of that
+///   edition. No file of this repository states them, so they are not written here. No worklist cell supplies
+///   them yet (searched at rework 2 of PB-B8-SDF-EIGEN-CORE-CONNECTIONS-REWORK, which does not supply them
+///   either); the cell that reads the book is to be filed and named here.
 ///
 /// # Errors
 /// [`EigenRefuse::RoundingBoundVacuous`] when `k u ≥ 1`, where the bound does not exist.
@@ -1032,7 +1033,16 @@ fn kato_temple(
 ) -> Vec<CertifiedEigenpair> {
     let floor = deflated.iter().map(|d| d.upper).fold(sigma, f64::max);
     let uppers: Vec<f64> = pairs.iter().map(|p| p.upper).collect();
-    let lowers: Vec<f64> = pairs.iter().map(|p| p.lower).collect();
+    // Upper end of the gap above each pair: the lower bound of the next interval, and `τ` above the last pair.
+    // `τ` is that end by the certificate this function is called under, not by default: `K − τM` has exactly as
+    // many negative pivots as there are deflated and computed pairs, so every eigenvalue below `τ` is one of
+    // them and none lies between the last interval and `τ`. One entry per pair, so the lookup below is total.
+    let gap_tops: Vec<f64> = pairs
+        .iter()
+        .skip(1)
+        .map(|p| p.lower)
+        .chain(std::iter::once(tau))
+        .collect();
     pairs
         .into_iter()
         .enumerate()
@@ -1041,7 +1051,7 @@ fn kato_temple(
                 return p;
             }
             let a = if i == 0 { floor } else { uppers[i - 1] };
-            let b = lowers.get(i + 1).copied().unwrap_or(tau);
+            let b = gap_tops[i];
             let (lo_rho, hi_rho) = (p.lambda - p.rounding, p.lambda + p.rounding);
             let d = p.residual + p.rounding;
             if !(a < lo_rho && hi_rho < b) {

@@ -1255,3 +1255,60 @@ fn mass_norm_refuses_just_beyond_its_rounding_bound_and_admits_just_inside_it() 
     assert!(beyond.mul(&w).expect("Mw")[1].abs() < 1e-20);
     assert_eq!(mass_norm(&beyond, &w), Err(EigenRefuse::MassIndefinite));
 }
+
+// Rework 2, second verification (Haiku): the gap above the last pair ends at the Sturm shift τ by the certificate,
+// not by a default. This test reaches that end of `kato_temple` through the public entry point.
+
+#[test]
+fn kato_temple_closes_the_gap_above_the_last_pair_at_the_certified_sturm_shift() {
+    // Loose residual targets leave residuals large enough for the gap term d²/(τ − ρ − η) to be far above the
+    // rounding of ρ, so a different upper end of the gap gives a different lower bound. The cases cover a single
+    // pair (first and last at once, with a probe as the upper end of the Sturm gap) and two or three pairs.
+    for (n_el, wanted, rel) in [(12, 1, 1e-1), (12, 2, 1e-1), (40, 3, 1e-2), (200, 2, 1e-3)] {
+        let (k, m) = bar(n_el, true);
+        let req = EigenRequest {
+            tolerance: ProblemTolerance::from_problem(1.0, rel).expect("tol"),
+            ..request(wanted, 0.0)
+        };
+        let sol = converged(
+            lowest_eigenpairs(Pencil { k: &k, m: &m }, &req, budget(), &meter()).expect("solve"),
+        );
+        let case = format!("n_el = {n_el}, wanted = {wanted}");
+        let tau = match sol.completeness {
+            Completeness::Certified { tau, below, .. } => {
+                assert_eq!(below, wanted, "{case}");
+                tau
+            }
+            other => panic!("{case}: {other:?}"),
+        };
+        assert_eq!(sol.pairs.len(), wanted, "{case}");
+        let last = sol.pairs.last().expect("a pair");
+        assert_eq!(last.bound, EigenBound::KatoTemple, "{case}");
+        // The Kato–Temple lower bound with b = τ, in the operations of the documented formula.
+        let (lo_rho, hi_rho) = (last.lambda - last.rounding, last.lambda + last.rounding);
+        let d = last.residual + last.rounding;
+        assert!(hi_rho < tau, "{case}: τ lies above the last pair");
+        let gap_term = d * d / (tau - hi_rho);
+        assert!(
+            gap_term > 1e-9 * last.lambda,
+            "precondition, {case}: the gap term {gap_term} is visible"
+        );
+        // It is tighter than the Weinstein bound ρ − δ − η here, so it is the bound reported.
+        assert!(
+            lo_rho - gap_term > last.lambda - last.residual - last.rounding,
+            "{case}"
+        );
+        assert_eq!(
+            last.lower,
+            lo_rho - gap_term,
+            "{case}: the gap ends at τ = {tau}"
+        );
+        // The interval is a true enclosure of the closed-form eigenvalue, and no eigenvalue was left out below τ.
+        let exact = bar_exact(n_el, wanted);
+        assert!(
+            last.lower <= exact && exact <= last.upper,
+            "{case}: {last:?} vs {exact}"
+        );
+        assert!(exact < tau && tau < bar_exact(n_el, wanted + 1), "{case}");
+    }
+}
