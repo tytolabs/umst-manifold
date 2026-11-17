@@ -22,7 +22,11 @@
 //! refusal reaching the posture as its HertzRefusal variant
 //! (`a_refused_contact_reaches_the_posture_as_a_hertz_refusal_variant`); the c7b12c4f Haiku gaps, a cited factor off
 //! the beta integral refused typed (`a_cited_factor_off_the_beta_integral_is_refused_typed`) and the admit path's
-//! factor check that cannot be dropped silently (`the_admit_path_refuses_when_the_factor_check_fails`).
+//! factor check that cannot be dropped silently (`the_admit_path_refuses_when_the_factor_check_fails`); the ca88f564
+//! gaps, the seven refusal variants no test reached (`the_passive_potential_refusals_are_reached_typed`,
+//! `a_dissipation_rate_that_is_not_passive_is_refused_typed`, `an_overflowing_step_is_refused_as_force_or_exit`,
+//! `the_duration_and_step_caps_are_reached_typed`, `a_ball_still_inbound_is_refused_typed`) and the standalone
+//! closed form's factor check (`the_standalone_johnson_duration_carries_the_factor_check_witness`).
 //!
 //! Every input below is a **Policy** test value (a ball near the outdoor-ball mass, a polymer contact modulus and a
 //! face mode near 1 kHz), chosen to exercise the integrator, never a measured paddle.
@@ -742,7 +746,7 @@ fn a_cited_factor_off_the_beta_integral_is_refused_typed() {
     let delta_max = hertz_max_compression(0.045, 2.0, n).expect("delta max");
     let t = checked.contact_duration_s(0.045, 2.0, n).expect("duration");
     assert_eq!(t, JOHNSON_DURATION_FACTOR * delta_max / 2.0);
-    assert_eq!(johnson_hertz_contact_duration_s_typed(0.045, 2.0, n), Ok(t));
+    assert_eq!(johnson_hertz_contact_duration_s_typed(0.045, 2.0, n).map(|d| d.seconds()), Ok(t));
     assert!(matches!(checked.contact_duration_s(0.045, f64::NAN, n), Err(HertzRefusal::Input { what: "v_in", .. })));
 }
 
@@ -787,4 +791,150 @@ fn the_admit_path_refuses_when_the_factor_check_fails() {
     let n = hertz_stiffness_n(elastic_ball().e_star_pa, elastic_ball().radius_m).expect("n");
     let t_johnson = pinned.contact_duration_s(elastic_ball().mass_kg, elastic_ball().v_in_m_s, n).expect("t");
     assert!(check_duration_against_johnson(witnessed.outcome.contact_duration_s, t_johnson).is_ok());
+}
+
+/// A slow, soft impact whose Johnson duration (about 45 s) exceeds [`MAX_CONTACT_DURATION_S`] four times over
+/// (**Policy** test values: 1 kg, R = 1 m, E* = 1 Pa, 1 µm/s).
+fn slow_soft_ball() -> HertzImpactParams {
+    HertzImpactParams { mass_kg: 1.0, radius_m: 1.0, e_star_pa: 1.0, v_in_m_s: 1e-6, hunt_crossley_chi_s_per_m: 0.0 }
+}
+
+/// Haiku gap on ca88f564 (PotentialRefused): the cartridge API refuses a negative quadratic (a negative chi, or a
+/// hand-built mode with a negative loss factor that `ContactMode::new` would refuse) and a rate it cannot evaluate
+/// (NaN, infinite, or one whose `c v²` overflows); each comes back as the variant naming which potential.
+#[test]
+fn the_passive_potential_refusals_are_reached_typed() {
+    use umst_manifold::physics::hertz_contact::{hunt_crossley_dissipation_rate_typed, integrate_hertz_modal_impact_typed};
+    let n = hertz_stiffness_n(1.0e9, 0.037).expect("n");
+    assert_eq!(
+        hunt_crossley_dissipation_rate_typed(n, 1e-5, 1.5, -0.15),
+        Err(HertzRefusal::PotentialRefused { what: "Hunt–Crossley potential" })
+    );
+    for v in [f64::NAN, f64::INFINITY, 1e200] {
+        assert_eq!(
+            hunt_crossley_dissipation_rate_typed(n, 1e-5, v, 0.15),
+            Err(HertzRefusal::PotentialRefused { what: "Hunt–Crossley dissipation" }),
+            "v = {v}"
+        );
+    }
+    let active = ContactMode { modal_mass_kg: 0.05, omega_rad_s: std::f64::consts::TAU * 1000.0, eta: -0.02, shape_at_contact: 1.0 };
+    assert!(ContactMode::new(active.modal_mass_kg, active.omega_rad_s, active.eta, active.shape_at_contact).is_err());
+    assert_eq!(
+        integrate_hertz_modal_impact_typed(damped_ball(), &[active], 5e-9).expect_err("an active modal damper"),
+        HertzRefusal::PotentialRefused { what: "modal damper" }
+    );
+}
+
+/// Haiku gap on ca88f564 (DissipationRate): the one gate every accumulated dissipation rate crosses refuses a negative,
+/// NaN or infinite power with the rate it was given, and admits zero and a positive power unchanged. The Hunt–Crossley
+/// rate the integrator accumulates is a value the gate admits.
+#[test]
+fn a_dissipation_rate_that_is_not_passive_is_refused_typed() {
+    use umst_manifold::physics::hertz_contact::{check_dissipation_rate, hunt_crossley_dissipation_rate_typed};
+    for rate in [-1e-12, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let refused = check_dissipation_rate(rate).expect_err("not a passive power");
+        assert!(
+            matches!(refused, HertzRefusal::DissipationRate { rate: r } if r.to_bits() == rate.to_bits()),
+            "{rate}: {refused:?}"
+        );
+    }
+    assert_eq!(check_dissipation_rate(0.0), Ok(0.0));
+    assert_eq!(check_dissipation_rate(2.5), Ok(2.5));
+    let n = hertz_stiffness_n(1.0e9, 0.037).expect("n");
+    let rate = hunt_crossley_dissipation_rate_typed(n, 1e-5, -1.5, 0.15).expect("outward leg");
+    assert!(rate > 0.0 && check_dissipation_rate(rate) == Ok(rate));
+}
+
+/// Haiku gap on ca88f564 (ContactForce, ExitInterpolation): a finite chi whose `(3/2) chi` overflows makes the first
+/// contact force infinite, refused as ContactForce; a stiff body under a feather-light ball sends the ball to `−inf`
+/// in one step, refused as an exit that cannot be interpolated, naming both compressions. The exit-fraction gate itself
+/// refuses a step that does not cross and admits one that does.
+#[test]
+fn an_overflowing_step_is_refused_as_force_or_exit() {
+    use umst_manifold::physics::hertz_contact::{contact_exit_fraction, integrate_hertz_impact_typed, INITIAL_COMPRESSION_M};
+    let overflowing_chi = HertzImpactParams { hunt_crossley_chi_s_per_m: f64::MAX, ..damped_ball() };
+    assert_eq!(
+        integrate_hertz_impact_typed(overflowing_chi, &[], 1e-7).expect_err("infinite force"),
+        HertzRefusal::ContactForce { force: f64::INFINITY }
+    );
+    let feather = HertzImpactParams { mass_kg: 1e-300, radius_m: 1.0, e_star_pa: 1e300, v_in_m_s: 1.0, hunt_crossley_chi_s_per_m: 0.0 };
+    assert_eq!(
+        integrate_hertz_impact_typed(feather, &[], 1e-7).expect_err("overflowed step"),
+        HertzRefusal::ExitInterpolation { delta: INITIAL_COMPRESSION_M, delta_next: f64::NEG_INFINITY }
+    );
+    assert_eq!(contact_exit_fraction(1e-6, -1e-6), Ok(0.5));
+    assert_eq!(contact_exit_fraction(1e-6, 0.0), Ok(1.0));
+    for (delta, delta_next) in [(1e-6, 1e-7), (-1e-6, -2e-6), (0.0, -1e-6), (f64::NAN, -1e-6), (1e-6, f64::NAN), (1e-6, f64::NEG_INFINITY)] {
+        let refused = contact_exit_fraction(delta, delta_next).expect_err("no interpolable exit");
+        assert!(
+            matches!(refused, HertzRefusal::ExitInterpolation { delta: d, delta_next: dn }
+                if d.to_bits() == delta.to_bits() && dn.to_bits() == delta_next.to_bits()),
+            "({delta}, {delta_next}): {refused:?}"
+        );
+    }
+}
+
+/// Haiku gap on ca88f564 (DurationDiverged, NoFinalSeparation): an impact far longer than the time cap is refused on
+/// a coarse step as DurationDiverged just past the cap, and on a fine step as NoFinalSeparation at the step cap while
+/// still in its first contact; neither is truncated into an outcome.
+#[test]
+fn the_duration_and_step_caps_are_reached_typed() {
+    use umst_manifold::physics::hertz_contact::{integrate_hertz_impact_typed, MAX_CONTACT_DURATION_S, MAX_CONTACT_STEPS};
+    let slow = slow_soft_ball();
+    let n = hertz_stiffness_n(slow.e_star_pa, slow.radius_m).expect("n");
+    let t_johnson = johnson_hertz_contact_duration_s(slow.mass_kg, slow.v_in_m_s, n).expect("Johnson");
+    assert!(t_johnson > 4.0 * MAX_CONTACT_DURATION_S, "t_johnson {t_johnson}");
+    let dt = 1e-3;
+    match integrate_hertz_impact_typed(slow, &[], dt).expect_err("past the time cap") {
+        HertzRefusal::DurationDiverged { t_s } => {
+            assert!(t_s > MAX_CONTACT_DURATION_S && t_s <= MAX_CONTACT_DURATION_S + 2.0 * dt, "t_s {t_s}");
+        }
+        other => panic!("expected DurationDiverged, got {other:?}"),
+    }
+    assert_eq!(
+        integrate_hertz_impact_typed(slow, &[], 1e-6).expect_err("past the step cap"),
+        HertzRefusal::NoFinalSeparation { steps: MAX_CONTACT_STEPS, contacts: 1 }
+    );
+}
+
+/// Haiku gap on ca88f564 (StillInbound): the closing-speed gate refuses an inbound or NaN velocity with the velocity
+/// given and returns the outbound speed otherwise. The integrator's stop rule admits only `v <= 0`, so its outcomes'
+/// speeds are this gate's.
+#[test]
+fn a_ball_still_inbound_is_refused_typed() {
+    use umst_manifold::physics::hertz_contact::outbound_speed;
+    for v in [1e-300, 2.0, f64::INFINITY, f64::NAN] {
+        let refused = outbound_speed(v).expect_err("inbound");
+        assert!(matches!(refused, HertzRefusal::StillInbound { v: r } if r.to_bits() == v.to_bits()), "{v}: {refused:?}");
+    }
+    assert_eq!(outbound_speed(-1.5), Ok(1.5));
+    assert_eq!(outbound_speed(0.0), Ok(0.0));
+    let out = integrate_hertz_impact(damped_ball(), &[], 5e-8).expect("damped");
+    assert_eq!(outbound_speed(-out.v_out_m_s), Ok(out.v_out_m_s));
+}
+
+/// Sonnet gap on ca88f564 (plant 2 survived): the standalone closed form's factor check is pinned by its type. Its
+/// `Ok` value is a `JohnsonDuration`, which only a checked factor's method builds, and a `JohnsonFactorChecked` only
+/// `check_johnson_factor` builds (fields private to the `johnson_witness` module), so a forged witness or a skipped
+/// check in `johnson_hertz_contact_duration_s_typed` does not compile; the witness it carries is the check's own, its
+/// derived value the beta integral's. The PhysicsError form is that duration's seconds, its one line pinned.
+#[test]
+fn the_standalone_johnson_duration_carries_the_factor_check_witness() {
+    use umst_manifold::physics::hertz_contact::{
+        check_johnson_factor, johnson_factor_from_beta_integral, johnson_hertz_contact_duration_s_typed, JohnsonDuration,
+        JOHNSON_DURATION_FACTOR,
+    };
+    let n = hertz_stiffness_n(1.0e9, 0.037).expect("n");
+    let delta_max = hertz_max_compression(0.045, 2.0, n).expect("delta max");
+    let duration: JohnsonDuration = johnson_hertz_contact_duration_s_typed(0.045, 2.0, n).expect("duration");
+    assert_eq!(duration.factor(), check_johnson_factor(JOHNSON_DURATION_FACTOR).expect("pinned factor"));
+    assert_eq!(duration.factor().derived(), johnson_factor_from_beta_integral());
+    assert_eq!(duration.factor().cited(), JOHNSON_DURATION_FACTOR);
+    assert_eq!(duration.seconds(), JOHNSON_DURATION_FACTOR * delta_max / 2.0);
+    assert_eq!(johnson_hertz_contact_duration_s(0.045, 2.0, n), Ok(duration.seconds()));
+    let source = include_str!("../src/physics/hertz_contact.rs");
+    assert!(source.contains(
+        "johnson_hertz_contact_duration_s_typed(mass_kg, v_in_m_s, n).map(|d| d.seconds()).map_err(PhysicsError::from)"
+    ));
+    assert!(source.contains("check_johnson_factor(JOHNSON_DURATION_FACTOR)?.contact_duration(mass_kg, v_in_m_s, n)"));
 }

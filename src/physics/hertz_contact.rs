@@ -120,18 +120,25 @@ pub fn johnson_hertz_contact_duration_s(
     v_in_m_s: f64,
     n: f64,
 ) -> Result<f64, PhysicsError> {
-    johnson_hertz_contact_duration_s_typed(mass_kg, v_in_m_s, n).map_err(PhysicsError::from)
+    johnson_hertz_contact_duration_s_typed(mass_kg, v_in_m_s, n).map(|d| d.seconds()).map_err(PhysicsError::from)
 }
 
-/// [`johnson_hertz_contact_duration_s`] with its refusal as a typed [`HertzRefusal`].
+/// [`johnson_hertz_contact_duration_s`] with its refusal as a typed [`HertzRefusal`], returning the duration with the
+/// witness of the factor check it went through.
+///
+/// The `Ok` value is a [`JohnsonDuration`], which only [`JohnsonFactorChecked::contact_duration`] builds, and a
+/// [`JohnsonFactorChecked`] only [`check_johnson_factor`] builds (both in the private `johnson_witness` module, whose
+/// fields no other code of this file can name): a forged witness or a skipped check here does not compile.
 ///
 /// # Errors
-/// As [`hertz_max_compression_typed`].
-/// The closed form is the checked factor's ([`JohnsonFactorChecked::contact_duration_s`]), so the cited value reaches
-/// it only through [`check_johnson_factor`]; [`HertzRefusal::JohnsonFactorUnsupported`] if the cited value ever leaves
-/// the beta integral's print rounding.
-pub fn johnson_hertz_contact_duration_s_typed(mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, HertzRefusal> {
-    check_johnson_factor(JOHNSON_DURATION_FACTOR)?.contact_duration_s(mass_kg, v_in_m_s, n)
+/// As [`hertz_max_compression_typed`]; [`HertzRefusal::JohnsonFactorUnsupported`] if the factor ever leaves the
+/// beta integral's bound.
+pub fn johnson_hertz_contact_duration_s_typed(
+    mass_kg: f64,
+    v_in_m_s: f64,
+    n: f64,
+) -> Result<JohnsonDuration, HertzRefusal> {
+    check_johnson_factor(JOHNSON_DURATION_FACTOR)?.contact_duration(mass_kg, v_in_m_s, n)
 }
 
 /// The stated relative bound on `|t_numeric − t_Johnson| / t_Johnson` for an elastic impact (**Policy**: the cell's
@@ -179,51 +186,94 @@ pub fn johnson_factor_from_beta_integral() -> f64 {
     2.0 * h / 3.0 * (g(0.0) + interior + g(1.0))
 }
 
-/// The witness that a cited duration factor passed [`check_johnson_factor`]: its fields are private, so outside this
-/// module no value of it exists except one that check returned, and the sphere-plane admit's `Ok` value
-/// ([`AdmittedSpherePlaneImpact`]) cannot be built without one. The Johnson closed form is a method of the witness, so
-/// the cited value reaches a duration only through the check.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct JohnsonFactorChecked {
-    cited: f64,
-    derived: f64,
-}
+pub use johnson_witness::{check_johnson_factor, JohnsonDuration, JohnsonFactorChecked};
 
-impl JohnsonFactorChecked {
-    /// The cited factor the check admitted.
-    #[must_use]
-    pub fn cited(&self) -> f64 {
-        self.cited
+/// The factor check and its witnesses, apart from the rest of the file: the fields of [`JohnsonFactorChecked`] and
+/// [`JohnsonDuration`] are private to this module, so [`check_johnson_factor`] is the only constructor of the first and
+/// [`JohnsonFactorChecked::contact_duration`] the only constructor of the second, for every caller, this file's
+/// admits and closed form included.
+mod johnson_witness {
+    use super::{finite_positive, hertz_max_compression_typed, johnson_factor_from_beta_integral, HertzRefusal};
+    use super::JOHNSON_FACTOR_PRINT_HALF_UNIT;
+
+    /// The witness that a duration factor passed [`check_johnson_factor`]: its fields are private to this module, so
+    /// no value of it exists except one that check returned, and the sphere-plane admit's `Ok` value
+    /// ([`super::AdmittedSpherePlaneImpact`]) cannot be built without one. The Johnson closed form is a method of the
+    /// witness, so the factor reaches a duration only through the check.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct JohnsonFactorChecked {
+        cited: f64,
+        derived: f64,
     }
 
-    /// The beta-integral coefficient it was checked against ([`johnson_factor_from_beta_integral`]).
-    #[must_use]
-    pub fn derived(&self) -> f64 {
-        self.derived
+    /// A closed-form elastic duration and the witness of the factor it used; built only by
+    /// [`JohnsonFactorChecked::contact_duration`].
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct JohnsonDuration {
+        seconds: f64,
+        factor: JohnsonFactorChecked,
     }
 
-    /// The closed-form elastic duration with the checked factor, `t_c = cited · δ_max / v_0`.
+    impl JohnsonDuration {
+        /// The duration [s].
+        #[must_use]
+        pub fn seconds(&self) -> f64 {
+            self.seconds
+        }
+
+        /// The witness of the factor check the duration went through.
+        #[must_use]
+        pub fn factor(&self) -> JohnsonFactorChecked {
+            self.factor
+        }
+    }
+
+    impl JohnsonFactorChecked {
+        /// The factor the check admitted.
+        #[must_use]
+        pub fn cited(&self) -> f64 {
+            self.cited
+        }
+
+        /// The beta-integral coefficient it was checked against ([`johnson_factor_from_beta_integral`]).
+        #[must_use]
+        pub fn derived(&self) -> f64 {
+            self.derived
+        }
+
+        /// The closed-form elastic duration with the checked factor, `t_c = factor · δ_max / v_0`, carrying this
+        /// witness.
+        ///
+        /// # Errors
+        /// As [`hertz_max_compression_typed`]; [`HertzRefusal::NonFinite`] for an overflow.
+        pub fn contact_duration(&self, mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<JohnsonDuration, HertzRefusal> {
+            let delta_max = hertz_max_compression_typed(mass_kg, v_in_m_s, n)?;
+            let seconds = finite_positive(self.cited * delta_max / v_in_m_s, "Johnson duration")?;
+            Ok(JohnsonDuration { seconds, factor: *self })
+        }
+
+        /// [`JohnsonFactorChecked::contact_duration`] in seconds.
+        ///
+        /// # Errors
+        /// As [`JohnsonFactorChecked::contact_duration`].
+        pub fn contact_duration_s(&self, mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, HertzRefusal> {
+            self.contact_duration(mass_kg, v_in_m_s, n).map(|d| d.seconds())
+        }
+    }
+
+    /// A duration factor checked against the independently computed coefficient: admitted, as a
+    /// [`JohnsonFactorChecked`] witness, only when both are finite and differ by at most
+    /// [`JOHNSON_FACTOR_PRINT_HALF_UNIT`].
     ///
     /// # Errors
-    /// As [`hertz_max_compression_typed`]; [`HertzRefusal::NonFinite`] for an overflow.
-    pub fn contact_duration_s(&self, mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, HertzRefusal> {
-        let delta_max = hertz_max_compression_typed(mass_kg, v_in_m_s, n)?;
-        finite_positive(self.cited * delta_max / v_in_m_s, "Johnson duration")
+    /// [`HertzRefusal::JohnsonFactorUnsupported`] naming both values (a NaN or infinite factor included).
+    pub fn check_johnson_factor(cited: f64) -> Result<JohnsonFactorChecked, HertzRefusal> {
+        let derived = johnson_factor_from_beta_integral();
+        if !(cited.is_finite() && derived.is_finite() && (cited - derived).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT) {
+            return Err(HertzRefusal::JohnsonFactorUnsupported { cited, derived });
+        }
+        Ok(JohnsonFactorChecked { cited, derived })
     }
-}
-
-/// A cited duration factor checked against the independently computed coefficient: admitted, as a
-/// [`JohnsonFactorChecked`] witness, only when both are finite and differ by at most
-/// [`JOHNSON_FACTOR_PRINT_HALF_UNIT`].
-///
-/// # Errors
-/// [`HertzRefusal::JohnsonFactorUnsupported`] naming both values (a NaN or infinite cited value included).
-pub fn check_johnson_factor(cited: f64) -> Result<JohnsonFactorChecked, HertzRefusal> {
-    let derived = johnson_factor_from_beta_integral();
-    if !(cited.is_finite() && derived.is_finite() && (cited - derived).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT) {
-        return Err(HertzRefusal::JohnsonFactorUnsupported { cited, derived });
-    }
-    Ok(JohnsonFactorChecked { cited, derived })
 }
 
 /// The cited [`JOHNSON_DURATION_FACTOR`] through [`check_johnson_factor`], returning the derived coefficient.
@@ -278,13 +328,15 @@ pub enum HertzRefusal {
     NoModes,
     /// `ω dt` above [`MODAL_STEP_RESOLUTION`]: the step does not resolve the mode.
     ModalStepUnresolved { omega_dt: f64 },
-    /// The contact-exit interpolation fraction is outside [0, 1] or its denominator is not positive.
-    ExitInterpolation { frac: f64 },
+    /// A contact exit that cannot be interpolated ([`contact_exit_fraction`]): the step does not cross from `delta > 0`
+    /// to `delta_next <= 0`, the denominator `delta − delta_next` is not finite (an overflowed step), or the fraction
+    /// leaves [0, 1].
+    ExitInterpolation { delta: f64, delta_next: f64 },
     /// The integrated time passed [`MAX_CONTACT_DURATION_S`].
     DurationDiverged { t_s: f64 },
     /// No final separation within [`MAX_CONTACT_STEPS`] steps.
     NoFinalSeparation { steps: usize, contacts: usize },
-    /// The ball is still inbound when the impact closes.
+    /// The ball is still inbound (or its velocity is NaN) when the impact closes ([`outbound_speed`]).
     StillInbound { v: f64 },
     /// An outcome whose duration citation is not [`JOHNSON_1985_DURATION_CITATION`] (`cited` names the one carried).
     CitationDrift { cited: &'static str },
@@ -325,7 +377,10 @@ impl core::fmt::Display for HertzRefusal {
                 f,
                 "hertz: modal step ω dt = {omega_dt} exceeds {MODAL_STEP_RESOLUTION}: the step does not resolve the mode"
             ),
-            Self::ExitInterpolation { frac } => write!(f, "hertz: exit fraction frac={frac} outside [0,1] refused"),
+            Self::ExitInterpolation { delta, delta_next } => write!(
+                f,
+                "hertz: contact exit from delta={delta} to delta_next={delta_next} cannot be interpolated in [0,1]"
+            ),
             Self::DurationDiverged { t_s } => write!(f, "hertz: contact duration diverged at {t_s} s"),
             Self::NoFinalSeparation { steps, contacts } => {
                 write!(f, "hertz: no final separation within {steps} steps ({contacts} contacts)")
@@ -549,10 +604,52 @@ pub fn hunt_crossley_dissipation_rate_typed(n: f64, delta: f64, v: f64, chi: f64
     let rate = phi
         .dissipation(&[v])
         .map_err(|_| HertzRefusal::PotentialRefused { what: "Hunt–Crossley dissipation" })?;
+    check_dissipation_rate(rate)
+}
+
+/// A dissipation rate admitted only when it is a finite non-negative power (the passive route of SecondLaw: a
+/// negative rate is an active element, never a term of the split). Every dissipation rate the integrator accumulates,
+/// the Hunt–Crossley contact's and each modal damper's, passes through it.
+///
+/// The cartridge API's quadratic already returns a finite `D = 2 a x²` with `a ≥ 0`, so from the integrator this
+/// refusal cannot fire; it is the one gate a rate crosses, and it states the passivity it relies on.
+///
+/// # Errors
+/// [`HertzRefusal::DissipationRate`] for a NaN, infinite or negative rate.
+pub fn check_dissipation_rate(rate: f64) -> Result<f64, HertzRefusal> {
     if !(rate.is_finite() && rate >= 0.0) {
         return Err(HertzRefusal::DissipationRate { rate });
     }
     Ok(rate)
+}
+
+/// The fraction of the step at which the contact opened, `delta / (delta − delta_next)`, for a step from `delta > 0`
+/// to `delta_next <= 0`.
+///
+/// # Errors
+/// [`HertzRefusal::ExitInterpolation`] when the step does not cross (`delta <= 0`, `delta_next > 0` or a NaN), when the
+/// denominator is not finite (a step that overflowed to `−inf`), or when the fraction leaves [0, 1].
+pub fn contact_exit_fraction(delta: f64, delta_next: f64) -> Result<f64, HertzRefusal> {
+    let denom = delta - delta_next;
+    let frac = delta / denom;
+    if !(delta > 0.0 && delta_next <= 0.0 && denom.is_finite() && denom > 0.0 && (0.0..=1.0).contains(&frac)) {
+        return Err(HertzRefusal::ExitInterpolation { delta, delta_next });
+    }
+    Ok(frac)
+}
+
+/// The outbound speed `−v` of a ball whose final velocity `v` points out of the body (`v <= 0`).
+///
+/// The integrator closes an impact only on an outbound ball (its stop rule reads `v <= 0` and `v` is not changed
+/// after it), so from there this refusal cannot fire; it is the gate the closing speed crosses.
+///
+/// # Errors
+/// [`HertzRefusal::StillInbound`] for `v > 0` or a NaN.
+pub fn outbound_speed(v: f64) -> Result<f64, HertzRefusal> {
+    if !(v <= 0.0) {
+        return Err(HertzRefusal::StillInbound { v });
+    }
+    Ok(-v)
 }
 
 /// The elastic Hertz force `n δ^{3/2}` at compression `delta`.
@@ -690,6 +787,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
             let rate = dampers[k]
                 .dissipation(&[q_dot[k]])
                 .map_err(|_| HertzRefusal::PotentialRefused { what: "modal dissipation" })?;
+            let rate = check_dissipation_rate(rate)?;
             work_modal += rate * dt_s;
             let a_k = (mode.shape_at_contact * f - mode.damping() * q_dot[k] - mode.stiffness() * q[k]) / mode.modal_mass_kg;
             q_dot[k] += a_k * dt_s;
@@ -701,14 +799,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
         t += dt_s;
 
         if in_contact && delta > 0.0 && delta_next <= 0.0 {
-            let denom = delta - delta_next;
-            if !(denom > 0.0) {
-                return Err(HertzRefusal::ExitInterpolation { frac: f64::NAN });
-            }
-            let frac = delta / denom;
-            if !(frac >= 0.0 && frac <= 1.0) {
-                return Err(HertzRefusal::ExitInterpolation { frac });
-            }
+            let frac = contact_exit_fraction(delta, delta_next)?;
             last_separation_s = t - dt_s * (1.0 - frac);
             in_contact = false;
         } else if !in_contact && delta_next > 0.0 {
@@ -732,10 +823,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
     }
 
     // At separation the integrated velocity has reversed sign; outbound speed is -v.
-    if v > 0.0 {
-        return Err(HertzRefusal::StillInbound { v });
-    }
-    let v_out = -v;
+    let v_out = outbound_speed(v)?;
     let e = check_restitution(v_out / params.v_in_m_s)?;
 
     let kinetic_out = half_square(m, v_out);
@@ -933,7 +1021,7 @@ pub fn admit_hertz_sphere_plane_impact_against_factor(
     check_rel_tol(energy_rel_tol)?;
     let johnson = check_johnson_factor(cited_factor)?;
     let n = hertz_stiffness_n_typed(params.e_star_pa, params.radius_m)?;
-    let t_johnson = johnson.contact_duration_s(params.mass_kg, params.v_in_m_s, n)?;
+    let t_johnson = johnson.contact_duration(params.mass_kg, params.v_in_m_s, n)?.seconds();
     let outcome = integrate_hertz_impact_typed(params, modal, dt_s)?;
     if params.hunt_crossley_chi_s_per_m == 0.0 {
         check_duration_against_johnson(outcome.contact_duration_s, t_johnson)?;
