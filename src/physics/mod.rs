@@ -31,33 +31,48 @@ pub mod mechanics_operator;
 pub mod mechanics_solve_port;
 pub mod hertz_contact;
 pub use hertz_contact::{HertzImpactOutcome, HertzImpactParams};
+pub use hertz_contact::HertzRefusal;
 pub mod modal_loss;
 pub use modal_loss::{ImpactBandEnergies, ImpactSoundBands, ImpactSoundMode, ModalLossRefusal};
 
 /// The crate-root Hertz sphere-plane surface as the time-orchestration posture reads it (PB-B10): the elastic admit of
-/// `params` at the keeper's step 1e-7 s and split tolerance 0.05 (**Policy** values of the suite), returned as the
-/// surface returns it, so a refusal keeps its type.
+/// `params` at the keeper's step 1e-7 s and split tolerance 0.05 (**Policy** values of the suite), through the typed
+/// form of the surface ([`hertz_contact::hertz_sphere_plane_surface_typed`]: the admit and the citation pin), so a
+/// refusal reaches the posture as its [`HertzRefusal`] variant, never as a [`PhysicsError`] string.
 ///
 /// # Errors
-/// The surface's own [`PhysicsError`], unchanged.
-pub fn hertz_contact_surface_keeper(params: HertzImpactParams) -> Result<HertzImpactOutcome, PhysicsError> {
-    crate::hertz_sphere_plane_impact(params, &[], 1e-7, 0.05)
+/// The surface's own [`HertzRefusal`], unchanged.
+pub fn hertz_contact_surface_keeper(params: HertzImpactParams) -> Result<HertzImpactOutcome, HertzRefusal> {
+    hertz_contact::hertz_sphere_plane_surface_typed(params, &[], 1e-7, 0.05)
 }
 
-/// The clocks-landed facet of the time-orchestration posture with the Hertz keeper's result: landed only when the
-/// schedule constant holds and the keeper admitted, so a refused Hertz surface makes the posture refuse
-/// (`time_orchestration_refuse_overclaim` reads a clocks-not-landed probe as an inconsistent fence).
-#[must_use]
-pub fn clocks_landed_with_hertz_keeper(clocks_landed: bool, keeper: &Result<HertzImpactOutcome, PhysicsError>) -> bool {
-    clocks_landed && keeper.is_ok()
+/// The clocks-landed facet of the time-orchestration posture with the Hertz keeper's result: `Ok` only when the
+/// schedule constant holds and the keeper admitted. A refused keeper is carried as
+/// [`TimeOrchestrationRefusal::HertzKeeper`] with its variant, an unlanded schedule as
+/// [`TimeOrchestrationRefusal::ClocksNotLanded`]; the posture's `clocks_landed` bool is this result's `is_ok`, so it
+/// is never true on a refused keeper.
+///
+/// # Errors
+/// [`TimeOrchestrationRefusal::ClocksNotLanded`] or [`TimeOrchestrationRefusal::HertzKeeper`].
+pub fn clocks_landed_with_hertz_keeper<T>(
+    clocks_landed: bool,
+    keeper: &Result<T, HertzRefusal>,
+) -> Result<(), TimeOrchestrationRefusal> {
+    if !clocks_landed {
+        return Err(TimeOrchestrationRefusal::ClocksNotLanded);
+    }
+    match keeper {
+        Ok(_) => Ok(()),
+        Err(refusal) => Err(TimeOrchestrationRefusal::HertzKeeper(*refusal)),
+    }
 }
 
 /// Production keeper for the crate-root Hertz sphere-plane surface (PB-B10).
 ///
 /// Private so the keeper itself is not a new unwired pub; [`time_orchestration`]
-/// calls it so the crate-root surface has a non-test reader beyond `lib.rs`, and carries its result, a refusal
+/// calls it so the typed surface has a non-test reader, and carries its result, a refusal
 /// included, into [`clocks_landed_with_hertz_keeper`].
-pub(crate) fn hertz_contact_surface_holds() -> Result<HertzImpactOutcome, PhysicsError> {
+pub(crate) fn hertz_contact_surface_holds() -> Result<HertzImpactOutcome, HertzRefusal> {
     // Type ascription (with `=`) so the wire gate counts HertzImpactParams as a reader;
     // a bare `HertzImpactParams { ... }` line matches the re-export-list refuse pattern.
     let params: HertzImpactParams = HertzImpactParams {
@@ -95,3 +110,4 @@ pub mod topology;
 pub mod topology_filter;
 
 pub use error::PhysicsError;
+pub use time_orchestration::TimeOrchestrationRefusal;

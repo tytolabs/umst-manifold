@@ -243,6 +243,8 @@ pub enum HertzRefusal {
     NoFinalSeparation { steps: usize, contacts: usize },
     /// The ball is still inbound when the impact closes.
     StillInbound { v: f64 },
+    /// An outcome whose duration citation is not [`JOHNSON_1985_DURATION_CITATION`] (`cited` names the one carried).
+    CitationDrift { cited: &'static str },
 }
 
 impl core::fmt::Display for HertzRefusal {
@@ -286,6 +288,9 @@ impl core::fmt::Display for HertzRefusal {
                 write!(f, "hertz: no final separation within {steps} steps ({contacts} contacts)")
             }
             Self::StillInbound { v } => write!(f, "hertz: still-inbound v={v} at contact exit refused"),
+            Self::CitationDrift { cited } => {
+                write!(f, "hertz: outcome citation pin drifted from JOHNSON_1985_DURATION_CITATION (carried {cited:?})")
+            }
         }
     }
 }
@@ -842,4 +847,33 @@ pub fn admit_hertz_sphere_plane_impact_typed(
         check_duration_against_johnson(outcome.contact_duration_s, t_johnson)?;
     }
     admit_energy_split(params, outcome, energy_rel_tol)
+}
+
+/// `Ok` when `outcome` carries [`JOHNSON_1985_DURATION_CITATION`], the pin the crate-root surface checks.
+///
+/// # Errors
+/// [`HertzRefusal::CitationDrift`] naming the citation carried.
+pub fn check_outcome_citation_pin(outcome: &HertzImpactOutcome) -> Result<(), HertzRefusal> {
+    if outcome.johnson_duration_citation == JOHNSON_1985_DURATION_CITATION {
+        Ok(())
+    } else {
+        Err(HertzRefusal::CitationDrift { cited: outcome.johnson_duration_citation })
+    }
+}
+
+/// The crate-root sphere-plane surface (`crate::hertz_sphere_plane_impact`) with its refusal typed end to end: the
+/// typed admit composed with the citation pin, so the time-orchestration keeper reads the same path without the
+/// [`PhysicsError`] string between it and the posture.
+///
+/// # Errors
+/// Every refusal of [`admit_hertz_sphere_plane_impact_typed`], and [`HertzRefusal::CitationDrift`].
+pub fn hertz_sphere_plane_surface_typed(
+    params: HertzImpactParams,
+    modal: &[ImpactSoundMode],
+    dt_s: f64,
+    energy_rel_tol: f64,
+) -> Result<HertzImpactOutcome, HertzRefusal> {
+    let outcome = admit_hertz_sphere_plane_impact_typed(params, modal, dt_s, energy_rel_tol)?;
+    check_outcome_citation_pin(&outcome)?;
+    Ok(outcome)
 }

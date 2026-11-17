@@ -15,6 +15,8 @@
 
 use core::num::NonZeroUsize;
 
+use super::hertz_contact::HertzRefusal;
+
 /// Owning slice id for multi-scale time orchestration fence facets.
 pub const TIME_ORCHESTRATION_OWNING_SLICE: &str = "time-orchestration-clocks";
 
@@ -45,13 +47,68 @@ const _: () = assert!(!TIME_ORCHESTRATION_PHYSICS_GREEN);
 const _: () = assert!(!TIME_ORCHESTRATION_MASTER);
 const _: () = assert!(!TIME_ORCHESTRATION_FAST_PHYSICS_PRODUCTION_WIRED);
 
+/// The typed refusals of the time-orchestration posture: each overclaim, an unlanded schedule, a refused Hertz keeper
+/// carrying its [`HertzRefusal`] variant (PB-B10), and a fence string that does not state the honest facets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TimeOrchestrationRefusal {
+    /// `physics_green` claimed before fleet physics closes.
+    PhysicsGreenClaimed,
+    /// `production_wired` claimed before the embodied loop closes.
+    ProductionWiredClaimed,
+    /// `master` claimed by the schedule SSOT alone.
+    MasterClaimed,
+    /// Optional fast-physics dt claimed as EM/acoustics production wiring.
+    FastPhysicsProductionWiredClaimed,
+    /// The chemistry/mechanics clock decoupling is not landed.
+    ClocksNotLanded,
+    /// The crate-root Hertz sphere-plane keeper refused, with its typed refusal.
+    HertzKeeper(HertzRefusal),
+    /// The `clocks_landed` bool and the typed clocks-landing result disagree (a hand-built probe).
+    ClocksFacetDisagrees,
+    /// The honest fence string does not state `clocks_landed=true`, `production_wired=false` and `physics_green=false`.
+    FenceInconsistent,
+}
+
+impl TimeOrchestrationRefusal {
+    /// The static message [`time_orchestration_refuse_overclaim`] has always returned for this refusal.
+    #[must_use]
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::PhysicsGreenClaimed => "TIME_ORCHESTRATION_PHYSICS_GREEN must stay false until fleet physics closes",
+            Self::ProductionWiredClaimed => {
+                "TIME_ORCHESTRATION_PRODUCTION_WIRED must stay false until embodied loop closes"
+            }
+            Self::MasterClaimed => "TIME_ORCHESTRATION_MASTER must stay false — not claimed by schedule SSOT alone",
+            Self::FastPhysicsProductionWiredClaimed => "fast_physics dt must not imply EM/acoustics production wiring",
+            Self::ClocksNotLanded | Self::HertzKeeper(_) | Self::ClocksFacetDisagrees | Self::FenceInconsistent => {
+                "time_orchestration posture fence inconsistent"
+            }
+        }
+    }
+}
+
+impl core::fmt::Display for TimeOrchestrationRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::HertzKeeper(refusal) => write!(f, "{}: the Hertz keeper refused: {refusal}", self.message()),
+            Self::ClocksNotLanded => write!(f, "{}: the clocks are not landed", self.message()),
+            Self::ClocksFacetDisagrees => write!(f, "{}: clocks_landed disagrees with clocks_landing", self.message()),
+            _ => f.write_str(self.message()),
+        }
+    }
+}
+
 /// Typed probe for time-orchestration posture honesty.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeOrchestrationPostureProbe {
     pub physics_green: bool,
     pub production_wired: bool,
     pub master: bool,
+    /// `clocks_landing.is_ok()`: never true on a refused Hertz keeper.
     pub clocks_landed: bool,
+    /// The clocks-landed facet as [`super::clocks_landed_with_hertz_keeper`] returns it, the Hertz keeper's typed
+    /// refusal included (PB-B10).
+    pub clocks_landing: Result<(), TimeOrchestrationRefusal>,
     pub fast_physics_production_wired: bool,
     pub honest_fence: &'static str,
     pub posture_tag: &'static str,
@@ -62,13 +119,21 @@ pub struct TimeOrchestrationPostureProbe {
 #[must_use]
 pub fn time_orchestration_honest_posture_bundle() -> TimeOrchestrationPostureProbe {
     // Keep the Hertz sphere-plane crate-root surface linked from the schedule lane (PB-B10).
-    let hertz_surface_ok = super::hertz_contact_surface_holds();
+    let hertz_surface = super::hertz_contact_surface_holds();
+    posture_with_clocks_landing(super::clocks_landed_with_hertz_keeper(TIME_ORCHESTRATION_CLOCKS_LANDED, &hertz_surface))
+}
+
+/// The posture probe with a given clocks-landing result: the bool facet is that result's `is_ok`, and the result
+/// itself, a refused Hertz keeper's variant included, is carried into the probe.
+#[must_use]
+pub fn posture_with_clocks_landing(clocks_landing: Result<(), TimeOrchestrationRefusal>) -> TimeOrchestrationPostureProbe {
     TimeOrchestrationPostureProbe {
         physics_green: TIME_ORCHESTRATION_PHYSICS_GREEN,
         production_wired: TIME_ORCHESTRATION_PRODUCTION_WIRED,
         master: TIME_ORCHESTRATION_MASTER,
-        // Landed only when the Hertz keeper admitted: its refusal makes the posture refuse (PB-B10).
-        clocks_landed: super::clocks_landed_with_hertz_keeper(TIME_ORCHESTRATION_CLOCKS_LANDED, &hertz_surface_ok),
+        // Landed only when the Hertz keeper admitted: its typed refusal travels in `clocks_landing` (PB-B10).
+        clocks_landed: clocks_landing.is_ok(),
+        clocks_landing,
         fast_physics_production_wired: TIME_ORCHESTRATION_FAST_PHYSICS_PRODUCTION_WIRED,
         honest_fence: TIME_ORCHESTRATION_HONEST_FENCE,
         posture_tag: TIME_ORCHESTRATION_POSTURE_TAG,
@@ -76,43 +141,52 @@ pub fn time_orchestration_honest_posture_bundle() -> TimeOrchestrationPosturePro
     }
 }
 
-/// Schedule SSOT landed with production/master/GREEN composition honestly open.
+/// Schedule SSOT landed with production/master/GREEN composition honestly open: `true` exactly when
+/// [`time_orchestration_refuse_overclaim_typed`] admits, so it is never true on a refused Hertz keeper.
 #[must_use]
 pub fn time_orchestration_posture_honest(probe: &TimeOrchestrationPostureProbe) -> bool {
-    !probe.physics_green
-        && !probe.production_wired
-        && !probe.master
-        && probe.clocks_landed
-        && !probe.fast_physics_production_wired
-        && probe.honest_fence.contains("clocks_landed=true")
-        && probe.honest_fence.contains("production_wired=false")
-        && probe.honest_fence.contains("physics_green=false")
+    time_orchestration_refuse_overclaim_typed(probe).is_ok()
 }
 
-/// Refuse GREEN / PRODUCTION_WIRED / MASTER claims on the time-orchestration surface.
+/// Refuse GREEN / PRODUCTION_WIRED / MASTER claims on the time-orchestration surface, with each refusal typed; a
+/// refused Hertz keeper comes back as [`TimeOrchestrationRefusal::HertzKeeper`] with its [`HertzRefusal`] variant.
+///
+/// # Errors
+/// The first [`TimeOrchestrationRefusal`] the probe meets.
+pub fn time_orchestration_refuse_overclaim_typed(
+    probe: &TimeOrchestrationPostureProbe,
+) -> Result<(), TimeOrchestrationRefusal> {
+    if probe.physics_green {
+        return Err(TimeOrchestrationRefusal::PhysicsGreenClaimed);
+    }
+    if probe.production_wired {
+        return Err(TimeOrchestrationRefusal::ProductionWiredClaimed);
+    }
+    if probe.master {
+        return Err(TimeOrchestrationRefusal::MasterClaimed);
+    }
+    if probe.fast_physics_production_wired {
+        return Err(TimeOrchestrationRefusal::FastPhysicsProductionWiredClaimed);
+    }
+    probe.clocks_landing?;
+    if !probe.clocks_landed {
+        return Err(TimeOrchestrationRefusal::ClocksFacetDisagrees);
+    }
+    if !(probe.honest_fence.contains("clocks_landed=true")
+        && probe.honest_fence.contains("production_wired=false")
+        && probe.honest_fence.contains("physics_green=false"))
+    {
+        return Err(TimeOrchestrationRefusal::FenceInconsistent);
+    }
+    Ok(())
+}
+
+/// Refuse GREEN / PRODUCTION_WIRED / MASTER claims on the time-orchestration surface: the static message of
+/// [`time_orchestration_refuse_overclaim_typed`]'s refusal ([`TimeOrchestrationRefusal::message`]).
 pub fn time_orchestration_refuse_overclaim(
     probe: &TimeOrchestrationPostureProbe,
 ) -> Result<(), &'static str> {
-    if probe.physics_green {
-        return Err("TIME_ORCHESTRATION_PHYSICS_GREEN must stay false until fleet physics closes");
-    }
-    if probe.production_wired {
-        return Err(
-            "TIME_ORCHESTRATION_PRODUCTION_WIRED must stay false until embodied loop closes",
-        );
-    }
-    if probe.master {
-        return Err(
-            "TIME_ORCHESTRATION_MASTER must stay false — not claimed by schedule SSOT alone",
-        );
-    }
-    if probe.fast_physics_production_wired {
-        return Err("fast_physics dt must not imply EM/acoustics production wiring");
-    }
-    if !time_orchestration_posture_honest(probe) {
-        return Err("time_orchestration posture fence inconsistent");
-    }
-    Ok(())
+    time_orchestration_refuse_overclaim_typed(probe).map_err(|refusal| refusal.message())
 }
 
 /// Clocks for coupled THMC + fast physics. The cartridge advances `dt_chemistry`; mechanics and
