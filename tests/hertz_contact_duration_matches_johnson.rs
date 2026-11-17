@@ -565,3 +565,27 @@ fn a_refused_hertz_surface_makes_the_keeper_refuse() {
         .contains("clocks_landed: super::clocks_landed_with_hertz_keeper(TIME_ORCHESTRATION_CLOCKS_LANDED, &hertz_surface_ok),"));
     assert!(!posture_source.contains("TIME_ORCHESTRATION_CLOCKS_LANDED ||"), "the keeper's refusal is ored away");
 }
+
+/// Haiku gap 1: the citation is checked against an independent value, not against itself. The cited 2.94 agrees with
+/// the duration coefficient computed from the module's own energy balance (the beta integral, 2.9432) within the
+/// print rounding; a factor off by more than that is refused typed, and the admit path runs the check.
+#[test]
+fn the_cited_johnson_factor_agrees_with_the_beta_integral() {
+    use umst_manifold::physics::hertz_contact::{
+        check_johnson_factor_against_beta_integral, johnson_factor_from_beta_integral, JOHNSON_DURATION_FACTOR,
+        JOHNSON_FACTOR_PRINT_HALF_UNIT,
+    };
+    let derived = johnson_factor_from_beta_integral();
+    // (4/5) B(2/5, 1/2) = 2.94323... (Gamma(2/5) = 2.21816, Gamma(1/2) = sqrt(pi), Gamma(9/10) = 1.06863)
+    let closed_form = 0.8 * 2.218_159_543_757_688 * std::f64::consts::PI.sqrt() / 1.068_628_702_119_319;
+    assert!((derived - closed_form).abs() < 1e-3, "quadrature {derived} against closed form {closed_form}");
+    assert!((JOHNSON_DURATION_FACTOR - derived).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT, "{derived}");
+    assert_eq!(check_johnson_factor_against_beta_integral(), Ok(derived));
+    // the integrated elastic duration itself carries the same coefficient: t v / delta_max is within 2 % of it
+    let params = elastic_ball();
+    let n = hertz_stiffness_n(params.e_star_pa, params.radius_m).expect("n");
+    let delta_max = hertz_max_compression(params.mass_kg, params.v_in_m_s, n).expect("delta max");
+    let out = integrate_hertz_impact(params, &[], 1e-7).expect("elastic");
+    let coefficient = out.contact_duration_s * params.v_in_m_s / delta_max;
+    assert!((coefficient - derived).abs() / derived <= JOHNSON_DURATION_REL_TOL, "integrated {coefficient}");
+}

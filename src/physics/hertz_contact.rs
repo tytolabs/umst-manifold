@@ -126,6 +126,43 @@ pub fn check_duration_against_johnson(t_numeric_s: f64, t_johnson_s: f64) -> Res
     Ok(rel)
 }
 
+/// The rounding of the cited factor (**Policy**): Johnson prints 2.94, three significant figures, so the cited value
+/// stands for the exact coefficient within half a unit of its last place.
+pub const JOHNSON_FACTOR_PRINT_HALF_UNIT: f64 = 0.005;
+
+/// The elastic Hertz duration coefficient computed independently of the citation: with the energy balance
+/// `½ m δ̇² + (2/5) n δ^{5/2} = ½ m v²` the contact time is `t_c = 2 ∫₀^{δ_max} dδ / δ̇ = (δ_max / v) · 2 ∫₀¹ dx / √(1 − x^{5/2})`
+/// (**Derived** from the module's energy balance). The integrable singularity at `x = 1` is removed by `x = 1 − u²`,
+/// giving `2 ∫₀¹ 2u / √(1 − (1 − u²)^{5/2}) du`, whose integrand tends to `2 / √(5/2)` at `u = 0`; composite Simpson
+/// over 2048 panels evaluates it (the closed form is `(4/5) B(2/5, 1/2) ≈ 2.9432`).
+#[must_use]
+pub fn johnson_factor_from_beta_integral() -> f64 {
+    let g = |u: f64| {
+        if u == 0.0 {
+            2.0 / 2.5_f64.sqrt()
+        } else {
+            2.0 * u / (1.0 - (1.0 - u * u).powf(2.5)).sqrt()
+        }
+    };
+    let panels = 2048_usize;
+    let h = 1.0 / panels as f64;
+    let interior: f64 = (1..panels).map(|i| g(i as f64 * h) * if i % 2 == 1 { 4.0 } else { 2.0 }).sum();
+    2.0 * h / 3.0 * (g(0.0) + interior + g(1.0))
+}
+
+/// The cited [`JOHNSON_DURATION_FACTOR`] checked against the independently computed coefficient: admitted only when
+/// they differ by at most [`JOHNSON_FACTOR_PRINT_HALF_UNIT`].
+///
+/// # Errors
+/// [`HertzRefusal::JohnsonFactorUnsupported`] naming both values.
+pub fn check_johnson_factor_against_beta_integral() -> Result<f64, HertzRefusal> {
+    let derived = johnson_factor_from_beta_integral();
+    if !(derived.is_finite() && (JOHNSON_DURATION_FACTOR - derived).abs() <= JOHNSON_FACTOR_PRINT_HALF_UNIT) {
+        return Err(HertzRefusal::JohnsonFactorUnsupported { cited: JOHNSON_DURATION_FACTOR, derived });
+    }
+    Ok(derived)
+}
+
 /// The typed refusals of the contact checks: each names the value refused; [`From`] carries one into
 /// [`PhysicsError::Domain`] on the paths whose signature returns that error.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -152,6 +189,9 @@ pub enum HertzRefusal {
     DurationUnreadable { t_numeric_s: f64, t_johnson_s: f64 },
     /// The elastic duration is `rel` of the Johnson duration away, beyond [`JOHNSON_DURATION_REL_TOL`].
     DurationOffJohnson { rel: f64, t_johnson_s: f64 },
+    /// The cited duration factor differs from the independently computed beta integral by more than its print
+    /// rounding.
+    JohnsonFactorUnsupported { cited: f64, derived: f64 },
 }
 
 impl core::fmt::Display for HertzRefusal {
@@ -175,6 +215,9 @@ impl core::fmt::Display for HertzRefusal {
             }
             Self::DurationOffJohnson { rel, t_johnson_s } => {
                 write!(f, "hertz: duration rel={rel} exceeds {JOHNSON_DURATION_REL_TOL} of Johnson t={t_johnson_s}")
+            }
+            Self::JohnsonFactorUnsupported { cited, derived } => {
+                write!(f, "hertz: cited Johnson factor {cited} differs from the beta integral {derived}")
             }
         }
     }
@@ -710,13 +753,7 @@ pub fn admit_hertz_sphere_plane_impact(
     let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
     let t_johnson = johnson_hertz_contact_duration_s(params.mass_kg, params.v_in_m_s, n)?;
     let outcome = integrate_hertz_impact(params, modal, dt_s)?;
-    if !(outcome.johnson_duration_citation.contains("1985")
-        && outcome.johnson_duration_citation.contains("Absent"))
-    {
-        return Err(PhysicsError::Domain {
-            detail: "hertz: Johnson citation pin missing 1985/Absent".into(),
-        });
-    }
+    check_johnson_factor_against_beta_integral()?;
     if params.hunt_crossley_chi_s_per_m == 0.0 {
         check_duration_against_johnson(outcome.contact_duration_s, t_johnson)?;
     }
