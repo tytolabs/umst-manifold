@@ -1303,6 +1303,41 @@ fn kato_temple_closes_the_gap_above_the_last_pair_at_the_certified_sturm_shift()
             lo_rho - gap_term,
             "{case}: the gap ends at τ = {tau}"
         );
+        // Every pair, not only the last: the gap of pair i runs from the Weinstein upper bound of pair i − 1 (the
+        // shift σ = 0 below the first) to the Weinstein lower bound of pair i + 1 (τ above the last). The fields
+        // ρ, δ and η of each pair are public, so both ends and both bounds are recomputed here.
+        let weinstein: Vec<(f64, f64)> = sol
+            .pairs
+            .iter()
+            .map(|p| {
+                (
+                    p.lambda - p.residual - p.rounding,
+                    p.lambda + p.residual + p.rounding,
+                )
+            })
+            .collect();
+        for (i, p) in sol.pairs.iter().enumerate() {
+            let a = if i == 0 { 0.0 } else { weinstein[i - 1].1 };
+            let b = if i + 1 == wanted {
+                tau
+            } else {
+                weinstein[i + 1].0
+            };
+            let (lo_rho, hi_rho) = (p.lambda - p.rounding, p.lambda + p.rounding);
+            let d = p.residual + p.rounding;
+            assert!(a < lo_rho && hi_rho < b, "{case}, pair {i}: isolated");
+            assert_eq!(p.bound, EigenBound::KatoTemple, "{case}, pair {i}");
+            assert_eq!(
+                p.lower,
+                (lo_rho - d * d / (b - hi_rho)).max(weinstein[i].0),
+                "{case}, pair {i}: lower bound from the gap end {b}"
+            );
+            assert_eq!(
+                p.upper,
+                (hi_rho + d * d / (lo_rho - a)).min(weinstein[i].1),
+                "{case}, pair {i}: upper bound from the gap end {a}"
+            );
+        }
         // The interval is a true enclosure of the closed-form eigenvalue, and no eigenvalue was left out below τ.
         let exact = bar_exact(n_el, wanted);
         assert!(
