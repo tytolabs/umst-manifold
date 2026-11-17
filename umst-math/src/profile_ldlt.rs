@@ -240,9 +240,19 @@ impl SymmetricProfile {
     }
 
     /// `|x|ᵀ |A| |x|`, the magnitude that bounds the rounding error of a computed `xᵀ A x`.
-    #[must_use]
-    pub fn abs_quadratic(&self, x: &[f64]) -> f64 {
-        (0..self.n().min(x.len()))
+    ///
+    /// # Errors
+    /// [`ProfileRefuse::DimMismatch`] for a vector shorter or longer than the matrix (a sum over the rows both
+    /// have would be the magnitude of another vector); [`ProfileRefuse::NonFinite`] for a NaN or infinite entry
+    /// of `x` or a sum that overflows, since an infinite magnitude bounds nothing.
+    pub fn abs_quadratic(&self, x: &[f64]) -> Result<f64, ProfileRefuse> {
+        if x.len() != self.n() {
+            return Err(ProfileRefuse::DimMismatch);
+        }
+        if x.iter().any(|v| !v.is_finite()) {
+            return Err(ProfileRefuse::NonFinite);
+        }
+        let magnitude: f64 = (0..self.n())
             .map(|i| {
                 let f = self.first[i];
                 let row = &self.values[self.start[i]..=self.start[i] + (i - f)];
@@ -254,7 +264,12 @@ impl SymmetricProfile {
                 let diag = row[i - f].abs() * x[i].abs();
                 x[i].abs() * (diag + off + off)
             })
-            .sum()
+            .sum();
+        if magnitude.is_finite() {
+            Ok(magnitude)
+        } else {
+            Err(ProfileRefuse::NonFinite)
+        }
     }
 
     /// The widest stored row (profile bandwidth plus one); zero for a profile of no rows, the maximum over no

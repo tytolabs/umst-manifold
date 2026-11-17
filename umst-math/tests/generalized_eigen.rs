@@ -1215,7 +1215,7 @@ fn mass_norm_refuses_just_beyond_its_rounding_bound_and_admits_just_inside_it() 
             assert_eq!(inside.max_row_width(), w_max, "k = n + w_max, n = {n}");
             // Inside: admitted as the typed zero, and the admitted q obeys the stated bound −b ≤ q ≤ 0.
             let q_inside = -f64::from(edge - 1) * u * s * s;
-            let b_inside = gamma * inside.abs_quadratic(&w);
+            let b_inside = gamma * inside.abs_quadratic(&w).expect("|w|ᵀ|M||w|");
             let exact: f64 = w
                 .iter()
                 .zip(inside.mul(&w).expect("Mw"))
@@ -1234,7 +1234,7 @@ fn mass_norm_refuses_just_beyond_its_rounding_bound_and_admits_just_inside_it() 
             // Beyond: the exact wᵀMw is proved negative, so the refusal is typed; never a zero norm.
             let (beyond, w) = knife_edge(n, dense_rows, edge + 1, s);
             let q_beyond = -f64::from(edge + 1) * u * s * s;
-            let b_beyond = gamma * beyond.abs_quadratic(&w);
+            let b_beyond = gamma * beyond.abs_quadratic(&w).expect("|w|ᵀ|M||w|");
             assert!(q_beyond < -b_beyond, "n = {n}, s = {s}");
             assert_eq!(
                 mass_norm(&beyond, &w),
@@ -1461,5 +1461,83 @@ fn tridiagonal_ql_blocks_end_at_a_negligible_off_diagonal_or_at_the_last_row() {
     assert_eq!(
         tridiagonal_eigen(&[1.0, 2.0], &[]),
         Err(EigenRefuse::Profile(ProfileRefuse::DimMismatch))
+    );
+}
+
+// Rework 2, fourth item (coordinator): `abs_quadratic` refuses a vector of the wrong length, where it used to sum
+// over the rows the vector and the matrix both have.
+
+#[test]
+fn abs_quadratic_refuses_a_short_or_long_vector_and_a_magnitude_that_is_not_finite() {
+    // M = [[1, −2], [−2, 3]] and x = (1, −1): |x|ᵀ|M||x| = 1 + 2 + 2 + 3 = 8, where xᵀMx = 1 + 4 + 3 = 8 too;
+    // x = (1, 1) keeps the magnitude 8 while xᵀMx = 0. Scaling x scales it by the square.
+    let m = dense(2, &[1.0, -2.0, -2.0, 3.0]);
+    assert_eq!(m.abs_quadratic(&[1.0, -1.0]), Ok(8.0));
+    assert_eq!(m.abs_quadratic(&[1.0, 1.0]), Ok(8.0));
+    assert_eq!(m.abs_quadratic(&[-3.0, 3.0]), Ok(72.0));
+    assert_eq!(m.abs_quadratic(&[0.0, 0.0]), Ok(0.0));
+    assert_eq!(m.abs_quadratic(&[0.0, 2.0]), Ok(12.0));
+    // Short and long: before this rework these returned 1 (row 0 alone) and 8 (the third entry ignored).
+    assert_eq!(m.abs_quadratic(&[]), Err(ProfileRefuse::DimMismatch));
+    assert_eq!(m.abs_quadratic(&[1.0]), Err(ProfileRefuse::DimMismatch));
+    assert_eq!(
+        m.abs_quadratic(&[1.0, -1.0, 5.0]),
+        Err(ProfileRefuse::DimMismatch)
+    );
+    // The length is judged before the entries: a long vector with a NaN beyond the matrix is a length refusal.
+    assert_eq!(
+        m.abs_quadratic(&[1.0, -1.0, f64::NAN]),
+        Err(ProfileRefuse::DimMismatch)
+    );
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for at in 0..2 {
+            let mut x = [1.0, -1.0];
+            x[at] = bad;
+            assert_eq!(
+                m.abs_quadratic(&x),
+                Err(ProfileRefuse::NonFinite),
+                "{bad} at {at}"
+            );
+        }
+    }
+    // Finite entries whose magnitude overflows: an infinite bound would admit any negative quadratic form as
+    // zero within rounding, so it is refused here and by `mass_norm`, which reads it.
+    assert_eq!(
+        m.abs_quadratic(&[1e200, 1e200]),
+        Err(ProfileRefuse::NonFinite)
+    );
+    assert!(m
+        .abs_quadratic(&[1e150, 1e150])
+        .expect("finite")
+        .is_finite());
+    // The profile form (rows that do not reach column 0) sums the same entries as the dense form.
+    let (k, _) = bar(6, true);
+    let x: Vec<f64> = (0..k.n()).map(|i| (i as f64 * 0.7).cos()).collect();
+    let direct: f64 = (0..k.n())
+        .flat_map(|i| (0..k.n()).map(move |j| (i, j)))
+        .map(|(i, j)| x[i].abs() * k.get(i, j).abs() * x[j].abs())
+        .sum();
+    let got = k.abs_quadratic(&x).expect("magnitude");
+    assert!((got - direct).abs() <= 1e-13 * direct, "{got} vs {direct}");
+    assert_eq!(k.abs_quadratic(&x[1..]), Err(ProfileRefuse::DimMismatch));
+    // `mass_norm` carries the refusals of its magnitude: the wrong length through `mul`, the overflow through
+    // the bound. For M = [[1, 2], [2, 1]] and w = (c, −c) with c = 7e153, wᵀMw = −2c² = −9.8e307 is finite
+    // while |w|ᵀ|M||w| = 6c² = 2.94e308 overflows.
+    let indefinite = dense(2, &[1.0, 2.0, 2.0, 1.0]);
+    let c = 7e153;
+    let mw = indefinite.mul(&[c, -c]).expect("Mw");
+    let q = c * mw[0] + -c * mw[1];
+    assert!(q.is_finite() && q < 0.0, "precondition: q = {q}");
+    assert_eq!(
+        indefinite.abs_quadratic(&[c, -c]),
+        Err(ProfileRefuse::NonFinite)
+    );
+    assert_eq!(
+        mass_norm(&indefinite, &[c, -c, 0.0]),
+        Err(EigenRefuse::Profile(ProfileRefuse::DimMismatch))
+    );
+    assert_eq!(
+        mass_norm(&indefinite, &[c, -c]),
+        Err(EigenRefuse::Profile(ProfileRefuse::NonFinite))
     );
 }

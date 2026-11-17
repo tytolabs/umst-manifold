@@ -361,7 +361,7 @@ fn mass_norm_of(m: &SymmetricProfile, w: &[f64], mw: &[f64]) -> Result<MassNorm,
     if q > 0.0 {
         return Ok(MassNorm::Positive(q.sqrt()));
     }
-    let bound = rounding_gamma(w.len() + m.max_row_width())? * m.abs_quadratic(w);
+    let bound = rounding_gamma(w.len() + m.max_row_width())? * m.abs_quadratic(w)?;
     if q >= -bound {
         Ok(MassNorm::ZeroWithinRounding)
     } else {
@@ -678,7 +678,7 @@ fn rayleigh(
     let r = axpy(&kx, -rho, &mx);
     let delta = (mfac.inverse_norm_sq(&r)? / xmx).sqrt();
     let gamma = rounding_gamma(x.len() + pencil.k.max_row_width().max(pencil.m.max_row_width()))?;
-    let eta = gamma * (pencil.k.abs_quadratic(x) + rho.abs() * pencil.m.abs_quadratic(x)) / xmx;
+    let eta = gamma * (pencil.k.abs_quadratic(x)? + rho.abs() * pencil.m.abs_quadratic(x)?) / xmx;
     Ok((rho, delta, eta))
 }
 
