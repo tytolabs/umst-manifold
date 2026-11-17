@@ -17,7 +17,8 @@
 //! (`the_elastic_admit_refuses_a_duration_off_johnson`) and the tolerance cap
 //! (`a_tolerance_that_is_not_finite_and_positive_is_refused`); the final re-challenge, a re-strike past the plane that
 //! needs the reach margin and the kinetic part of the reach
-//! (`the_reach_margin_and_its_kinetic_part_hold_a_re_strike_past_the_plane`).
+//! (`the_reach_margin_and_its_kinetic_part_hold_a_re_strike_past_the_plane`); gap 9, the posture keeper carrying the
+//! Hertz surface's refusal (`a_refused_hertz_surface_makes_the_keeper_refuse`).
 //!
 //! Every input below is a **Policy** test value (a ball near the outdoor-ball mass, a polymer contact modulus and a
 //! face mode near 1 kHz), chosen to exercise the integrator, never a measured paddle.
@@ -522,4 +523,39 @@ fn the_reach_margin_and_its_kinetic_part_hold_a_re_strike_past_the_plane() {
     assert!(oracle.strain_reach_fires_before_recontact, "the strain-only reach is cleared before the re-strike");
     assert!(oracle.e_first < 0.2 && out.restitution - oracle.e_first > 0.5, "first e {}", oracle.e_first);
     assert!(check_energy_split(kinetic_in_of(elastic_ball()), &out, SPLIT_BOUND).is_ok());
+}
+
+/// Gap 9: the time-orchestration posture reads the Hertz keeper's result instead of discarding it. A refused surface
+/// (a NaN speed) reaches the keeper as the surface's own typed refusal, the clocks-landed facet is false with it, and
+/// a posture probe with that facet is refused by time_orchestration_refuse_overclaim; the production keeper admits and
+/// the posture it builds is honest.
+#[test]
+fn a_refused_hertz_surface_makes_the_keeper_refuse() {
+    use umst_manifold::physics::time_orchestration::{
+        time_orchestration_honest_posture_bundle, time_orchestration_posture_honest, time_orchestration_refuse_overclaim,
+    };
+    use umst_manifold::physics::{clocks_landed_with_hertz_keeper, hertz_contact_surface_keeper};
+    let refused_params = HertzImpactParams { v_in_m_s: f64::NAN, ..elastic_ball() };
+    let refused = hertz_contact_surface_keeper(refused_params);
+    let surface = hertz_sphere_plane_impact(refused_params, &[], 1e-7, 0.05).expect_err("NaN speed refused");
+    assert_eq!(refused.as_ref().expect_err("keeper refuses"), &surface, "the keeper carries the surface's refusal");
+    assert!(matches!(surface, PhysicsError::Domain { .. }));
+    assert!(!clocks_landed_with_hertz_keeper(true, &refused), "a refused surface leaves the clocks not landed");
+    let admitted = hertz_contact_surface_keeper(elastic_ball());
+    assert!(admitted.is_ok());
+    assert!(clocks_landed_with_hertz_keeper(true, &admitted));
+    assert!(!clocks_landed_with_hertz_keeper(false, &admitted));
+    // the production posture: its keeper admits, so the fence is honest; the same probe with the refused keeper's
+    // facet is refused
+    let probe = time_orchestration_honest_posture_bundle();
+    assert!(probe.clocks_landed && time_orchestration_posture_honest(&probe));
+    assert_eq!(time_orchestration_refuse_overclaim(&probe), Ok(()));
+    let refused_probe = umst_manifold::physics::time_orchestration::TimeOrchestrationPostureProbe {
+        clocks_landed: clocks_landed_with_hertz_keeper(true, &refused),
+        ..probe
+    };
+    assert_eq!(
+        time_orchestration_refuse_overclaim(&refused_probe),
+        Err("time_orchestration posture fence inconsistent")
+    );
 }

@@ -67,8 +67,8 @@ pub fn time_orchestration_honest_posture_bundle() -> TimeOrchestrationPosturePro
         physics_green: TIME_ORCHESTRATION_PHYSICS_GREEN,
         production_wired: TIME_ORCHESTRATION_PRODUCTION_WIRED,
         master: TIME_ORCHESTRATION_MASTER,
-        // `|` keeps clocks_landed stable while naming the Hertz keeper as a production reader.
-        clocks_landed: TIME_ORCHESTRATION_CLOCKS_LANDED || hertz_surface_ok,
+        // Landed only when the Hertz keeper admitted: its refusal makes the posture refuse (PB-B10).
+        clocks_landed: super::clocks_landed_with_hertz_keeper(TIME_ORCHESTRATION_CLOCKS_LANDED, &hertz_surface_ok),
         fast_physics_production_wired: TIME_ORCHESTRATION_FAST_PHYSICS_PRODUCTION_WIRED,
         honest_fence: TIME_ORCHESTRATION_HONEST_FENCE,
         posture_tag: TIME_ORCHESTRATION_POSTURE_TAG,

@@ -34,12 +34,30 @@ pub use hertz_contact::{HertzImpactOutcome, HertzImpactParams};
 pub mod modal_loss;
 pub use modal_loss::{ImpactBandEnergies, ImpactSoundBands, ImpactSoundMode, ModalLossRefusal};
 
+/// The crate-root Hertz sphere-plane surface as the time-orchestration posture reads it (PB-B10): the elastic admit of
+/// `params` at the keeper's step 1e-7 s and split tolerance 0.05 (**Policy** values of the suite), returned as the
+/// surface returns it, so a refusal keeps its type.
+///
+/// # Errors
+/// The surface's own [`PhysicsError`], unchanged.
+pub fn hertz_contact_surface_keeper(params: HertzImpactParams) -> Result<HertzImpactOutcome, PhysicsError> {
+    crate::hertz_sphere_plane_impact(params, &[], 1e-7, 0.05)
+}
+
+/// The clocks-landed facet of the time-orchestration posture with the Hertz keeper's result: landed only when the
+/// schedule constant holds and the keeper admitted, so a refused Hertz surface makes the posture refuse
+/// (`time_orchestration_refuse_overclaim` reads a clocks-not-landed probe as an inconsistent fence).
+#[must_use]
+pub fn clocks_landed_with_hertz_keeper(clocks_landed: bool, keeper: &Result<HertzImpactOutcome, PhysicsError>) -> bool {
+    clocks_landed && keeper.is_ok()
+}
+
 /// Production keeper for the crate-root Hertz sphere-plane surface (PB-B10).
 ///
 /// Private so the keeper itself is not a new unwired pub; [`time_orchestration`]
-/// calls it so the crate-root surface has a non-test reader beyond `lib.rs`.
-#[must_use]
-pub(crate) fn hertz_contact_surface_holds() -> bool {
+/// calls it so the crate-root surface has a non-test reader beyond `lib.rs`, and carries its result, a refusal
+/// included, into [`clocks_landed_with_hertz_keeper`].
+pub(crate) fn hertz_contact_surface_holds() -> Result<HertzImpactOutcome, PhysicsError> {
     // Type ascription (with `=`) so the wire gate counts HertzImpactParams as a reader;
     // a bare `HertzImpactParams { ... }` line matches the re-export-list refuse pattern.
     let params: HertzImpactParams = HertzImpactParams {
@@ -49,7 +67,7 @@ pub(crate) fn hertz_contact_surface_holds() -> bool {
         v_in_m_s: 2.0,
         hunt_crossley_chi_s_per_m: 0.0,
     };
-    crate::hertz_sphere_plane_impact(params, &[], 1e-7, 0.05).is_ok()
+    hertz_contact_surface_keeper(params)
 }
 pub mod operator;
 pub mod operators;
