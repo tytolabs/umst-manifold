@@ -558,4 +558,10 @@ fn a_refused_hertz_surface_makes_the_keeper_refuse() {
         time_orchestration_refuse_overclaim(&refused_probe),
         Err("time_orchestration posture fence inconsistent")
     );
+    // the production keeper admits, so `&&` and `||` at the posture line give the same bundle; the line itself is
+    // pinned structurally: it reads the composing function and never ors the keeper away
+    let posture_source = include_str!("../src/physics/time_orchestration.rs");
+    assert!(posture_source
+        .contains("clocks_landed: super::clocks_landed_with_hertz_keeper(TIME_ORCHESTRATION_CLOCKS_LANDED, &hertz_surface_ok),"));
+    assert!(!posture_source.contains("TIME_ORCHESTRATION_CLOCKS_LANDED ||"), "the keeper's refusal is ored away");
 }
