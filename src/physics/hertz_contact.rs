@@ -9,8 +9,7 @@
 //! *Contact Mechanics*, Cambridge University Press, 1985, Ch. 11 Impact; the
 //! numerical factor 2.94 is the elastic Hertz impact duration coefficient from
 //! the beta-function integral in that chapter. Exact print equation number is
-//! typed **Absent**: no cell of `workspace/ops/UMST_WORKLIST.json` supplies it (searched at the root's
-//! `refs/node0/head`, 17 November 2026), so it stays Absent until one is filed).
+//! typed **Absent**, owned by PB-B10-CONTACT, which holds the pin until the factor takes its Derived form).
 //!
 //! Hunt–Crossley damping: `F = n δ^{3/2} (1 + (3/2) χ δ̇)` while `δ > 0`. Its damping part is passive: with
 //! `c(δ) = (3/2) χ n δ^{3/2} ≥ 0` the dissipation potential `φ(δ̇) = ½ c δ̇²` is convex with `φ(0) = 0`, so the
@@ -48,7 +47,7 @@ pub const JOHNSON_DURATION_FACTOR: f64 = 2.94;
 pub const JOHNSON_1985_DURATION_CITATION: &str =
     "Johnson, K. L., Contact Mechanics, Cambridge Univ. Press, 1985, Ch. 11 (Impact); \
      duration factor 2.94 for elastic Hertz sphere impact (t_c = 2.94 δ_max / v_0). \
-     Print equation number: Absent (no worklist cell supplies it yet; worklist searched at node-0 head f12bca29f1)";
+     Print equation number: Absent (owned by PB-B10-CONTACT until the factor takes its Derived form)";
 
 /// Half of `x`: the ½ of every quadratic energy and quadratic potential of this module (**Definition**: a kinetic
 /// energy ½ m v², a strain energy ½ K q², a dissipation potential ½ c v²).
