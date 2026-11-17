@@ -589,3 +589,50 @@ fn the_cited_johnson_factor_agrees_with_the_beta_integral() {
     let coefficient = out.contact_duration_s * params.v_in_m_s / delta_max;
     assert!((coefficient - derived).abs() / derived <= JOHNSON_DURATION_REL_TOL, "integrated {coefficient}");
 }
+
+/// Haiku gap 3: the refusal stays a typed variant end to end. Each production path has a `_typed` form returning
+/// [`HertzRefusal`]; the PhysicsError form is exactly its conversion, so no refusal exists only as a string.
+#[test]
+fn the_refusals_stay_typed_end_to_end() {
+    use umst_manifold::physics::hertz_contact::{
+        admit_hertz_modal_impact_typed, admit_hertz_sphere_plane_impact_typed, energy_split_residual_typed,
+        hertz_stiffness_n_typed, integrate_hertz_impact_typed, integrate_hertz_modal_impact_typed,
+        johnson_hertz_contact_duration_s_typed,
+    };
+    let nan_speed = HertzImpactParams { v_in_m_s: f64::NAN, ..elastic_ball() };
+    let cases: Vec<(HertzRefusal, PhysicsError)> = vec![
+        (
+            admit_hertz_sphere_plane_impact_typed(nan_speed, &[], 1e-7, 0.05).expect_err("NaN speed"),
+            hertz_sphere_plane_impact(nan_speed, &[], 1e-7, 0.05).expect_err("NaN speed"),
+        ),
+        (
+            admit_hertz_sphere_plane_impact_typed(elastic_ball(), &[], 3e-5, 0.05).expect_err("e > 1"),
+            hertz_sphere_plane_impact(elastic_ball(), &[], 3e-5, 0.05).expect_err("e > 1"),
+        ),
+        (
+            admit_hertz_modal_impact_typed(damped_ball(), &face_modes(), 2e-8, 1e-6).expect_err("split open"),
+            admit_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8, 1e-6).expect_err("split open"),
+        ),
+        (
+            integrate_hertz_modal_impact_typed(damped_ball(), &[], 5e-9).expect_err("no modes"),
+            integrate_hertz_modal_impact(damped_ball(), &[], 5e-9).expect_err("no modes"),
+        ),
+        (
+            integrate_hertz_modal_impact_typed(damped_ball(), &face_modes(), 2e-5).expect_err("unresolved"),
+            integrate_hertz_modal_impact(damped_ball(), &face_modes(), 2e-5).expect_err("unresolved"),
+        ),
+    ];
+    for (typed, wrapped) in &cases {
+        assert_eq!(&PhysicsError::from(*typed), wrapped, "the PhysicsError form is the typed refusal's conversion");
+    }
+    assert!(matches!(cases[0].0, HertzRefusal::Input { what: "v_in", .. }), "{:?}", cases[0].0);
+    assert!(matches!(cases[1].0, HertzRefusal::RestitutionAboveOne { .. }), "{:?}", cases[1].0);
+    assert!(matches!(cases[2].0, HertzRefusal::SplitOpen { .. }), "{:?}", cases[2].0);
+    assert_eq!(cases[3].0, HertzRefusal::NoModes);
+    assert!(matches!(cases[4].0, HertzRefusal::ModalStepUnresolved { .. }), "{:?}", cases[4].0);
+    assert!(matches!(hertz_stiffness_n_typed(1e308, 1e4), Err(HertzRefusal::NonFinite { .. })));
+    assert!(matches!(hertz_stiffness_n_typed(f64::NAN, 0.037), Err(HertzRefusal::Input { what: "E*", .. })));
+    assert!(matches!(johnson_hertz_contact_duration_s_typed(0.045, 2.0, f64::INFINITY), Err(HertzRefusal::Input { what: "n", .. })));
+    let out = integrate_hertz_impact_typed(elastic_ball(), &[], 1e-7).expect("elastic");
+    assert!(matches!(energy_split_residual_typed(f64::NAN, &out), Err(HertzRefusal::SplitUnreadable { .. })));
+}

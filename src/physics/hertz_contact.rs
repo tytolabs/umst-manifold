@@ -64,34 +64,54 @@ fn half_square(coeff: f64, x: f64) -> f64 {
 /// Hertz contact stiffness `n = (4/3) E_star * sqrt(R)` [SI: N/m^{3/2}].
 #[must_use]
 pub fn hertz_stiffness_n(e_star_pa: f64, radius_m: f64) -> Result<f64, PhysicsError> {
-    if !(e_star_pa.is_finite() && e_star_pa > 0.0 && radius_m.is_finite() && radius_m > 0.0) {
-        return Err(PhysicsError::Domain {
-            detail: "hertz: E* and R must be finite and > 0".into(),
-        });
-    }
-    finite_positive((4.0 / 3.0) * e_star_pa * radius_m.sqrt(), "hertz: stiffness n = (4/3) E* sqrt(R)")
+    hertz_stiffness_n_typed(e_star_pa, radius_m).map_err(PhysicsError::from)
 }
 
-/// `x` when it is finite and positive, else a [`PhysicsError::Domain`] naming `what` (an overflow of a product of
+/// [`hertz_stiffness_n`] with its refusal as a typed [`HertzRefusal`].
+///
+/// # Errors
+/// [`HertzRefusal::Input`] for E* or R not finite and positive; [`HertzRefusal::NonFinite`] for an overflow.
+pub fn hertz_stiffness_n_typed(e_star_pa: f64, radius_m: f64) -> Result<f64, HertzRefusal> {
+    positive_input("E*", e_star_pa)?;
+    positive_input("R", radius_m)?;
+    finite_positive((4.0 / 3.0) * e_star_pa * radius_m.sqrt(), "stiffness n = (4/3) E* sqrt(R)")
+}
+
+/// `value` when finite and positive, else [`HertzRefusal::Input`] naming `what`.
+fn positive_input(what: &'static str, value: f64) -> Result<f64, HertzRefusal> {
+    if value.is_finite() && value > 0.0 {
+        Ok(value)
+    } else {
+        Err(HertzRefusal::Input { what, value })
+    }
+}
+
+/// `x` when it is finite and positive, else a [`HertzRefusal::NonFinite`] naming `what` (an overflow of a product of
 /// finite inputs is refused, never carried as `inf`).
-fn finite_positive(x: f64, what: &str) -> Result<f64, PhysicsError> {
+fn finite_positive(x: f64, what: &'static str) -> Result<f64, HertzRefusal> {
     if x.is_finite() && x > 0.0 {
         Ok(x)
     } else {
-        Err(PhysicsError::Domain { detail: format!("{what} = {x} is not finite and > 0") })
+        Err(HertzRefusal::NonFinite { what, value: x })
     }
 }
 
 /// Maximum elastic compression from energy balance (**Derived**).
 #[must_use]
 pub fn hertz_max_compression(mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, PhysicsError> {
-    if !(mass_kg.is_finite() && mass_kg > 0.0 && v_in_m_s.is_finite() && v_in_m_s > 0.0 && n.is_finite() && n > 0.0) {
-        return Err(PhysicsError::Domain {
-            detail: "hertz: m, v_in, n must be finite and > 0".into(),
-        });
-    }
+    hertz_max_compression_typed(mass_kg, v_in_m_s, n).map_err(PhysicsError::from)
+}
+
+/// [`hertz_max_compression`] with its refusal as a typed [`HertzRefusal`].
+///
+/// # Errors
+/// [`HertzRefusal::Input`] for m, v_in or n not finite and positive; [`HertzRefusal::NonFinite`] for an overflow.
+pub fn hertz_max_compression_typed(mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, HertzRefusal> {
+    positive_input("m", mass_kg)?;
+    positive_input("v_in", v_in_m_s)?;
+    positive_input("n", n)?;
     let kinetic = half_square(mass_kg, v_in_m_s);
-    finite_positive((5.0 * kinetic / (2.0 * n)).powf(0.4), "hertz: maximum compression")
+    finite_positive((5.0 * kinetic / (2.0 * n)).powf(0.4), "maximum compression")
 }
 
 /// Closed-form elastic Hertz contact duration (Johnson Ch. 11 factor).
@@ -101,8 +121,16 @@ pub fn johnson_hertz_contact_duration_s(
     v_in_m_s: f64,
     n: f64,
 ) -> Result<f64, PhysicsError> {
-    let delta_max = hertz_max_compression(mass_kg, v_in_m_s, n)?;
-    finite_positive(JOHNSON_DURATION_FACTOR * delta_max / v_in_m_s, "hertz: Johnson duration")
+    johnson_hertz_contact_duration_s_typed(mass_kg, v_in_m_s, n).map_err(PhysicsError::from)
+}
+
+/// [`johnson_hertz_contact_duration_s`] with its refusal as a typed [`HertzRefusal`].
+///
+/// # Errors
+/// As [`hertz_max_compression_typed`].
+pub fn johnson_hertz_contact_duration_s_typed(mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, HertzRefusal> {
+    let delta_max = hertz_max_compression_typed(mass_kg, v_in_m_s, n)?;
+    finite_positive(JOHNSON_DURATION_FACTOR * delta_max / v_in_m_s, "Johnson duration")
 }
 
 /// The stated relative bound on `|t_numeric − t_Johnson| / t_Johnson` for an elastic impact (**Policy**: the cell's
@@ -192,6 +220,29 @@ pub enum HertzRefusal {
     /// The cited duration factor differs from the independently computed beta integral by more than its print
     /// rounding.
     JohnsonFactorUnsupported { cited: f64, derived: f64 },
+    /// An input that is not finite or outside its domain (`what` names it: E*, R, m, v_in, n, dt, chi, a modal mass,
+    /// frequency, loss factor or shape).
+    Input { what: &'static str, value: f64 },
+    /// A product of admitted inputs that is not finite and positive (an overflow), never carried as `inf`.
+    NonFinite { what: &'static str, value: f64 },
+    /// The cartridge API refused a passive quadratic potential or its dissipation (`what` names which).
+    PotentialRefused { what: &'static str },
+    /// A dissipation rate that is not a finite non-negative power.
+    DissipationRate { rate: f64 },
+    /// A contact force that is not finite, or negative (a pulling contact).
+    ContactForce { force: f64 },
+    /// A modal impact with no mode (the rigid plane is `integrate_hertz_impact`).
+    NoModes,
+    /// `ω dt` above [`MODAL_STEP_RESOLUTION`]: the step does not resolve the mode.
+    ModalStepUnresolved { omega_dt: f64 },
+    /// The contact-exit interpolation fraction is outside [0, 1] or its denominator is not positive.
+    ExitInterpolation { frac: f64 },
+    /// The integrated time passed [`MAX_CONTACT_DURATION_S`].
+    DurationDiverged { t_s: f64 },
+    /// No final separation within [`MAX_CONTACT_STEPS`] steps.
+    NoFinalSeparation { steps: usize, contacts: usize },
+    /// The ball is still inbound when the impact closes.
+    StillInbound { v: f64 },
 }
 
 impl core::fmt::Display for HertzRefusal {
@@ -219,6 +270,22 @@ impl core::fmt::Display for HertzRefusal {
             Self::JohnsonFactorUnsupported { cited, derived } => {
                 write!(f, "hertz: cited Johnson factor {cited} differs from the beta integral {derived}")
             }
+            Self::Input { what, value } => write!(f, "hertz: input {what} = {value} is not finite or outside its domain"),
+            Self::NonFinite { what, value } => write!(f, "hertz: {what} = {value} is not finite and > 0"),
+            Self::PotentialRefused { what } => write!(f, "hertz: the passive potential of {what} was refused"),
+            Self::DissipationRate { rate } => write!(f, "hertz: dissipation rate {rate} is not a finite non-negative power"),
+            Self::ContactForce { force } => write!(f, "hertz: contact force f={force} is not finite and >= 0"),
+            Self::NoModes => write!(f, "hertz: a modal impact names at least one mode; a rigid plane is integrate_hertz_impact"),
+            Self::ModalStepUnresolved { omega_dt } => write!(
+                f,
+                "hertz: modal step ω dt = {omega_dt} exceeds {MODAL_STEP_RESOLUTION}: the step does not resolve the mode"
+            ),
+            Self::ExitInterpolation { frac } => write!(f, "hertz: exit fraction frac={frac} outside [0,1] refused"),
+            Self::DurationDiverged { t_s } => write!(f, "hertz: contact duration diverged at {t_s} s"),
+            Self::NoFinalSeparation { steps, contacts } => {
+                write!(f, "hertz: no final separation within {steps} steps ({contacts} contacts)")
+            }
+            Self::StillInbound { v } => write!(f, "hertz: still-inbound v={v} at contact exit refused"),
         }
     }
 }
@@ -305,17 +372,13 @@ impl ContactMode {
     /// # Errors
     /// [`PhysicsError::Domain`] naming the input that fails.
     pub fn new(modal_mass_kg: f64, omega_rad_s: f64, eta: f64, shape_at_contact: f64) -> Result<Self, PhysicsError> {
-        if !(modal_mass_kg.is_finite() && modal_mass_kg > 0.0) {
-            return Err(PhysicsError::Domain { detail: format!("hertz: modal mass {modal_mass_kg} must be finite and > 0") });
-        }
-        if !(omega_rad_s.is_finite() && omega_rad_s > 0.0) {
-            return Err(PhysicsError::Domain { detail: format!("hertz: modal frequency {omega_rad_s} must be finite and > 0") });
-        }
+        positive_input("modal mass", modal_mass_kg)?;
+        positive_input("modal frequency", omega_rad_s)?;
         if !(eta.is_finite() && eta >= 0.0) {
-            return Err(PhysicsError::Domain { detail: format!("hertz: modal loss factor {eta} must be finite and >= 0") });
+            return Err(HertzRefusal::Input { what: "modal loss factor", value: eta }.into());
         }
         if !shape_at_contact.is_finite() {
-            return Err(PhysicsError::Domain { detail: "hertz: mode shape at contact must be finite".into() });
+            return Err(HertzRefusal::Input { what: "mode shape at contact", value: shape_at_contact }.into());
         }
         Ok(Self { modal_mass_kg, omega_rad_s, eta, shape_at_contact })
     }
@@ -420,21 +483,26 @@ pub fn refuse_restitution_above_one(e: f64) -> Result<(), PhysicsError> {
 /// # Errors
 /// [`PhysicsError::Domain`] for a non-finite or negative rate (a negative χ or stiffness), never clamped.
 pub fn hunt_crossley_dissipation_rate(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, PhysicsError> {
+    hunt_crossley_dissipation_rate_typed(n, delta, v, chi).map_err(PhysicsError::from)
+}
+
+/// [`hunt_crossley_dissipation_rate`] with its refusal as a typed [`HertzRefusal`].
+///
+/// # Errors
+/// [`HertzRefusal::PotentialRefused`] or [`HertzRefusal::DissipationRate`].
+pub fn hunt_crossley_dissipation_rate_typed(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, HertzRefusal> {
     if delta <= 0.0 {
         return Ok(0.0);
     }
     let c = hunt_crossley_damping_coefficient(hertz_elastic_force(n, delta), chi);
     // φ(v) = ½ c v² as the API's passive quadratic on one rate; its dissipation g·v at v is c v²
-    let phi = PassivePhi::quad(1, &[half_of(c)]).map_err(|e| PhysicsError::Domain {
-        detail: format!("hertz: Hunt–Crossley potential refused: {e}"),
-    })?;
-    let rate = phi.dissipation(&[v]).map_err(|e| PhysicsError::Domain {
-        detail: format!("hertz: Hunt–Crossley dissipation refused: {e}"),
-    })?;
+    let phi = PassivePhi::quad(1, &[half_of(c)])
+        .map_err(|_| HertzRefusal::PotentialRefused { what: "Hunt–Crossley potential" })?;
+    let rate = phi
+        .dissipation(&[v])
+        .map_err(|_| HertzRefusal::PotentialRefused { what: "Hunt–Crossley dissipation" })?;
     if !(rate.is_finite() && rate >= 0.0) {
-        return Err(PhysicsError::Domain {
-            detail: format!("hertz: Hunt–Crossley dissipation rate {rate} is not a finite non-negative power"),
-        });
+        return Err(HertzRefusal::DissipationRate { rate });
     }
     Ok(rate)
 }
@@ -450,21 +518,14 @@ fn hunt_crossley_damping_coefficient(elastic_force: f64, chi: f64) -> f64 {
     1.5 * chi * elastic_force
 }
 
-fn contact_force(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, PhysicsError> {
+fn contact_force(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, HertzRefusal> {
     if delta <= 0.0 {
         return Ok(0.0);
     }
     let f_el = hertz_elastic_force(n, delta);
     let f = f_el + hunt_crossley_damping_coefficient(f_el, chi) * v;
-    if !f.is_finite() {
-        return Err(PhysicsError::Domain {
-            detail: "hertz: non-finite contact force".into(),
-        });
-    }
-    if f < 0.0 {
-        return Err(PhysicsError::Domain {
-            detail: format!("hertz: compressive contact force f={f} < 0 refused"),
-        });
+    if !(f.is_finite() && f >= 0.0) {
+        return Err(HertzRefusal::ContactForce { force: f });
     }
     Ok(f)
 }
@@ -477,6 +538,18 @@ pub fn integrate_hertz_impact(
     modal: &[ImpactSoundMode],
     dt_s: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    integrate_hertz_impact_typed(params, modal, dt_s).map_err(PhysicsError::from)
+}
+
+/// [`integrate_hertz_impact`] with its refusal as a typed [`HertzRefusal`].
+///
+/// # Errors
+/// Every refusal of the integrator, typed.
+pub fn integrate_hertz_impact_typed(
+    params: HertzImpactParams,
+    modal: &[ImpactSoundMode],
+    dt_s: f64,
+) -> Result<HertzImpactOutcome, HertzRefusal> {
     let outcome = integrate_contact(params, &[], dt_s)?;
     Ok(HertzImpactOutcome { modal: ModalEnergy::NotCoupled { modes: modal.len() }, ..outcome })
 }
@@ -491,48 +564,42 @@ pub fn integrate_hertz_modal_impact(
     modes: &[ContactMode],
     dt_s: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    integrate_hertz_modal_impact_typed(params, modes, dt_s).map_err(PhysicsError::from)
+}
+
+/// [`integrate_hertz_modal_impact`] with its refusal as a typed [`HertzRefusal`].
+///
+/// # Errors
+/// [`HertzRefusal::NoModes`] and every refusal of the integrator, typed.
+pub fn integrate_hertz_modal_impact_typed(
+    params: HertzImpactParams,
+    modes: &[ContactMode],
+    dt_s: f64,
+) -> Result<HertzImpactOutcome, HertzRefusal> {
     if modes.is_empty() {
-        return Err(PhysicsError::Domain {
-            detail: "hertz: a modal impact names at least one mode; a rigid plane is integrate_hertz_impact".into(),
-        });
+        return Err(HertzRefusal::NoModes);
     }
     integrate_contact(params, modes, dt_s)
 }
 
 /// The one contact integrator: the ball, the Hertz / Hunt–Crossley contact and the modes `modes` (none for a rigid
 /// plane, whose outcome callers retag).
-fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64) -> Result<HertzImpactOutcome, PhysicsError> {
-    let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
-    if !(params.mass_kg.is_finite()
-        && params.mass_kg > 0.0
-        && params.v_in_m_s.is_finite()
-        && params.v_in_m_s > 0.0
-        && dt_s > 0.0
-        && dt_s.is_finite())
-    {
-        return Err(PhysicsError::Domain {
-            detail: "hertz: mass, v_in, dt must be finite and > 0".into(),
-        });
-    }
+fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64) -> Result<HertzImpactOutcome, HertzRefusal> {
+    let n = hertz_stiffness_n_typed(params.e_star_pa, params.radius_m)?;
+    positive_input("m", params.mass_kg)?;
+    positive_input("v_in", params.v_in_m_s)?;
+    positive_input("dt", dt_s)?;
     if !(params.hunt_crossley_chi_s_per_m.is_finite() && params.hunt_crossley_chi_s_per_m >= 0.0) {
-        return Err(PhysicsError::Domain {
-            detail: "hertz: Hunt–Crossley χ must be finite and ≥ 0".into(),
-        });
+        return Err(HertzRefusal::Input { what: "chi", value: params.hunt_crossley_chi_s_per_m });
     }
     if let Some(omega_dt) = modes.iter().map(|m| m.omega_rad_s * dt_s).find(|w| *w > MODAL_STEP_RESOLUTION) {
-        return Err(PhysicsError::Domain {
-            detail: format!(
-                "hertz: modal step ω dt = {omega_dt} exceeds {MODAL_STEP_RESOLUTION}: the step does not resolve the mode"
-            ),
-        });
+        return Err(HertzRefusal::ModalStepUnresolved { omega_dt });
     }
     // each modal damper as the API's passive quadratic φ(q̇) = ½ c_k q̇², built once
     let dampers = modes
         .iter()
         .map(|m| {
-            PassivePhi::quad(1, &[half_of(m.damping())]).map_err(|e| PhysicsError::Domain {
-                detail: format!("hertz: modal damper refused: {e}"),
-            })
+            PassivePhi::quad(1, &[half_of(m.damping())]).map_err(|_| HertzRefusal::PotentialRefused { what: "modal damper" })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -570,11 +637,11 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
         let delta_dot = v - surface(&q_dot);
         let f = contact_force(n, delta, delta_dot, chi)?;
         // the damping force opposes the compression rate on both legs, so its work is c(δ) δ̇² dt in and out
-        work_damp += hunt_crossley_dissipation_rate(n, delta, delta_dot, chi)? * dt_s;
+        work_damp += hunt_crossley_dissipation_rate_typed(n, delta, delta_dot, chi)? * dt_s;
         for (k, mode) in modes.iter().enumerate() {
-            let rate = dampers[k].dissipation(&[q_dot[k]]).map_err(|e| PhysicsError::Domain {
-                detail: format!("hertz: modal dissipation refused: {e}"),
-            })?;
+            let rate = dampers[k]
+                .dissipation(&[q_dot[k]])
+                .map_err(|_| HertzRefusal::PotentialRefused { what: "modal dissipation" })?;
             work_modal += rate * dt_s;
             let a_k = (mode.shape_at_contact * f - mode.damping() * q_dot[k] - mode.stiffness() * q[k]) / mode.modal_mass_kg;
             q_dot[k] += a_k * dt_s;
@@ -588,15 +655,11 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
         if in_contact && delta > 0.0 && delta_next <= 0.0 {
             let denom = delta - delta_next;
             if !(denom > 0.0) {
-                return Err(PhysicsError::Domain {
-                    detail: "hertz: contact exit interpolation denom non-positive".into(),
-                });
+                return Err(HertzRefusal::ExitInterpolation { frac: f64::NAN });
             }
             let frac = delta / denom;
             if !(frac >= 0.0 && frac <= 1.0) {
-                return Err(PhysicsError::Domain {
-                    detail: format!("hertz: exit fraction frac={frac} outside [0,1] refused"),
-                });
+                return Err(HertzRefusal::ExitInterpolation { frac });
             }
             last_separation_s = t - dt_s * (1.0 - frac);
             in_contact = false;
@@ -613,24 +676,16 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
         }
         delta = delta_next;
         if t > MAX_CONTACT_DURATION_S {
-            return Err(PhysicsError::Domain {
-                detail: "hertz: contact duration diverged".into(),
-            });
+            return Err(HertzRefusal::DurationDiverged { t_s: t });
         }
     }
     if !separated {
-        return Err(PhysicsError::Domain {
-            detail: format!(
-                "hertz: no final separation within {max_steps} steps of {dt_s} s ({contacts} contacts, in contact {in_contact})"
-            ),
-        });
+        return Err(HertzRefusal::NoFinalSeparation { steps: max_steps, contacts });
     }
 
     // At separation the integrated velocity has reversed sign; outbound speed is -v.
     if v > 0.0 {
-        return Err(PhysicsError::Domain {
-            detail: format!("hertz: still-inbound v={v} at contact exit refused"),
-        });
+        return Err(HertzRefusal::StillInbound { v });
     }
     let v_out = -v;
     let e = check_restitution(v_out / params.v_in_m_s)?;
@@ -661,15 +716,21 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
 /// # Errors
 /// [`PhysicsError::Domain`] for a kinetic energy in that is not finite and positive, or a non-finite sum.
 pub fn energy_split_residual(kinetic_in_j: f64, outcome: &HertzImpactOutcome) -> Result<f64, PhysicsError> {
+    energy_split_residual_typed(kinetic_in_j, outcome).map_err(PhysicsError::from)
+}
+
+/// [`energy_split_residual`] with its refusal as a typed [`HertzRefusal`].
+///
+/// # Errors
+/// [`HertzRefusal::SplitUnreadable`].
+pub fn energy_split_residual_typed(kinetic_in_j: f64, outcome: &HertzImpactOutcome) -> Result<f64, HertzRefusal> {
     let sum = match outcome.modal.taken_j() {
         // a rigid plane: the split has two terms
         None => outcome.kinetic_out_j + outcome.dissipated_j,
         Some(modal) => outcome.kinetic_out_j + outcome.dissipated_j + modal,
     };
     if !(kinetic_in_j.is_finite() && kinetic_in_j > 0.0 && sum.is_finite()) {
-        return Err(PhysicsError::Domain {
-            detail: format!("hertz: energy split unreadable (kinetic in {kinetic_in_j}, out plus dissipated {sum})"),
-        });
+        return Err(HertzRefusal::SplitUnreadable { kinetic_in_j, sum_j: sum });
     }
     Ok((sum - kinetic_in_j) / kinetic_in_j)
 }
@@ -691,10 +752,7 @@ pub fn check_energy_split(kinetic_in_j: f64, outcome: &HertzImpactOutcome, rel_t
     if let Some(&(term, value_j)) = terms.iter().find(|(_, v)| !(v.is_finite() && *v >= 0.0)) {
         return Err(HertzRefusal::SplitTerm { term, value_j });
     }
-    let residual = energy_split_residual(kinetic_in_j, outcome).map_err(|_| HertzRefusal::SplitUnreadable {
-        kinetic_in_j,
-        sum_j: terms.iter().map(|(_, v)| v).sum(),
-    })?;
+    let residual = energy_split_residual_typed(kinetic_in_j, outcome)?;
     if residual.abs() > rel_tol {
         return Err(HertzRefusal::SplitOpen { residual, rel_tol });
     }
@@ -720,8 +778,21 @@ pub fn admit_hertz_modal_impact(
     dt_s: f64,
     energy_rel_tol: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    admit_hertz_modal_impact_typed(params, modes, dt_s, energy_rel_tol).map_err(PhysicsError::from)
+}
+
+/// [`admit_hertz_modal_impact`] with its refusal as a typed [`HertzRefusal`], end to end.
+///
+/// # Errors
+/// Every refusal of the tolerance, the integrator and the split, typed.
+pub fn admit_hertz_modal_impact_typed(
+    params: HertzImpactParams,
+    modes: &[ContactMode],
+    dt_s: f64,
+    energy_rel_tol: f64,
+) -> Result<HertzImpactOutcome, HertzRefusal> {
     check_rel_tol(energy_rel_tol)?;
-    let outcome = integrate_hertz_modal_impact(params, modes, dt_s)?;
+    let outcome = integrate_hertz_modal_impact_typed(params, modes, dt_s)?;
     admit_energy_split(params, outcome, energy_rel_tol)
 }
 
@@ -730,7 +801,7 @@ fn admit_energy_split(
     params: HertzImpactParams,
     outcome: HertzImpactOutcome,
     energy_rel_tol: f64,
-) -> Result<HertzImpactOutcome, PhysicsError> {
+) -> Result<HertzImpactOutcome, HertzRefusal> {
     let kinetic_in = half_square(params.mass_kg, params.v_in_m_s);
     check_energy_split(kinetic_in, &outcome, energy_rel_tol)?;
     Ok(outcome)
@@ -749,10 +820,23 @@ pub fn admit_hertz_sphere_plane_impact(
     dt_s: f64,
     energy_rel_tol: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    admit_hertz_sphere_plane_impact_typed(params, modal, dt_s, energy_rel_tol).map_err(PhysicsError::from)
+}
+
+/// [`admit_hertz_sphere_plane_impact`] with its refusal as a typed [`HertzRefusal`], end to end.
+///
+/// # Errors
+/// Every refusal of the tolerance, the Johnson checks, the integrator and the split, typed.
+pub fn admit_hertz_sphere_plane_impact_typed(
+    params: HertzImpactParams,
+    modal: &[ImpactSoundMode],
+    dt_s: f64,
+    energy_rel_tol: f64,
+) -> Result<HertzImpactOutcome, HertzRefusal> {
     check_rel_tol(energy_rel_tol)?;
-    let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
-    let t_johnson = johnson_hertz_contact_duration_s(params.mass_kg, params.v_in_m_s, n)?;
-    let outcome = integrate_hertz_impact(params, modal, dt_s)?;
+    let n = hertz_stiffness_n_typed(params.e_star_pa, params.radius_m)?;
+    let t_johnson = johnson_hertz_contact_duration_s_typed(params.mass_kg, params.v_in_m_s, n)?;
+    let outcome = integrate_hertz_impact_typed(params, modal, dt_s)?;
     check_johnson_factor_against_beta_integral()?;
     if params.hunt_crossley_chi_s_per_m == 0.0 {
         check_duration_against_johnson(outcome.contact_duration_s, t_johnson)?;
