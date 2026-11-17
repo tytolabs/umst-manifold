@@ -9,7 +9,8 @@
 //! *Contact Mechanics*, Cambridge University Press, 1985, Ch. 11 Impact; the
 //! numerical factor 2.94 is the elastic Hertz impact duration coefficient from
 //! the beta-function integral in that chapter. Exact print equation number is
-//! typed **Absent** until the book is consulted at the operator desk).
+//! typed **Absent**: no cell of `workspace/ops/UMST_WORKLIST.json` supplies it (searched at the root's
+//! `refs/node0/head`, 17 November 2026), so it stays Absent until one is filed).
 //!
 //! Hunt–Crossley damping: `F = n δ^{3/2} (1 + (3/2) χ δ̇)` while `δ > 0`. Its damping part is passive: with
 //! `c(δ) = (3/2) χ n δ^{3/2} ≥ 0` the dissipation potential `φ(δ̇) = ½ c δ̇²` is convex with `φ(0) = 0`, so the
@@ -64,19 +65,29 @@ pub fn hertz_stiffness_n(e_star_pa: f64, radius_m: f64) -> Result<f64, PhysicsEr
             detail: "hertz: E* and R must be finite and > 0".into(),
         });
     }
-    Ok((4.0 / 3.0) * e_star_pa * radius_m.sqrt())
+    finite_positive((4.0 / 3.0) * e_star_pa * radius_m.sqrt(), "hertz: stiffness n = (4/3) E* sqrt(R)")
+}
+
+/// `x` when it is finite and positive, else a [`PhysicsError::Domain`] naming `what` (an overflow of a product of
+/// finite inputs is refused, never carried as `inf`).
+fn finite_positive(x: f64, what: &str) -> Result<f64, PhysicsError> {
+    if x.is_finite() && x > 0.0 {
+        Ok(x)
+    } else {
+        Err(PhysicsError::Domain { detail: format!("{what} = {x} is not finite and > 0") })
+    }
 }
 
 /// Maximum elastic compression from energy balance (**Derived**).
 #[must_use]
 pub fn hertz_max_compression(mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, PhysicsError> {
-    if !(mass_kg.is_finite() && mass_kg > 0.0 && v_in_m_s.is_finite() && v_in_m_s > 0.0 && n > 0.0) {
+    if !(mass_kg.is_finite() && mass_kg > 0.0 && v_in_m_s.is_finite() && v_in_m_s > 0.0 && n.is_finite() && n > 0.0) {
         return Err(PhysicsError::Domain {
             detail: "hertz: m, v_in, n must be finite and > 0".into(),
         });
     }
     let kinetic = half_square(mass_kg, v_in_m_s);
-    Ok((5.0 * kinetic / (2.0 * n)).powf(0.4))
+    finite_positive((5.0 * kinetic / (2.0 * n)).powf(0.4), "hertz: maximum compression")
 }
 
 /// Closed-form elastic Hertz contact duration (Johnson Ch. 11 factor).
@@ -87,7 +98,97 @@ pub fn johnson_hertz_contact_duration_s(
     n: f64,
 ) -> Result<f64, PhysicsError> {
     let delta_max = hertz_max_compression(mass_kg, v_in_m_s, n)?;
-    Ok(JOHNSON_DURATION_FACTOR * delta_max / v_in_m_s)
+    finite_positive(JOHNSON_DURATION_FACTOR * delta_max / v_in_m_s, "hertz: Johnson duration")
+}
+
+/// The stated relative bound on `|t_numeric − t_Johnson| / t_Johnson` for an elastic impact (**Policy**: the cell's
+/// acceptance, "the numerically integrated contact duration lies within 2 % of the closed-form duration").
+pub const JOHNSON_DURATION_REL_TOL: f64 = 0.02;
+
+/// The relative distance of an integrated elastic contact duration from the Johnson closed form, admitted only within
+/// [`JOHNSON_DURATION_REL_TOL`].
+///
+/// # Errors
+/// [`HertzRefusal::DurationUnreadable`] for a duration that is not finite and positive;
+/// [`HertzRefusal::DurationOffJohnson`] beyond the bound.
+pub fn check_duration_against_johnson(t_numeric_s: f64, t_johnson_s: f64) -> Result<f64, HertzRefusal> {
+    if !(t_numeric_s.is_finite() && t_numeric_s > 0.0 && t_johnson_s.is_finite() && t_johnson_s > 0.0) {
+        return Err(HertzRefusal::DurationUnreadable { t_numeric_s, t_johnson_s });
+    }
+    let rel = (t_numeric_s - t_johnson_s).abs() / t_johnson_s;
+    if rel > JOHNSON_DURATION_REL_TOL {
+        return Err(HertzRefusal::DurationOffJohnson { rel, t_johnson_s });
+    }
+    Ok(rel)
+}
+
+/// The typed refusals of the contact checks: each names the value refused; [`From`] carries one into
+/// [`PhysicsError::Domain`] on the paths whose signature returns that error.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HertzRefusal {
+    /// A relative tolerance that is NaN, infinite, zero or negative: no tolerance at all, never an admit.
+    Tolerance { rel_tol: f64 },
+    /// A restitution coefficient that is NaN or infinite.
+    RestitutionNonFinite { e: f64 },
+    /// A negative restitution coefficient (the outgoing speed is a magnitude).
+    RestitutionNegative { e: f64 },
+    /// `e > 1 + RESTITUTION_ABOVE_ONE_BOUND`: the impact would create kinetic energy (the passive `transition` case of
+    /// SecondLaw refuses it).
+    RestitutionAboveOne { e: f64 },
+    /// A term of the energy split (kinetic out, contact dissipated, modal stored or modal dissipated) that is negative
+    /// or not finite: a negative dissipation is an active contact, never a term of a passive split.
+    SplitTerm { term: &'static str, value_j: f64 },
+    /// The split residual could not be read (kinetic in not finite and positive, or a non-finite sum).
+    SplitUnreadable { kinetic_in_j: f64, sum_j: f64 },
+    /// The split does not close: `residual` (negative a shortfall, positive a surplus) exceeds `rel_tol` in magnitude.
+    SplitOpen { residual: f64, rel_tol: f64 },
+    /// An integrated or closed-form duration that is not finite and positive.
+    DurationUnreadable { t_numeric_s: f64, t_johnson_s: f64 },
+    /// The elastic duration is `rel` of the Johnson duration away, beyond [`JOHNSON_DURATION_REL_TOL`].
+    DurationOffJohnson { rel: f64, t_johnson_s: f64 },
+}
+
+impl core::fmt::Display for HertzRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::Tolerance { rel_tol } => write!(f, "hertz: tolerance {rel_tol} is not finite and > 0"),
+            Self::RestitutionNonFinite { e } => write!(f, "hertz: restitution e={e} must be finite"),
+            Self::RestitutionNegative { e } => write!(f, "hertz: restitution e={e} < 0 refused"),
+            Self::RestitutionAboveOne { e } => write!(f, "hertz: restitution e={e} > 1 refused (passive transition)"),
+            Self::SplitTerm { term, value_j } => write!(f, "hertz: energy split term {term} = {value_j} J is not finite and >= 0"),
+            Self::SplitUnreadable { kinetic_in_j, sum_j } => {
+                write!(f, "hertz: energy split unreadable (kinetic in {kinetic_in_j}, out plus dissipated {sum_j})")
+            }
+            Self::SplitOpen { residual, rel_tol } => write!(
+                f,
+                "hertz: energy split does not close: out plus dissipated plus modal differs from kinetic in by {residual} of it (tolerance {rel_tol})"
+            ),
+            Self::DurationUnreadable { t_numeric_s, t_johnson_s } => {
+                write!(f, "hertz: duration {t_numeric_s} s or Johnson duration {t_johnson_s} s is not finite and > 0")
+            }
+            Self::DurationOffJohnson { rel, t_johnson_s } => {
+                write!(f, "hertz: duration rel={rel} exceeds {JOHNSON_DURATION_REL_TOL} of Johnson t={t_johnson_s}")
+            }
+        }
+    }
+}
+
+impl From<HertzRefusal> for PhysicsError {
+    fn from(refusal: HertzRefusal) -> Self {
+        PhysicsError::Domain { detail: refusal.to_string() }
+    }
+}
+
+/// A relative tolerance, admitted only when finite and positive.
+///
+/// # Errors
+/// [`HertzRefusal::Tolerance`] for NaN, ±inf, zero or a negative value.
+pub fn check_rel_tol(rel_tol: f64) -> Result<f64, HertzRefusal> {
+    if rel_tol.is_finite() && rel_tol > 0.0 {
+        Ok(rel_tol)
+    } else {
+        Err(HertzRefusal::Tolerance { rel_tol })
+    }
 }
 
 /// Parameters for a sphere-on-plane impact integration.
@@ -194,23 +295,48 @@ pub struct HertzImpactOutcome {
     pub johnson_duration_citation: &'static str,
 }
 
-/// Stated numerical bound above which `e` is admitted as “greater than one”.
+/// The stated numerical bound on `e − 1` (**Policy**): an `e` above `1 + RESTITUTION_ABOVE_ONE_BOUND` is refused as
+/// creating energy. Reason: the semi-implicit Euler exit of an elastic impact overshoots `e = 1` at first order in
+/// `dt`; at `dt = 1e-7 s` on the suite's ball it reads `e = 1.000000000098` (excess ~1e-10, admitted), at
+/// `dt = 3e-5 s` it reads `e = 1.00198` (excess ~2e-3, refused). The bound sits one order above the first and six
+/// below the second; it is a tolerance of the integrator, not a physical constant.
 pub const RESTITUTION_ABOVE_ONE_BOUND: f64 = 1e-9;
 
-/// Refuse restitution strictly greater than one (typed; no f64 clamp-as-admit).
-#[must_use]
-pub fn refuse_restitution_above_one(e: f64) -> Result<(), PhysicsError> {
+/// The compression seeded at first touch [m] (**Policy**): the ball starts `INITIAL_COMPRESSION_M` into the body so
+/// the first force is read inside the contact. Bound: its Hertz energy `(2/5) n δ^{5/2}` is below 1e-35 J for any
+/// `n < 1e10` N/m^{3/2}, over thirty orders below the incident kinetic energy of the suite.
+pub const INITIAL_COMPRESSION_M: f64 = 1e-18;
+
+/// The step cap of the contact integrator (**Policy**: a compute budget; an impact not separated within it is
+/// refused, never truncated into an outcome).
+pub const MAX_CONTACT_STEPS: usize = 2_000_000;
+
+/// The contact-time cap [s] (**Policy**: a divergence guard; an integrated contact longer than it is refused).
+pub const MAX_CONTACT_DURATION_S: f64 = 10.0;
+
+/// A restitution coefficient admitted only when finite, non-negative and at most `1 + RESTITUTION_ABOVE_ONE_BOUND`.
+///
+/// # Errors
+/// [`HertzRefusal::RestitutionNonFinite`], [`HertzRefusal::RestitutionNegative`] or
+/// [`HertzRefusal::RestitutionAboveOne`].
+pub fn check_restitution(e: f64) -> Result<f64, HertzRefusal> {
     if !e.is_finite() {
-        return Err(PhysicsError::Domain {
-            detail: "hertz: restitution must be finite".into(),
-        });
+        return Err(HertzRefusal::RestitutionNonFinite { e });
+    }
+    if e < 0.0 {
+        return Err(HertzRefusal::RestitutionNegative { e });
     }
     if e > 1.0 + RESTITUTION_ABOVE_ONE_BOUND {
-        return Err(PhysicsError::Domain {
-            detail: format!("hertz: restitution e={e} > 1 refused (passive transition)"),
-        });
+        return Err(HertzRefusal::RestitutionAboveOne { e });
     }
-    Ok(())
+    Ok(e)
+}
+
+/// Refuse restitution strictly greater than one (typed; no f64 clamp-as-admit); [`check_restitution`] as a
+/// [`PhysicsError`].
+#[must_use]
+pub fn refuse_restitution_above_one(e: f64) -> Result<(), PhysicsError> {
+    check_restitution(e).map(|_| ()).map_err(PhysicsError::from)
 }
 
 /// The Hunt–Crossley dissipation rate `c(δ) v²` [W] with `c(δ) = (3/2) χ n δ^{3/2}` at compression `delta` and
@@ -303,7 +429,13 @@ pub fn integrate_hertz_modal_impact(
 /// plane, whose outcome callers retag).
 fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64) -> Result<HertzImpactOutcome, PhysicsError> {
     let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
-    if !(params.mass_kg > 0.0 && params.v_in_m_s > 0.0 && dt_s > 0.0 && dt_s.is_finite()) {
+    if !(params.mass_kg.is_finite()
+        && params.mass_kg > 0.0
+        && params.v_in_m_s.is_finite()
+        && params.v_in_m_s > 0.0
+        && dt_s > 0.0
+        && dt_s.is_finite())
+    {
         return Err(PhysicsError::Domain {
             detail: "hertz: mass, v_in, dt must be finite and > 0".into(),
         });
@@ -326,7 +458,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
     let m = params.mass_kg;
     let chi = params.hunt_crossley_chi_s_per_m;
     // ball displacement into the body from first touch, and its velocity
-    let mut x_ball = 1e-18_f64;
+    let mut x_ball = INITIAL_COMPRESSION_M;
     let mut v = params.v_in_m_s;
     let mut q = vec![0.0_f64; modes.len()];
     let mut q_dot = vec![0.0_f64; modes.len()];
@@ -335,7 +467,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
     let mut t = 0.0_f64;
     let mut work_damp = 0.0_f64;
     let mut work_modal = 0.0_f64;
-    let max_steps = 2_000_000usize;
+    let max_steps = MAX_CONTACT_STEPS;
     let mut separated = false;
 
     for _ in 0..max_steps {
@@ -375,7 +507,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
             break;
         }
         delta = delta_next;
-        if t > 10.0 {
+        if t > MAX_CONTACT_DURATION_S {
             return Err(PhysicsError::Domain {
                 detail: "hertz: contact duration diverged".into(),
             });
@@ -394,8 +526,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
         });
     }
     let v_out = -v;
-    let e = v_out / params.v_in_m_s;
-    refuse_restitution_above_one(e)?;
+    let e = check_restitution(v_out / params.v_in_m_s)?;
 
     let kinetic_out = half_square(m, v_out);
     let stored: f64 = modes
@@ -435,10 +566,38 @@ pub fn energy_split_residual(kinetic_in_j: f64, outcome: &HertzImpactOutcome) ->
     Ok((sum - kinetic_in_j) / kinetic_in_j)
 }
 
-/// Energy split: kinetic_out + dissipated equals kinetic_in within `rel_tol` on both sides.
+/// The checked energy split: every term finite and non-negative (kinetic out, contact dissipated and, when coupled,
+/// modal stored and modal dissipated), the tolerance finite and positive, and the residual within it on both sides, a
+/// shortfall as much as a surplus. Returns the residual.
+///
+/// # Errors
+/// [`HertzRefusal::Tolerance`], [`HertzRefusal::SplitTerm`], [`HertzRefusal::SplitUnreadable`] or
+/// [`HertzRefusal::SplitOpen`].
+pub fn check_energy_split(kinetic_in_j: f64, outcome: &HertzImpactOutcome, rel_tol: f64) -> Result<f64, HertzRefusal> {
+    let rel_tol = check_rel_tol(rel_tol)?;
+    let mut terms = vec![("kinetic_out", outcome.kinetic_out_j), ("contact_dissipated", outcome.dissipated_j)];
+    if let ModalEnergy::Coupled { stored_j, dissipated_j, .. } = outcome.modal {
+        terms.push(("modal_stored", stored_j));
+        terms.push(("modal_dissipated", dissipated_j));
+    }
+    if let Some(&(term, value_j)) = terms.iter().find(|(_, v)| !(v.is_finite() && *v >= 0.0)) {
+        return Err(HertzRefusal::SplitTerm { term, value_j });
+    }
+    let residual = energy_split_residual(kinetic_in_j, outcome).map_err(|_| HertzRefusal::SplitUnreadable {
+        kinetic_in_j,
+        sum_j: terms.iter().map(|(_, v)| v).sum(),
+    })?;
+    if residual.abs() > rel_tol {
+        return Err(HertzRefusal::SplitOpen { residual, rel_tol });
+    }
+    Ok(residual)
+}
+
+/// Energy split: kinetic_out + dissipated (+ modal) equals kinetic_in within `rel_tol` on both sides; `true` exactly
+/// when [`check_energy_split`] admits, so a refused tolerance or a negative term is never `true`.
 #[must_use]
 pub fn energy_split_closes(kinetic_in_j: f64, outcome: &HertzImpactOutcome, rel_tol: f64) -> bool {
-    energy_split_residual(kinetic_in_j, outcome).is_ok_and(|r| r.abs() <= rel_tol)
+    check_energy_split(kinetic_in_j, outcome, rel_tol).is_ok()
 }
 
 /// Production contact path with the struck body's modes driven by the contact: integrate, refuse e > 1, refuse a
@@ -453,14 +612,8 @@ pub fn admit_hertz_modal_impact(
     dt_s: f64,
     energy_rel_tol: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    check_rel_tol(energy_rel_tol)?;
     let outcome = integrate_hertz_modal_impact(params, modes, dt_s)?;
-    if let ModalEnergy::Coupled { stored_j, dissipated_j, .. } = outcome.modal {
-        if !(stored_j.is_finite() && stored_j >= 0.0 && dissipated_j.is_finite() && dissipated_j >= 0.0) {
-            return Err(PhysicsError::Domain {
-                detail: format!("hertz: modal energy stored {stored_j}, dissipated {dissipated_j} is not finite non-negative"),
-            });
-        }
-    }
     admit_energy_split(params, outcome, energy_rel_tol)
 }
 
@@ -471,22 +624,16 @@ fn admit_energy_split(
     energy_rel_tol: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
     let kinetic_in = half_square(params.mass_kg, params.v_in_m_s);
-    let residual = energy_split_residual(kinetic_in, &outcome)?;
-    if residual.abs() > energy_rel_tol {
-        return Err(PhysicsError::Domain {
-            detail: format!(
-                "hertz: energy split does not close: out plus dissipated plus modal differs from kinetic in by {residual} of it (tolerance {energy_rel_tol})"
-            ),
-        });
-    }
+    check_energy_split(kinetic_in, &outcome, energy_rel_tol)?;
     Ok(outcome)
 }
 
 /// Production contact path: integrate impact, refuse e>1, and require the energy split
 /// to close within `rel_tol` on both sides, a shortfall as much as a surplus.
 ///
-/// Elastic (χ = 0) paths still require the numeric duration within 2 % of
-/// [`johnson_hertz_contact_duration_s`].
+/// Elastic (χ = 0) paths still require the numeric duration within [`JOHNSON_DURATION_REL_TOL`] of
+/// [`johnson_hertz_contact_duration_s`] ([`check_duration_against_johnson`]). A tolerance that is not finite and
+/// positive is refused before any integration.
 #[must_use]
 pub fn admit_hertz_sphere_plane_impact(
     params: HertzImpactParams,
@@ -494,6 +641,7 @@ pub fn admit_hertz_sphere_plane_impact(
     dt_s: f64,
     energy_rel_tol: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    check_rel_tol(energy_rel_tol)?;
     let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
     let t_johnson = johnson_hertz_contact_duration_s(params.mass_kg, params.v_in_m_s, n)?;
     let outcome = integrate_hertz_impact(params, modal, dt_s)?;
@@ -505,14 +653,7 @@ pub fn admit_hertz_sphere_plane_impact(
         });
     }
     if params.hunt_crossley_chi_s_per_m == 0.0 {
-        let rel = (outcome.contact_duration_s - t_johnson).abs() / t_johnson;
-        if rel > 0.02 {
-            return Err(PhysicsError::Domain {
-                detail: format!(
-                    "hertz: duration rel={rel} exceeds 2% of Johnson t={t_johnson}"
-                ),
-            });
-        }
+        check_duration_against_johnson(outcome.contact_duration_s, t_johnson)?;
     }
     admit_energy_split(params, outcome, energy_rel_tol)
 }

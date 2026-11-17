@@ -5,12 +5,23 @@
 //! contact modes with a modal mass and a shape at the contact point are driven by the contact force and the four-term
 //! split closes on the incident kinetic energy; e>1 refused.
 //!
+//! The REWORK gaps of the challenger's planted faults, each with the test that kills it: a non-finite or non-positive
+//! tolerance (`a_tolerance_that_is_not_finite_and_positive_is_refused`), the duration itself against Johnson
+//! (`the_elastic_duration_lies_within_the_policy_bound_of_johnson`), the integrator's e > 1 refusal
+//! (`the_integrator_refuses_an_impact_that_creates_energy`), the two-sided split through the production admits
+//! (`the_production_admits_refuse_a_shortfall_and_a_surplus`), a non-finite restitution
+//! (`a_non_finite_or_negative_restitution_is_refused_typed`), the split check on refused inputs
+//! (`the_split_check_refuses_what_cannot_be_a_passive_split`) and non-finite inputs
+//! (`non_finite_inputs_and_overflow_are_refused`).
+//!
 //! Every input below is a **Policy** test value (a ball near the outdoor-ball mass, a polymer contact modulus and a
 //! face mode near 1 kHz), chosen to exercise the integrator, never a measured paddle.
 
 use umst_manifold::physics::hertz_contact::{
-    admit_hertz_modal_impact, energy_split_closes, energy_split_residual, hunt_crossley_dissipation_rate,
-    integrate_hertz_modal_impact, refuse_restitution_above_one, ContactMode, ModalEnergy,
+    admit_hertz_modal_impact, check_duration_against_johnson, check_energy_split, check_rel_tol, check_restitution,
+    energy_split_closes, energy_split_residual, hertz_max_compression, hertz_stiffness_n, hunt_crossley_dissipation_rate,
+    integrate_hertz_impact, integrate_hertz_modal_impact, johnson_hertz_contact_duration_s, refuse_restitution_above_one,
+    ContactMode, HertzRefusal, ModalEnergy, JOHNSON_DURATION_REL_TOL, RESTITUTION_ABOVE_ONE_BOUND,
 };
 use umst_manifold::physics::modal_loss::ImpactSoundMode;
 use umst_manifold::physics::PhysicsError;
@@ -177,4 +188,186 @@ fn contact_modes_refuse_what_cannot_be_a_mode() {
     let mode = ContactMode::from_sound_mode(&sound, 0.05, 1.0).expect("from sound");
     assert_eq!((mode.omega_rad_s, mode.eta), (6283.0, 0.02));
     assert_eq!(ModalEnergy::NotCoupled { modes: 3 }.taken_j(), None);
+}
+
+
+fn elastic_ball() -> HertzImpactParams {
+    HertzImpactParams { hunt_crossley_chi_s_per_m: 0.0, ..damped_ball() }
+}
+
+fn kinetic_in_of(params: HertzImpactParams) -> f64 {
+    0.5 * params.mass_kg * params.v_in_m_s * params.v_in_m_s
+}
+
+/// The refusal text of a [`PhysicsError::Domain`], or a panic naming what came back instead.
+fn domain_detail<T: std::fmt::Debug>(r: Result<T, PhysicsError>) -> String {
+    match r {
+        Err(PhysicsError::Domain { detail }) => detail,
+        other => panic!("expected a Domain refusal, got {other:?}"),
+    }
+}
+
+/// Gap 1: a tolerance that is NaN, infinite, zero or negative is no tolerance; every production admit refuses it
+/// before integrating, so a coarse step whose split misses by a third is never admitted through a NaN.
+#[test]
+fn a_tolerance_that_is_not_finite_and_positive_is_refused() {
+    for tol in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.05] {
+        assert!(matches!(check_rel_tol(tol), Err(HertzRefusal::Tolerance { .. })), "check_rel_tol({tol})");
+        let detail = domain_detail(hertz_sphere_plane_impact(damped_ball(), &[], 5e-8, tol));
+        assert!(detail.contains("tolerance") && detail.contains("not finite and > 0"), "{tol}: {detail}");
+        let detail = domain_detail(admit_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8, tol));
+        assert!(detail.contains("tolerance") && detail.contains("not finite and > 0"), "{tol}: {detail}");
+    }
+    // the coarse step the challenger admitted through a NaN tolerance misses the split by far more than any bound
+    let coarse = integrate_hertz_impact(damped_ball(), &[], 1e-4).expect("coarse integrates");
+    let residual = energy_split_residual(kinetic_in_of(damped_ball()), &coarse).expect("split reads");
+    assert!(residual.abs() > 0.1, "coarse residual {residual}");
+    assert!(hertz_sphere_plane_impact(damped_ball(), &[], 1e-4, f64::NAN).is_err());
+    assert_eq!(check_rel_tol(0.05), Ok(0.05));
+}
+
+/// Gap 2: the integrated elastic duration itself lies within the Policy bound of the Johnson closed form, and the
+/// duration check refuses a duration beyond it.
+#[test]
+fn the_elastic_duration_lies_within_the_policy_bound_of_johnson() {
+    let params = elastic_ball();
+    let n = hertz_stiffness_n(params.e_star_pa, params.radius_m).expect("n");
+    let t_johnson = johnson_hertz_contact_duration_s(params.mass_kg, params.v_in_m_s, n).expect("Johnson");
+    let out = hertz_sphere_plane_impact(params, &[], 1e-7, 0.05).expect("elastic admit");
+    let rel = (out.contact_duration_s - t_johnson).abs() / t_johnson;
+    assert!(rel <= JOHNSON_DURATION_REL_TOL, "duration {} against Johnson {t_johnson}: rel {rel}", out.contact_duration_s);
+    assert_eq!(check_duration_against_johnson(out.contact_duration_s, t_johnson), Ok(rel));
+    // a duration 5 % off is refused, 1 % off admitted (test values on either side of the 2 % acceptance)
+    assert!(matches!(
+        check_duration_against_johnson(1.05 * t_johnson, t_johnson),
+        Err(HertzRefusal::DurationOffJohnson { .. })
+    ));
+    assert!(matches!(
+        check_duration_against_johnson(0.95 * t_johnson, t_johnson),
+        Err(HertzRefusal::DurationOffJohnson { .. })
+    ));
+    assert!(check_duration_against_johnson(1.01 * t_johnson, t_johnson).is_ok());
+    for bad in [f64::NAN, f64::INFINITY, 0.0, -t_johnson] {
+        assert!(matches!(
+            check_duration_against_johnson(bad, t_johnson),
+            Err(HertzRefusal::DurationUnreadable { .. })
+        ));
+    }
+}
+
+/// Gap 3 and the Policy reason of RESTITUTION_ABOVE_ONE_BOUND: at dt = 3e-5 s the elastic Euler exit reads e ≈ 1.002
+/// and the integrator itself refuses it; at dt = 1e-7 s the excess is positive and below the bound.
+#[test]
+fn the_integrator_refuses_an_impact_that_creates_energy() {
+    let detail = domain_detail(integrate_hertz_impact(elastic_ball(), &[], 3e-5));
+    assert!(detail.contains("> 1 refused (passive transition)"), "{detail}");
+    let detail = domain_detail(hertz_sphere_plane_impact(elastic_ball(), &[], 3e-5, 0.05));
+    assert!(detail.contains("> 1 refused (passive transition)"), "{detail}");
+    let fine = integrate_hertz_impact(elastic_ball(), &[], 1e-7).expect("fine elastic");
+    let excess = fine.restitution - 1.0;
+    assert!(excess > 0.0 && excess <= RESTITUTION_ABOVE_ONE_BOUND, "elastic excess {excess:e}");
+}
+
+/// Gap 4: the production admits refuse the split on both sides, a shortfall as much as a surplus.
+#[test]
+fn the_production_admits_refuse_a_shortfall_and_a_surplus() {
+    // surplus: the elastic Euler exit gains e² − 1 ≈ 2e-10 of the kinetic energy; a tolerance of 1e-10 refuses it
+    let surplus = integrate_hertz_impact(elastic_ball(), &[], 1e-7).expect("elastic");
+    let r_surplus = energy_split_residual(kinetic_in_of(elastic_ball()), &surplus).expect("split");
+    assert!(r_surplus > 1e-10, "surplus residual {r_surplus:e}");
+    let detail = domain_detail(hertz_sphere_plane_impact(elastic_ball(), &[], 1e-7, 1e-10));
+    assert!(detail.contains("energy split does not close"), "{detail}");
+    // shortfall: the elastic exit at dt = 1e-5 s keeps e ≈ 0.99998, a loss of 3.1e-5 of the kinetic energy with no
+    // dissipation to carry it; its duration is within the Johnson bound, so only the split can refuse it
+    let short = integrate_hertz_impact(elastic_ball(), &[], 1e-5).expect("elastic coarse");
+    let r_short = energy_split_residual(kinetic_in_of(elastic_ball()), &short).expect("split");
+    assert!(r_short < -1e-5, "shortfall residual {r_short:e}");
+    let detail = domain_detail(hertz_sphere_plane_impact(elastic_ball(), &[], 1e-5, 1e-5));
+    assert!(detail.contains("energy split does not close") && detail.contains("by -"), "{detail}");
+    assert!(hertz_sphere_plane_impact(elastic_ball(), &[], 1e-5, 1e-4).is_ok(), "the same impact closes at 1e-4");
+    // the modal admit shares the check: its surplus at dt = 2e-8 s (1.8e-5 of kinetic in) is refused at 1e-5
+    let modal = integrate_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8).expect("modal");
+    let r_modal = energy_split_residual(kinetic_in_of(damped_ball()), &modal).expect("split");
+    assert!(r_modal > 1e-5, "modal surplus residual {r_modal:e}");
+    let detail = domain_detail(admit_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8, 1e-5));
+    assert!(detail.contains("energy split does not close"), "{detail}");
+    // no modal configuration probed (chi 0, 0.05, 0.15 at dt 1e-7 to 3e-5) leaves a shortfall: the modal admit's
+    // shortfall side is the same check_energy_split the rigid shortfall above refuses
+}
+
+/// Gap 5: a NaN or infinite restitution is refused as non-finite (not as above one), a negative one as negative.
+#[test]
+fn a_non_finite_or_negative_restitution_is_refused_typed() {
+    for e in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(check_restitution(e), Err(HertzRefusal::RestitutionNonFinite { .. })), "{e}");
+        let detail = domain_detail(refuse_restitution_above_one(e));
+        assert!(detail.contains("must be finite"), "{e}: {detail}");
+    }
+    assert!(matches!(check_restitution(-0.1), Err(HertzRefusal::RestitutionNegative { .. })));
+    assert!(matches!(check_restitution(1.01), Err(HertzRefusal::RestitutionAboveOne { .. })));
+    assert_eq!(check_restitution(1.0), Ok(1.0));
+    assert_eq!(check_restitution(0.0), Ok(0.0));
+}
+
+/// Gap 6: the split check refuses an infinite tolerance and a negative term even when the residual is zero, and the
+/// bool is never true on a refused input.
+#[test]
+fn the_split_check_refuses_what_cannot_be_a_passive_split() {
+    let params = damped_ball();
+    let kinetic_in = kinetic_in_of(params);
+    let outcome = hertz_sphere_plane_impact(params, &[], 5e-8, 0.05).expect("damped admit");
+    assert!(check_energy_split(kinetic_in, &outcome, 0.05).is_ok());
+    let far = umst_manifold::HertzImpactOutcome { dissipated_j: 1e6, ..outcome };
+    for tol in [f64::INFINITY, f64::NAN, 0.0, -1.0] {
+        assert!(!energy_split_closes(kinetic_in, &far, tol), "far outcome closes at {tol}");
+        assert!(!energy_split_closes(kinetic_in, &outcome, tol), "a refused tolerance closes at {tol}");
+        assert!(matches!(check_energy_split(kinetic_in, &outcome, tol), Err(HertzRefusal::Tolerance { .. })));
+    }
+    // a negative dissipation balanced by a larger kinetic out: residual zero, still an active contact
+    let active = umst_manifold::HertzImpactOutcome {
+        dissipated_j: -outcome.dissipated_j,
+        kinetic_out_j: outcome.kinetic_out_j + 2.0 * outcome.dissipated_j,
+        ..outcome
+    };
+    assert!(energy_split_residual(kinetic_in, &active).expect("split").abs() <= 0.05);
+    assert!(!energy_split_closes(kinetic_in, &active, 0.05));
+    assert!(matches!(
+        check_energy_split(kinetic_in, &active, 0.05),
+        Err(HertzRefusal::SplitTerm { term: "contact_dissipated", .. })
+    ));
+    // a negative modal term is refused alike
+    let modal = umst_manifold::HertzImpactOutcome {
+        modal: ModalEnergy::Coupled { modes: 1, stored_j: -0.01, dissipated_j: 0.01 },
+        ..outcome
+    };
+    assert!(matches!(
+        check_energy_split(kinetic_in, &modal, 0.05),
+        Err(HertzRefusal::SplitTerm { term: "modal_stored", .. })
+    ));
+    // a kinetic energy in that cannot be read
+    for kin in [f64::NAN, f64::INFINITY, 0.0, -kinetic_in] {
+        assert!(matches!(
+            check_energy_split(kin, &outcome, 0.05),
+            Err(HertzRefusal::SplitUnreadable { .. })
+        ));
+    }
+}
+
+/// Gap 7 and the infinite inputs: an infinite or NaN stiffness, mass or speed is refused, and a product of finite
+/// inputs that overflows is refused rather than carried as inf.
+#[test]
+fn non_finite_inputs_and_overflow_are_refused() {
+    for n in [f64::INFINITY, f64::NAN, 0.0, -1.0] {
+        assert!(matches!(hertz_max_compression(0.045, 2.0, n), Err(PhysicsError::Domain { .. })), "n={n}");
+        assert!(matches!(johnson_hertz_contact_duration_s(0.045, 2.0, n), Err(PhysicsError::Domain { .. })), "n={n}");
+    }
+    assert!(matches!(hertz_stiffness_n(1e308, 1e4), Err(PhysicsError::Domain { .. })), "overflowing n");
+    for bad in [f64::INFINITY, f64::NAN] {
+        let mass = HertzImpactParams { mass_kg: bad, ..damped_ball() };
+        let speed = HertzImpactParams { v_in_m_s: bad, ..damped_ball() };
+        assert!(integrate_hertz_impact(mass, &[], 1e-7).is_err(), "mass {bad}");
+        assert!(integrate_hertz_impact(speed, &[], 1e-7).is_err(), "speed {bad}");
+        assert!(integrate_hertz_modal_impact(mass, &face_modes(), 1e-6).is_err(), "modal mass {bad}");
+        assert!(integrate_hertz_modal_impact(speed, &face_modes(), 1e-6).is_err(), "modal speed {bad}");
+    }
 }
