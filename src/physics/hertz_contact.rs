@@ -83,6 +83,26 @@ pub struct HertzImpactParams {
 }
 
 /// The energy an impact puts into the modes of the struck body.
+///
+/// It is a typed value on the outcome, never a bare number: the outcome's modal field reads as a `ModalEnergy`,
+///
+/// ```
+/// use umst_manifold::physics::hertz_contact::{HertzImpactOutcome, ModalEnergy};
+/// fn modal_of(o: &HertzImpactOutcome) -> ModalEnergy {
+///     o.modal
+/// }
+/// let _ = modal_of;
+/// assert_eq!(ModalEnergy::NotCoupled { modes: 2 }, ModalEnergy::NotCoupled { modes: 2 });
+/// ```
+///
+/// and the `modal_j: f64` it replaced does not coerce into it:
+///
+/// ```compile_fail,E0308
+/// use umst_manifold::physics::hertz_contact::HertzImpactOutcome;
+/// fn set_modal(o: &mut HertzImpactOutcome, modal_j: f64) {
+///     o.modal = modal_j;
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalEnergy {
     /// The contact integration has no modal degree of freedom (a rigid plane): the modes given, `modes` of them,
