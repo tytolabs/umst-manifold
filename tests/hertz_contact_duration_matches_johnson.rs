@@ -136,6 +136,8 @@ fn nan_and_infinite_inputs_are_refused_typed() {
     for dt in [f64::NAN, f64::INFINITY] {
         assert!(is_domain(&integrate_hertz_impact(base, &[], dt)), "dt {dt} admitted");
     }
+    // a NaN tolerance would make `residual.abs() > tol` false for every split: it is refused, not an admit
+    assert!(is_domain(&hertz_sphere_plane_impact(base, &[], 5e-8, f64::NAN)), "NaN tolerance admitted");
     let n = hertz_stiffness_n(base.e_star_pa, base.radius_m).expect("n");
     assert!(is_domain(&hunt_crossley_dissipation_rate(n, f64::NAN, 1.5, 0.15)), "NaN compression admitted");
     assert!(is_domain(&hunt_crossley_dissipation_rate(n, 1e-5, f64::NAN, 0.15)), "NaN rate admitted");

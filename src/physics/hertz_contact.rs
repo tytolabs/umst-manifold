@@ -317,6 +317,12 @@ pub fn admit_hertz_sphere_plane_impact(
     dt_s: f64,
     energy_rel_tol: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    // a NaN tolerance makes `residual.abs() > tol` false for every split, so it would admit any; refused here
+    if !(energy_rel_tol.is_finite() && energy_rel_tol >= 0.0) {
+        return Err(PhysicsError::Domain {
+            detail: format!("hertz: energy split tolerance {energy_rel_tol} must be finite and ≥ 0"),
+        });
+    }
     let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
     let t_johnson = johnson_hertz_contact_duration_s(params.mass_kg, params.v_in_m_s, n)?;
     let outcome = integrate_hertz_impact(params, modal, dt_s)?;
