@@ -102,6 +102,26 @@ pub struct HertzImpactParams {
 }
 
 /// The energy an impact puts into the modes of the struck body.
+///
+/// It is a typed value on the outcome, never a bare number: the outcome's modal field reads as a `ModalEnergy`,
+///
+/// ```
+/// use umst_manifold::physics::hertz_contact::{HertzImpactOutcome, ModalEnergy};
+/// fn modal_of(o: &HertzImpactOutcome) -> ModalEnergy {
+///     o.modal
+/// }
+/// let _ = modal_of;
+/// assert_eq!(ModalEnergy::NotCoupled { modes: 2 }, ModalEnergy::NotCoupled { modes: 2 });
+/// ```
+///
+/// and the `modal_j: f64` it replaced does not coerce into it:
+///
+/// ```compile_fail,E0308
+/// use umst_manifold::physics::hertz_contact::HertzImpactOutcome;
+/// fn set_modal(o: &mut HertzImpactOutcome, modal_j: f64) {
+///     o.modal = modal_j;
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ModalEnergy {
     /// The contact integration has no modal degree of freedom (a rigid plane): the modes given, `modes` of them,
@@ -470,6 +490,12 @@ fn admit_energy_split(
     outcome: HertzImpactOutcome,
     energy_rel_tol: f64,
 ) -> Result<HertzImpactOutcome, PhysicsError> {
+    // a NaN tolerance makes `residual.abs() > tol` false for every split, so it would admit any; refused here
+    if !(energy_rel_tol.is_finite() && energy_rel_tol >= 0.0) {
+        return Err(PhysicsError::Domain {
+            detail: format!("hertz: energy split tolerance {energy_rel_tol} must be finite and ≥ 0"),
+        });
+    }
     let kinetic_in = half_square(params.mass_kg, params.v_in_m_s);
     let residual = energy_split_residual(kinetic_in, &outcome)?;
     if residual.abs() > energy_rel_tol {
