@@ -591,7 +591,7 @@ pub struct HertzImpactOutcome {
     pub contacts: usize,
     pub v_out_m_s: f64,
     pub kinetic_out_j: f64,
-    /// Work of the Hunt–Crossley damping force over the whole contact ([`hunt_crossley_dissipation_rate`]).
+    /// Work of the Hunt–Crossley damping force over the whole contact ([`hunt_crossley_dissipation_rate_typed`]).
     pub dissipated_j: f64,
     pub modal: ModalEnergy,
     pub restitution: f64,
@@ -656,18 +656,11 @@ pub fn refuse_restitution_above_one(e: f64) -> Result<(), PhysicsError> {
 
 /// The Hunt–Crossley dissipation rate `c(δ) v²` [W] with `c(δ) = (3/2) χ n δ^{3/2}` at compression `delta` and
 /// compression rate `v`: the rate `v ∂φ/∂v` of the convex potential `φ(v) = ½ c v²`, non-negative on both legs of the
-/// contact; zero out of contact.
+/// contact; zero out of contact. The refusal is a typed [`HertzRefusal`]; there is no untyped path.
 ///
 /// # Errors
-/// [`PhysicsError::Domain`] for a non-finite or negative rate (a negative χ or stiffness), never clamped.
-pub fn hunt_crossley_dissipation_rate(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, PhysicsError> {
-    hunt_crossley_dissipation_rate_typed(n, delta, v, chi).map_err(PhysicsError::from)
-}
-
-/// [`hunt_crossley_dissipation_rate`] with its refusal as a typed [`HertzRefusal`].
-///
-/// # Errors
-/// [`HertzRefusal::PotentialRefused`] or [`HertzRefusal::DissipationRate`].
+/// [`HertzRefusal::PotentialRefused`] or [`HertzRefusal::DissipationRate`] for a non-finite or negative rate (a
+/// negative χ or stiffness), never clamped.
 pub fn hunt_crossley_dissipation_rate_typed(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, HertzRefusal> {
     if delta <= 0.0 {
         return Ok(0.0);
@@ -924,13 +917,7 @@ fn integrate_contact(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64
 /// for a shortfall, positive for a surplus. The modal term is the stored plus dissipated modal energy of a coupled
 /// impact; a rigid plane ([`ModalEnergy::NotCoupled`]) contributes no term.
 ///
-/// # Errors
-/// [`PhysicsError::Domain`] for a kinetic energy in that is not finite and positive, or a non-finite sum.
-pub fn energy_split_residual(kinetic_in_j: f64, outcome: &HertzImpactOutcome) -> Result<f64, PhysicsError> {
-    energy_split_residual_typed(kinetic_in_j, outcome).map_err(PhysicsError::from)
-}
-
-/// [`energy_split_residual`] with its refusal as a typed [`HertzRefusal`].
+/// The refusal is a typed [`HertzRefusal`]; there is no untyped path.
 ///
 /// # Errors
 /// [`HertzRefusal::SplitUnreadable`].

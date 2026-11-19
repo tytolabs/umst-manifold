@@ -35,7 +35,8 @@
 
 use umst_manifold::physics::hertz_contact::{
     admit_hertz_modal_impact, check_duration_against_johnson, check_energy_split, check_rel_tol, check_restitution,
-    energy_split_closes, energy_split_residual, hertz_max_compression, hertz_stiffness_n, hunt_crossley_dissipation_rate,
+    energy_split_closes, energy_split_residual_typed, hertz_max_compression, hertz_stiffness_n,
+    hunt_crossley_dissipation_rate_typed,
     integrate_hertz_impact, integrate_hertz_modal_impact, johnson_hertz_contact_duration_s, refuse_restitution_above_one,
     ContactMode, HertzRefusal, ModalEnergy, JOHNSON_DURATION_REL_TOL, MAX_ENERGY_REL_TOL, RECONTACT_REACH_MARGIN,
     RESTITUTION_ABOVE_ONE_BOUND,
@@ -86,7 +87,7 @@ fn hunt_crossley_lowers_outgoing_speed_and_energy_split_closes() {
     assert!(outcome.restitution < 1.0);
     // the split closes: what leaves as kinetic energy plus the damping work of both legs is what came in
     let kinetic_in = 0.5 * params.mass_kg * params.v_in_m_s * params.v_in_m_s;
-    let residual = energy_split_residual(kinetic_in, &outcome).expect("split reads");
+    let residual = energy_split_residual_typed(kinetic_in, &outcome).expect("split reads");
     assert!(residual.abs() <= 0.01, "energy split residual {residual} of kinetic in");
     assert!(outcome.dissipated_j > 0.0 && outcome.kinetic_out_j < kinetic_in);
     // the modes are not coupled to a rigid-plane impact: a typed absence naming how many were given
@@ -95,7 +96,7 @@ fn hunt_crossley_lowers_outgoing_speed_and_energy_split_closes() {
     let elastic = HertzImpactParams { hunt_crossley_chi_s_per_m: 0.0, ..params };
     let out = hertz_sphere_plane_impact(elastic, &[], 1e-7, 0.05).expect("elastic admit");
     assert_eq!(out.dissipated_j, 0.0);
-    assert!(energy_split_residual(kinetic_in, &out).expect("split").abs() <= 0.01);
+    assert!(energy_split_residual_typed(kinetic_in, &out).expect("split").abs() <= 0.01);
 }
 
 /// A shortfall fails the split as a surplus does; the damping power is non-negative on the outward leg.
@@ -115,13 +116,13 @@ fn the_split_is_two_sided_and_the_damping_power_passive() {
     assert!(energy_split_closes(kinetic_in, &outcome, 0.05));
     assert!(!energy_split_closes(kinetic_in, &short, 0.05), "a shortfall of a fifth is refused");
     assert!(!energy_split_closes(kinetic_in, &surplus, 0.05), "a surplus of a fifth is refused");
-    assert!(energy_split_residual(kinetic_in, &short).expect("split") < -0.1);
+    assert!(energy_split_residual_typed(kinetic_in, &short).expect("split") < -0.1);
     // the damping power at the same compression is the same inward and outward, and never negative
     let n = 1.0e9 * 4.0 / 3.0 * 0.037_f64.sqrt();
-    let inward = hunt_crossley_dissipation_rate(n, 1e-5, 1.5, 0.15).expect("rate");
-    let outward = hunt_crossley_dissipation_rate(n, 1e-5, -1.5, 0.15).expect("rate");
+    let inward = hunt_crossley_dissipation_rate_typed(n, 1e-5, 1.5, 0.15).expect("rate");
+    let outward = hunt_crossley_dissipation_rate_typed(n, 1e-5, -1.5, 0.15).expect("rate");
     assert!(inward > 0.0 && outward == inward, "{inward} {outward}");
-    assert!(matches!(hunt_crossley_dissipation_rate(n, 1e-5, 1.5, -0.15), Err(PhysicsError::Domain { .. })));
+    assert!(matches!(hunt_crossley_dissipation_rate_typed(n, 1e-5, 1.5, -0.15), Err(HertzRefusal::PotentialRefused { .. })));
 }
 
 #[test]
@@ -164,12 +165,12 @@ fn coupled_modes_close_the_four_term_split() {
     let sum = out.kinetic_out_j + out.dissipated_j + stored_j + dissipated_j;
     let residual = (sum - kinetic_in) / kinetic_in;
     assert!(residual.abs() <= SPLIT_BOUND, "four-term residual {residual}");
-    assert_eq!(energy_split_residual(kinetic_in, &out).expect("split"), residual);
+    assert_eq!(energy_split_residual_typed(kinetic_in, &out).expect("split"), residual);
     // first order: the residual at dt shrinks at dt / 4
     let coarse = integrate_hertz_modal_impact(params, &modes, 2e-8).expect("coarse");
     let fine = integrate_hertz_modal_impact(params, &modes, 5e-9).expect("fine");
-    let r_coarse = energy_split_residual(kinetic_in, &coarse).expect("split").abs();
-    let r_fine = energy_split_residual(kinetic_in, &fine).expect("split").abs();
+    let r_coarse = energy_split_residual_typed(kinetic_in, &coarse).expect("split").abs();
+    let r_fine = energy_split_residual_typed(kinetic_in, &fine).expect("split").abs();
     assert!(r_fine < r_coarse, "residual must fall with dt: {r_coarse} -> {r_fine}");
     // the compliant body lengthens the contact and slows the compression, so the Hunt–Crossley work falls; the
     // restitution may rise or fall against the rigid plane (the face's trampoline regime), so no direction is asserted
@@ -243,7 +244,7 @@ fn a_tolerance_that_is_not_finite_and_positive_is_refused() {
     assert!(hertz_sphere_plane_impact(damped_ball(), &[], 1e-4, 1e300).is_err());
     // the coarse step the challenger admitted through a NaN tolerance misses the split by far more than any bound
     let coarse = integrate_hertz_impact(damped_ball(), &[], 1e-4).expect("coarse integrates");
-    let residual = energy_split_residual(kinetic_in_of(damped_ball()), &coarse).expect("split reads");
+    let residual = energy_split_residual_typed(kinetic_in_of(damped_ball()), &coarse).expect("split reads");
     assert!(residual.abs() > 0.1, "coarse residual {residual}");
     assert!(hertz_sphere_plane_impact(damped_ball(), &[], 1e-4, f64::NAN).is_err());
     assert_eq!(check_rel_tol(0.05), Ok(0.05));
@@ -296,21 +297,21 @@ fn the_integrator_refuses_an_impact_that_creates_energy() {
 fn the_production_admits_refuse_a_shortfall_and_a_surplus() {
     // surplus: the elastic Euler exit gains e² − 1 ≈ 2e-10 of the kinetic energy; a tolerance of 1e-10 refuses it
     let surplus = integrate_hertz_impact(elastic_ball(), &[], 1e-7).expect("elastic");
-    let r_surplus = energy_split_residual(kinetic_in_of(elastic_ball()), &surplus).expect("split");
+    let r_surplus = energy_split_residual_typed(kinetic_in_of(elastic_ball()), &surplus).expect("split");
     assert!(r_surplus > 1e-10, "surplus residual {r_surplus:e}");
     let detail = domain_detail(hertz_sphere_plane_impact(elastic_ball(), &[], 1e-7, 1e-10));
     assert!(detail.contains("energy split does not close"), "{detail}");
     // shortfall: the elastic exit at dt = 1e-5 s keeps e ≈ 0.99998, a loss of 3.1e-5 of the kinetic energy with no
     // dissipation to carry it; its duration is within the Johnson bound, so only the split can refuse it
     let short = integrate_hertz_impact(elastic_ball(), &[], 1e-5).expect("elastic coarse");
-    let r_short = energy_split_residual(kinetic_in_of(elastic_ball()), &short).expect("split");
+    let r_short = energy_split_residual_typed(kinetic_in_of(elastic_ball()), &short).expect("split");
     assert!(r_short < -1e-5, "shortfall residual {r_short:e}");
     let detail = domain_detail(hertz_sphere_plane_impact(elastic_ball(), &[], 1e-5, 1e-5));
     assert!(detail.contains("energy split does not close") && detail.contains("by -"), "{detail}");
     assert!(hertz_sphere_plane_impact(elastic_ball(), &[], 1e-5, 1e-4).is_ok(), "the same impact closes at 1e-4");
     // the modal admit shares the check: its surplus at dt = 2e-8 s (5.2e-6 of kinetic in) is refused at 1e-6
     let modal = integrate_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8).expect("modal");
-    let r_modal = energy_split_residual(kinetic_in_of(damped_ball()), &modal).expect("split");
+    let r_modal = energy_split_residual_typed(kinetic_in_of(damped_ball()), &modal).expect("split");
     assert!(r_modal > 1e-6, "modal surplus residual {r_modal:e}");
     let detail = domain_detail(admit_hertz_modal_impact(damped_ball(), &face_modes(), 2e-8, 1e-6));
     assert!(detail.contains("energy split does not close"), "{detail}");
@@ -352,7 +353,7 @@ fn the_split_check_refuses_what_cannot_be_a_passive_split() {
         kinetic_out_j: outcome.kinetic_out_j + 2.0 * outcome.dissipated_j,
         ..outcome
     };
-    assert!(energy_split_residual(kinetic_in, &active).expect("split").abs() <= 0.05);
+    assert!(energy_split_residual_typed(kinetic_in, &active).expect("split").abs() <= 0.05);
     assert!(!energy_split_closes(kinetic_in, &active, 0.05));
     assert!(matches!(
         check_energy_split(kinetic_in, &active, 0.05),
@@ -1030,9 +1031,9 @@ fn nan_and_infinite_inputs_are_refused_typed() {
     // a NaN tolerance would make `residual.abs() > tol` false for every split: it is refused, not an admit
     assert!(is_domain(&hertz_sphere_plane_impact(base, &[], 5e-8, f64::NAN)), "NaN tolerance admitted");
     let n = hertz_stiffness_n(base.e_star_pa, base.radius_m).expect("n");
-    assert!(is_domain(&hunt_crossley_dissipation_rate(n, f64::NAN, 1.5, 0.15)), "NaN compression admitted");
-    assert!(is_domain(&hunt_crossley_dissipation_rate(n, 1e-5, f64::NAN, 0.15)), "NaN rate admitted");
-    assert!(is_domain(&hunt_crossley_dissipation_rate(n, 1e-5, 1.5, f64::NAN)), "NaN chi admitted");
+    assert!(matches!(hunt_crossley_dissipation_rate_typed(n, f64::NAN, 1.5, 0.15), Err(HertzRefusal::PotentialRefused { .. })), "NaN compression admitted");
+    assert!(matches!(hunt_crossley_dissipation_rate_typed(n, 1e-5, f64::NAN, 0.15), Err(HertzRefusal::PotentialRefused { .. })), "NaN rate admitted");
+    assert!(matches!(hunt_crossley_dissipation_rate_typed(n, 1e-5, 1.5, f64::NAN), Err(HertzRefusal::PotentialRefused { .. })), "NaN chi admitted");
     assert!(is_domain(&refuse_restitution_above_one(f64::NAN)), "NaN restitution admitted");
     assert!(is_domain(&refuse_restitution_above_one(f64::INFINITY)), "infinite restitution admitted");
 }
@@ -1057,7 +1058,7 @@ fn empty_and_zero_inputs_are_counted_or_refused() {
         assert!(is_domain(&hertz_sphere_plane_impact(p, &[], 5e-8, 0.05)), "admit path admitted {p:?}");
     }
     assert!(is_domain(&integrate_hertz_impact(base, &[], 0.0)), "zero step admitted");
-    assert!(is_domain(&energy_split_residual(0.0, &outcome)), "zero kinetic energy in admitted");
+    assert!(matches!(energy_split_residual_typed(0.0, &outcome), Err(HertzRefusal::SplitUnreadable { .. })), "zero kinetic energy in admitted");
 }
 
 /// The modal term: the modes given are counted on the outcome and take no energy from a rigid-plane impact, so the
@@ -1079,27 +1080,27 @@ fn modes_given_are_counted_and_take_no_energy() {
     assert_eq!(moded.kinetic_out_j.to_bits(), bare.kinetic_out_j.to_bits());
     assert_eq!(moded.dissipated_j.to_bits(), bare.dissipated_j.to_bits());
     let kinetic_in = 0.5 * base.mass_kg * base.v_in_m_s * base.v_in_m_s;
-    let r_bare = energy_split_residual(kinetic_in, &bare).expect("split");
-    let r_moded = energy_split_residual(kinetic_in, &moded).expect("split");
+    let r_bare = energy_split_residual_typed(kinetic_in, &bare).expect("split");
+    let r_moded = energy_split_residual_typed(kinetic_in, &moded).expect("split");
     assert_eq!(r_moded.to_bits(), r_bare.to_bits(), "the modes moved the split: {r_bare} to {r_moded}");
 }
 
-/// The non-finite arm of `energy_split_residual`: a kinetic energy in that is NaN, infinite or negative, and an
+/// The non-finite arm of `energy_split_residual_typed`: a kinetic energy in that is NaN, infinite or negative, and an
 /// outcome whose kinetic energy out or damping work is NaN or infinite, are typed refusals, never a residual.
 #[test]
 fn energy_split_residual_refuses_non_finite_readings() {
     let outcome = hertz_sphere_plane_impact(damped_params(), &[], 5e-8, 0.05).expect("damped admit");
     let kinetic_in = 0.5 * 0.045 * 2.0 * 2.0;
-    assert!(energy_split_residual(kinetic_in, &outcome).is_ok());
+    assert!(energy_split_residual_typed(kinetic_in, &outcome).is_ok());
     for k in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -kinetic_in] {
-        assert!(is_domain(&energy_split_residual(k, &outcome)), "kinetic in {k} admitted");
+        assert!(matches!(energy_split_residual_typed(k, &outcome), Err(HertzRefusal::SplitUnreadable { .. })), "kinetic in {k} admitted");
         assert!(!energy_split_closes(k, &outcome, 0.05), "kinetic in {k} closed");
     }
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let d = HertzImpactOutcome { dissipated_j: bad, ..outcome };
         let o = HertzImpactOutcome { kinetic_out_j: bad, ..outcome };
-        assert!(is_domain(&energy_split_residual(kinetic_in, &d)), "dissipated {bad} admitted");
-        assert!(is_domain(&energy_split_residual(kinetic_in, &o)), "kinetic out {bad} admitted");
+        assert!(matches!(energy_split_residual_typed(kinetic_in, &d), Err(HertzRefusal::SplitUnreadable { .. })), "dissipated {bad} admitted");
+        assert!(matches!(energy_split_residual_typed(kinetic_in, &o), Err(HertzRefusal::SplitUnreadable { .. })), "kinetic out {bad} admitted");
         assert!(!energy_split_closes(kinetic_in, &d, 0.05), "dissipated {bad} closed");
     }
 }
