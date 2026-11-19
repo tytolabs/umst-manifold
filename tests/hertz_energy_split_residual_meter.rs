@@ -14,6 +14,7 @@
 
 use std::process::Command;
 
+use umst_manifold::physics::hertz_energy_split_residual as meter;
 use umst_math::exact::{Enclosure, RatRefusal, Rational};
 
 use umst_manifold::physics::hertz_contact::{
@@ -205,11 +206,6 @@ fn a_non_finite_input_prints_its_typed_refusal_and_exits_2() {
     assert_eq!(run(&["--bogus", "1"]).code, 2);
 }
 
-/// The meter's own arithmetic and decision, compiled into this test from the binary's file so a synthetic enclosure
-/// reaches the same `decide` the binary prints; nothing here re-implements them.
-#[allow(dead_code, unused)]
-#[path = "../src/bin/hertz_energy_split_residual.rs"]
-mod meter;
 
 fn rat(num: i128, den: i128) -> Rational {
     Rational::new(num, den).expect("a rational")

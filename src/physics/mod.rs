@@ -30,6 +30,7 @@ pub mod mechanics_operator;
 #[cfg(feature = "mechanics-adjoint")]
 pub mod mechanics_solve_port;
 pub mod hertz_contact;
+pub mod hertz_energy_split_residual;
 pub use hertz_contact::{HertzImpactOutcome, HertzImpactParams};
 pub use hertz_contact::HertzRefusal;
 pub mod modal_loss;
