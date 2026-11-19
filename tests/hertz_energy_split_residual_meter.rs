@@ -187,6 +187,68 @@ fn a_non_finite_input_prints_its_typed_refusal_and_exits_2() {
     assert_eq!(run(&["--bogus", "1"]).code, 2);
 }
 
+/// The meter's own arithmetic and decision, compiled into this test from the binary's file so a synthetic enclosure
+/// reaches the same `decide` the binary prints; nothing here re-implements them.
+#[allow(dead_code, unused)]
+#[path = "../src/bin/hertz_energy_split_residual.rs"]
+mod meter;
+
+fn rat(num: i128, den: i128) -> meter::Rat {
+    meter::Rat::new(num, den).expect("a rational")
+}
+
+/// A large surplus reads Above under the `|r|` rule at the ordinary tolerance 5/100: the enclosure
+/// `[-3/10, -2/10]` (energy created) and, if the decision takes either side, `[2/10, 3/10]` (energy lost) both lie
+/// wholly outside `[-tol, tol]`; inside reads AtMost and a straddling end reads Undecided.
+#[test]
+fn a_large_surplus_reads_above_at_the_ordinary_tolerance() {
+    let tol = rat(5, 100);
+    let decide = |lo: meter::Rat, hi: meter::Rat| meter::decide(lo, hi, tol).expect("a decision");
+    assert_eq!(decide(rat(-3, 10), rat(-2, 10)), "Above");
+    assert_eq!(decide(rat(2, 10), rat(3, 10)), "Above");
+    assert_eq!(decide(rat(-1, 100), rat(1, 100)), "AtMost");
+    assert_eq!(decide(rat(-1, 10), rat(1, 100)), "Undecided{[-1/10,1/100]}");
+    assert_eq!(decide(rat(1, 100), rat(1, 10)), "Undecided{[1/100,1/10]}");
+}
+
+/// The rounding scale is the exact `floor(S/K) + 1` of the rational, never a float floor or a clamp: S/K below 1
+/// gives 1, S/K = 3 gives 4, 5/2 gives 3, and a negative S/K is the typed `ScaleNegative`.
+#[test]
+fn the_rounding_scale_is_exact_and_refuses_a_negative_sum() {
+    assert_eq!(meter::rounding_scale(rat(47, 50)).expect("scale"), 1);
+    assert_eq!(meter::rounding_scale(rat(0, 1)).expect("scale"), 1);
+    assert_eq!(meter::rounding_scale(rat(3, 1)).expect("scale"), 4);
+    assert_eq!(meter::rounding_scale(rat(5, 2)).expect("scale"), 3);
+    assert!(matches!(
+        meter::rounding_scale(rat(-1, 2)),
+        Err(meter::MeterRefusal::ScaleNegative)
+    ));
+}
+
+/// The commit the reading ran at is stated, never defaulted: an unset or empty `UMST_METER_COMMIT` prints the typed
+/// `CommitUnstated` refusal, exits 2 and prints no reading.
+#[test]
+fn an_unstated_commit_is_refused_and_prints_no_reading() {
+    for value in [None, Some(""), Some("  ")] {
+        let mut cmd = Command::new(BIN);
+        match value {
+            Some(v) => cmd.env("UMST_METER_COMMIT", v),
+            None => cmd.env_remove("UMST_METER_COMMIT"),
+        };
+        let out = cmd.output().expect("the binary runs");
+        let stdout = String::from_utf8(out.stdout).expect("utf8");
+        assert_eq!(out.status.code(), Some(2), "{value:?}: {stdout}");
+        assert!(
+            stdout.contains("refusal=CommitUnstated") && stdout.contains("exit=2"),
+            "{value:?}: {stdout}"
+        );
+        assert!(
+            !stdout.contains("reading=") && !stdout.contains("unstated"),
+            "{value:?}: {stdout}"
+        );
+    }
+}
+
 /// No regression of the typed coupled impact (a contact mode of modal mass 0.05 kg, 800 rad/s, loss factor 0.02,
 /// shape 1): its residual enclosure, with the same bound rule, lies inside `[-5/100, 5/100]` at the tip.
 #[test]

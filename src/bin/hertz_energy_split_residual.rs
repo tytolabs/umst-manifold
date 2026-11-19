@@ -20,7 +20,8 @@
 //! and the exit status is 2, never a residual.
 //!
 //! Usage: `hertz_energy_split_residual [--dt S] [--v-in V] [--mass M] [--tol N/D]`; the commit it ran at is read
-//! from the environment variable `UMST_METER_COMMIT` (stated by the operator who built it).
+//! from the environment variable `UMST_METER_COMMIT` (stated by the operator who built it); an unset or empty
+//! variable is the typed refusal `CommitUnstated` (exit 2, no reading), never a default identity.
 
 use std::process::ExitCode;
 
@@ -28,13 +29,13 @@ use umst_manifold::physics::hertz_contact::integrate_hertz_impact;
 
 /// An exact rational `num/den` with `den > 0`, reduced; every operation is checked, an overflow is a typed refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Rat {
-    num: i128,
-    den: i128,
+pub struct Rat {
+    pub num: i128,
+    pub den: i128,
 }
 
 #[derive(Debug)]
-enum MeterRefusal {
+pub enum MeterRefusal {
     /// A value that is not finite where the meter needs an exact rational.
     NonFinite(&'static str),
     /// The exact arithmetic left the 128-bit range: no reading is printed.
@@ -42,6 +43,10 @@ enum MeterRefusal {
     BadArgument(String),
     /// A typed refusal of hertz_contact (its Debug form).
     Hertz(String),
+    /// `UMST_METER_COMMIT` is unset or empty: the line names the commit the reading ran at, so there is no default.
+    CommitUnstated,
+    /// S/K is negative where the rounding scale needs a non-negative sum.
+    ScaleNegative,
 }
 
 fn gcd(mut a: i128, mut b: i128) -> i128 {
@@ -57,7 +62,7 @@ impl Rat {
     const ZERO: Rat = Rat { num: 0, den: 1 };
     const ONE: Rat = Rat { num: 1, den: 1 };
 
-    fn new(num: i128, den: i128) -> Option<Rat> {
+    pub fn new(num: i128, den: i128) -> Option<Rat> {
         if den == 0 {
             return None;
         }
@@ -148,7 +153,7 @@ impl Rat {
 
     /// `self <= o` by the continued-fraction comparison of the two fractions: no product of the two denominators is
     /// formed, so no operand pair leaves the 128-bit range.
-    fn le(self, o: Rat) -> Option<bool> {
+    pub fn le(self, o: Rat) -> Option<bool> {
         let (mut a, mut b, mut c, mut d) = (self.num, self.den, o.num, o.den);
         let ord = loop {
             let (qa, qc) = (a.div_euclid(b), c.div_euclid(d));
@@ -256,6 +261,35 @@ fn ov_le(a: Rat, b: Rat) -> Result<bool, MeterRefusal> {
     a.le(b).ok_or(MeterRefusal::RationalOverflow("comparison"))
 }
 
+/// `⌊S/K⌋ + 1` computed exactly in i128 from the rational `S/K` (a non-negative sum over a positive energy): the
+/// floor is the Euclidean quotient of numerator by denominator, so no float and no clamp is read. A negative `S/K`
+/// is `ScaleNegative`, an overflow of the sum is `RationalOverflow`.
+pub fn rounding_scale(s_over_k: Rat) -> Result<i128, MeterRefusal> {
+    if s_over_k.num < 0 {
+        return Err(MeterRefusal::ScaleNegative);
+    }
+    s_over_k
+        .num
+        .div_euclid(s_over_k.den)
+        .checked_add(1)
+        .ok_or(MeterRefusal::RationalOverflow("rounding scale"))
+}
+
+/// The two-sided decision on `|r|` for the enclosure `[lo, hi]` against `tol > 0`: `AtMost` iff `-tol <= lo` and
+/// `hi <= tol`; `Above` iff the enclosure lies wholly outside `[-tol, tol]`; else `Undecided{[lo, hi]}`.
+pub fn decide(lo: Rat, hi: Rat, tol: Rat) -> Result<String, MeterRefusal> {
+    let neg_tol = ov(Rat::ZERO.sub(tol), "-tol")?;
+    let within = ov_le(neg_tol, lo)? && ov_le(hi, tol)?;
+    let outside = !ov_le(lo, tol)? || !ov_le(neg_tol, hi)?;
+    Ok(if within {
+        "AtMost".to_string()
+    } else if outside {
+        "Above".to_string()
+    } else {
+        format!("Undecided{{[{lo},{hi}]}}")
+    })
+}
+
 fn reading(a: &Args, commit: &str) -> Result<String, MeterRefusal> {
     let (mass, v_in) = (a.mass, a.v_in);
     let run = |dt: f64| -> Result<(f64, f64), MeterRefusal> {
@@ -275,7 +309,7 @@ fn reading(a: &Args, commit: &str) -> Result<String, MeterRefusal> {
     let (ko2, dj2) = run(a.dt / 2.0)?;
     let (r1, s_over_k) = residual(kinetic_in, ko1, dj1)?;
     let (r2, _) = residual(kinetic_in, ko2, dj2)?;
-    let scale = i128::from((s_over_k.to_f64().floor() as i64).max(0) + 1);
+    let scale = rounding_scale(s_over_k)?;
     let rounding = ov(Rat::new(scale, 1i128 << 48), "rounding bound")?;
     let bound = ov(
         ov(r1.sub(r2), "r(dt)-r(dt/2)")?.abs().add(rounding),
@@ -284,17 +318,7 @@ fn reading(a: &Args, commit: &str) -> Result<String, MeterRefusal> {
     let lo = ov(r1.sub(bound), "lo")?;
     let hi = ov(r1.add(bound), "hi")?;
     let tol = a.tol;
-    let neg_tol = ov(Rat::ZERO.sub(tol), "-tol")?;
-    // two-sided on |r|: AtMost iff -tol <= lo and hi <= tol; Above iff the enclosure lies outside [-tol, tol]
-    let within = ov_le(neg_tol, lo)? && ov_le(hi, tol)?;
-    let outside = !ov_le(lo, tol)? || !ov_le(neg_tol, hi)?;
-    let abs = if within {
-        "AtMost".to_string()
-    } else if outside {
-        "Above".to_string()
-    } else {
-        format!("Undecided{{[{lo},{hi}]}}")
-    };
+    let abs = decide(lo, hi, tol)?;
     Ok(format!(
         "meter=PB-B10-ENERGY-SPLIT-RESIDUAL reading=rigid_untyped commit={commit} dt={:e} inputs=m:{:e},R:3.7e-2,Estar:1e9,v_in:{:e},chi:1.5e-1,no_modes residual={r1} bound={bound} rounding={rounding} lo={lo} hi={hi} residual_f64={:e} lo_f64={:e} hi_f64={:e} tolerance={tol} decision={abs} kinetic_out_j={ko1:e} dissipated_j={dj1:e} kinetic_in={kinetic_in:e}",
         a.dt,
@@ -308,7 +332,10 @@ fn reading(a: &Args, commit: &str) -> Result<String, MeterRefusal> {
 
 fn run() -> Result<(), MeterRefusal> {
     let a = parse_args()?;
-    let commit = std::env::var("UMST_METER_COMMIT").unwrap_or_else(|_| "unstated".to_string());
+    let commit = match std::env::var("UMST_METER_COMMIT") {
+        Ok(c) if !c.trim().is_empty() => c,
+        _ => return Err(MeterRefusal::CommitUnstated),
+    };
     println!("{}", reading(&a, &commit)?);
     Ok(())
 }
