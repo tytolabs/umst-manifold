@@ -11,16 +11,16 @@
 use std::process::ExitCode;
 
 use umst_manifold::physics::hertz_energy_split_residual::{
-    parse_args, read_fixture, reading, MeterRefusal, FIXTURE_PATH,
+    parse_args, read_fixture, reading, SplitResidualRefusal, FIXTURE_PATH,
 };
 
-fn run() -> Result<(), MeterRefusal> {
+fn run() -> Result<(), SplitResidualRefusal> {
     let fixture = read_fixture(FIXTURE_PATH)?;
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let a = parse_args(&fixture, &argv)?;
     let commit = match std::env::var("UMST_METER_COMMIT") {
         Ok(c) if !c.trim().is_empty() => c,
-        _ => return Err(MeterRefusal::CommitUnstated),
+        _ => return Err(SplitResidualRefusal::CommitUnstated),
     };
     println!("{}", reading(&a, &commit)?);
     Ok(())

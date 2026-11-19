@@ -62,7 +62,7 @@ fn f(stdout: &str, label: &str, key: &str) -> f64 {
 }
 
 /// The fixture's one copy of the numbers: the file the binary reads.
-fn fixture() -> meter::Fixture {
+fn fixture() -> meter::SplitResidualFixture {
     meter::read_fixture(meter::FIXTURE_PATH).expect("the fixture file reads")
 }
 
@@ -238,7 +238,7 @@ fn the_rounding_scale_is_exact_and_refuses_a_negative_sum() {
     assert_eq!(meter::rounding_scale(rat(5, 2)).expect("scale"), 3);
     assert!(matches!(
         meter::rounding_scale(rat(-1, 2)),
-        Err(meter::MeterRefusal::ScaleNegative)
+        Err(meter::SplitResidualRefusal::ScaleNegative)
     ));
 }
 
@@ -253,11 +253,11 @@ fn the_dyadic_conversion_is_exact_and_refuses_what_it_cannot_hold() {
     assert_eq!(r.num() as f64 / r.den() as f64, 0.045);
     assert!(matches!(
         meter::f64_exact(f64::NAN, "x"),
-        Err(meter::MeterRefusal::NonFinite("x"))
+        Err(meter::SplitResidualRefusal::NonFinite("x"))
     ));
     assert!(matches!(
         meter::f64_exact(1e300, "x"),
-        Err(meter::MeterRefusal::Exact("x", RatRefusal::Overflow))
+        Err(meter::SplitResidualRefusal::Exact("x", RatRefusal::Overflow))
     ));
 }
 
@@ -274,7 +274,7 @@ fn the_fixture_file_reads_exactly_and_refuses_what_it_cannot_parse() {
     assert_eq!(fx.dt_s, rat(5, 100_000_000));
     assert!(matches!(
         meter::read_fixture("/nonexistent/fixture.tsv"),
-        Err(meter::MeterRefusal::FixtureUnreadable(_))
+        Err(meter::SplitResidualRefusal::FixtureUnreadable(_))
     ));
     let text = std::fs::read_to_string(meter::FIXTURE_PATH).expect("the fixture file reads");
     let without = |name: &str| {
@@ -285,14 +285,14 @@ fn the_fixture_file_reads_exactly_and_refuses_what_it_cannot_parse() {
     };
     assert!(matches!(
         meter::parse_fixture(&without("radius_m")),
-        Err(meter::MeterRefusal::FixtureFieldMissing("radius_m"))
+        Err(meter::SplitResidualRefusal::FixtureFieldMissing("radius_m"))
     ));
     for bad in ["1e9", "0,15", "", "-", "abc", ".5"] {
         let broken = text.replace("\t0.15\t", &format!("\t{bad}\t"));
         assert!(
             matches!(
                 meter::parse_fixture(&broken),
-                Err(meter::MeterRefusal::FixtureValueUnparsed(
+                Err(meter::SplitResidualRefusal::FixtureValueUnparsed(
                     "hunt_crossley_chi_s_per_m"
                 ))
             ),

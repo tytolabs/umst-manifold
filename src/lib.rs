@@ -21,6 +21,9 @@ pub mod gate_server_router;
 pub mod manifest;
 pub mod physics;
 pub use physics::hertz_contact::{HertzImpactOutcome, HertzImpactParams};
+pub use physics::hertz_energy_split_residual::{
+    SplitResidualArgs, SplitResidualFixture, SplitResidualRefusal,
+};
 /// Helmholtz density filter: Richardson with a Gershgorin step, refusing an unconverged field.
 #[cfg(feature = "topology-density-evolution")]
 pub use physics::topology_filter::HelmholtzFilter;

@@ -39,7 +39,7 @@ use super::hertz_contact::{integrate_hertz_impact, HertzImpactParams};
 use umst_math::exact::{Enclosure, EnclosureRefusal, RatRefusal, Rational};
 
 #[derive(Debug)]
-pub enum MeterRefusal {
+pub enum SplitResidualRefusal {
     /// A value that is not finite where the meter needs an exact rational.
     NonFinite(&'static str),
     /// The exact arithmetic refused (the value it was computing, and `umst-math`'s typed reason): no reading is printed.
@@ -62,15 +62,15 @@ pub enum MeterRefusal {
 }
 
 /// The typed reason of an exact operation, named by the value it was computing.
-fn ex(r: Result<Rational, RatRefusal>, what: &'static str) -> Result<Rational, MeterRefusal> {
-    r.map_err(|e| MeterRefusal::Exact(what, e))
+fn ex(r: Result<Rational, RatRefusal>, what: &'static str) -> Result<Rational, SplitResidualRefusal> {
+    r.map_err(|e| SplitResidualRefusal::Exact(what, e))
 }
 
 /// The exact value of a finite f64 as a rational: `mantissa · 2^exponent` through `Rational::new`. A non-finite
 /// value is `NonFinite`; one that needs more than 126 bits (an exponent above 70 or below -120) is `Exact(.., Overflow)`.
-pub fn f64_exact(x: f64, what: &'static str) -> Result<Rational, MeterRefusal> {
+pub fn f64_exact(x: f64, what: &'static str) -> Result<Rational, SplitResidualRefusal> {
     if !x.is_finite() {
-        return Err(MeterRefusal::NonFinite(what));
+        return Err(SplitResidualRefusal::NonFinite(what));
     }
     let bits = x.to_bits();
     if bits << 1 == 0 {
@@ -88,11 +88,11 @@ pub fn f64_exact(x: f64, what: &'static str) -> Result<Rational, MeterRefusal> {
     let (mant, exp) = (mant >> tz, exp + tz);
     if exp >= 0 {
         if exp > 70 {
-            return Err(MeterRefusal::Exact(what, RatRefusal::Overflow));
+            return Err(SplitResidualRefusal::Exact(what, RatRefusal::Overflow));
         }
         ex(Rational::new(sign * (mant << exp), 1), what)
     } else if -exp > 120 {
-        Err(MeterRefusal::Exact(what, RatRefusal::Overflow))
+        Err(SplitResidualRefusal::Exact(what, RatRefusal::Overflow))
     } else {
         ex(Rational::new(sign * mant, 1i128 << (-exp)), what)
     }
@@ -106,7 +106,7 @@ pub const FIXTURE_PATH: &str = concat!(
 
 /// The fixture's parameters as exact rationals.
 #[derive(Clone, Copy, Debug)]
-pub struct Fixture {
+pub struct SplitResidualFixture {
     pub mass_kg: Rational,
     pub radius_m: Rational,
     pub e_star_pa: Rational,
@@ -133,21 +133,21 @@ fn parse_decimal(s: &str) -> Option<Rational> {
 }
 
 /// The rows of a fixture text: `#` lines and the header are skipped, the value of `name` is its second column.
-fn fixture_value(text: &str, name: &'static str) -> Result<Rational, MeterRefusal> {
+fn fixture_value(text: &str, name: &'static str) -> Result<Rational, SplitResidualRefusal> {
     let row = text
         .lines()
         .filter(|l| !l.starts_with('#'))
         .find(|l| l.split('\t').next() == Some(name))
-        .ok_or(MeterRefusal::FixtureFieldMissing(name))?;
+        .ok_or(SplitResidualRefusal::FixtureFieldMissing(name))?;
     row.split('\t')
         .nth(1)
         .and_then(parse_decimal)
-        .ok_or(MeterRefusal::FixtureValueUnparsed(name))
+        .ok_or(SplitResidualRefusal::FixtureValueUnparsed(name))
 }
 
 /// The fixture of a text (the file's content).
-pub fn parse_fixture(text: &str) -> Result<Fixture, MeterRefusal> {
-    Ok(Fixture {
+pub fn parse_fixture(text: &str) -> Result<SplitResidualFixture, SplitResidualRefusal> {
+    Ok(SplitResidualFixture {
         mass_kg: fixture_value(text, "mass_kg")?,
         radius_m: fixture_value(text, "radius_m")?,
         e_star_pa: fixture_value(text, "e_star_pa")?,
@@ -158,19 +158,19 @@ pub fn parse_fixture(text: &str) -> Result<Fixture, MeterRefusal> {
 }
 
 /// The fixture read from `path`.
-pub fn read_fixture(path: &str) -> Result<Fixture, MeterRefusal> {
+pub fn read_fixture(path: &str) -> Result<SplitResidualFixture, SplitResidualRefusal> {
     let text = std::fs::read_to_string(path)
-        .map_err(|e| MeterRefusal::FixtureUnreadable(format!("{path}: {e}")))?;
+        .map_err(|e| SplitResidualRefusal::FixtureUnreadable(format!("{path}: {e}")))?;
     parse_fixture(&text)
 }
 
 /// A rational as an f64, only where it is exactly `n/d` with both below 2^53, so the one division is the correctly
 /// rounded value of the rational (the nearest f64, the value the decimal literal of the same digits would have been);
 /// anything wider is `Exact(.., Overflow)`.
-pub fn f64_edge(r: Rational, what: &'static str) -> Result<f64, MeterRefusal> {
+pub fn f64_edge(r: Rational, what: &'static str) -> Result<f64, SplitResidualRefusal> {
     let bound = 1i128 << 53;
     if r.num().unsigned_abs() > bound.unsigned_abs() || r.den() > bound {
-        return Err(MeterRefusal::Exact(what, RatRefusal::Overflow));
+        return Err(SplitResidualRefusal::Exact(what, RatRefusal::Overflow));
     }
     Ok(r.num() as f64 / r.den() as f64)
 }
@@ -188,10 +188,10 @@ fn to_f64(r: Rational) -> f64 {
 /// `1 - (kinetic_out + dissipated) / kinetic_in` from the two outcome fields that exist at every commit read
 /// (kinetic_out_j, dissipated_j); the modal term of a no-mode impact is zero at every commit. Returns the residual
 /// and `S/K`.
-fn residual(kinetic_in_j: f64, ko: f64, dj: f64) -> Result<(Rational, Rational), MeterRefusal> {
+fn residual(kinetic_in_j: f64, ko: f64, dj: f64) -> Result<(Rational, Rational), SplitResidualRefusal> {
     let k = f64_exact(kinetic_in_j, "kinetic_in")?;
     if !k.is_positive() {
-        return Err(MeterRefusal::NonFinite("kinetic_in must be positive"));
+        return Err(SplitResidualRefusal::NonFinite("kinetic_in must be positive"));
     }
     let s = ex(
         f64_exact(ko, "kinetic_out")?.checked_add(f64_exact(dj, "contact dissipated")?),
@@ -201,7 +201,7 @@ fn residual(kinetic_in_j: f64, ko: f64, dj: f64) -> Result<(Rational, Rational),
     Ok((ex(Rational::ONE.checked_sub(sk), "1 - S/K")?, sk))
 }
 
-pub struct Args {
+pub struct SplitResidualArgs {
     dt: f64,
     v_in: f64,
     mass: f64,
@@ -215,8 +215,8 @@ pub struct Args {
     tol_text: String,
 }
 
-pub fn parse_args(fx: &Fixture, argv: &[String]) -> Result<Args, MeterRefusal> {
-    let mut a = Args {
+pub fn parse_args(fx: &SplitResidualFixture, argv: &[String]) -> Result<SplitResidualArgs, SplitResidualRefusal> {
+    let mut a = SplitResidualArgs {
         dt: f64_edge(fx.dt_s, "fixture dt")?,
         v_in: f64_edge(fx.v_in_m_s, "fixture v_in")?,
         mass: f64_edge(fx.mass_kg, "fixture mass")?,
@@ -231,10 +231,10 @@ pub fn parse_args(fx: &Fixture, argv: &[String]) -> Result<Args, MeterRefusal> {
     while let Some(flag) = it.next() {
         let val = it
             .next()
-            .ok_or_else(|| MeterRefusal::BadArgument(format!("{flag} needs a value")))?;
+            .ok_or_else(|| SplitResidualRefusal::BadArgument(format!("{flag} needs a value")))?;
         let f = |s: &str| {
             s.parse::<f64>()
-                .map_err(|_| MeterRefusal::BadArgument(format!("{flag} {s}")))
+                .map_err(|_| SplitResidualRefusal::BadArgument(format!("{flag} {s}")))
         };
         match flag.as_str() {
             "--dt" => a.dt = f(&val)?,
@@ -243,16 +243,16 @@ pub fn parse_args(fx: &Fixture, argv: &[String]) -> Result<Args, MeterRefusal> {
             "--tol" => {
                 let (n, d) = val
                     .split_once('/')
-                    .ok_or_else(|| MeterRefusal::BadArgument(format!("--tol {val}")))?;
+                    .ok_or_else(|| SplitResidualRefusal::BadArgument(format!("--tol {val}")))?;
                 let (n, d) = (n.parse::<i128>(), d.parse::<i128>());
                 a.tol = match (n, d) {
                     (Ok(n), Ok(d)) if n > 0 && d > 0 => Rational::new(n, d)
-                        .map_err(|_| MeterRefusal::BadArgument(format!("--tol {val}")))?,
-                    _ => return Err(MeterRefusal::BadArgument(format!("--tol {val}"))),
+                        .map_err(|_| SplitResidualRefusal::BadArgument(format!("--tol {val}")))?,
+                    _ => return Err(SplitResidualRefusal::BadArgument(format!("--tol {val}"))),
                 };
                 a.tol_text = val;
             }
-            _ => return Err(MeterRefusal::BadArgument(flag)),
+            _ => return Err(SplitResidualRefusal::BadArgument(flag)),
         }
     }
     Ok(a)
@@ -261,21 +261,21 @@ pub fn parse_args(fx: &Fixture, argv: &[String]) -> Result<Args, MeterRefusal> {
 /// `⌊S/K⌋ + 1` computed exactly in i128 from the rational `S/K` (a non-negative sum over a positive energy): the
 /// floor is the Euclidean quotient of numerator by denominator, so no float and no clamp is read. A negative `S/K`
 /// is `ScaleNegative`, an overflow of the sum is `Exact(.., Overflow)`.
-pub fn rounding_scale(s_over_k: Rational) -> Result<i128, MeterRefusal> {
+pub fn rounding_scale(s_over_k: Rational) -> Result<i128, SplitResidualRefusal> {
     if s_over_k.is_negative() {
-        return Err(MeterRefusal::ScaleNegative);
+        return Err(SplitResidualRefusal::ScaleNegative);
     }
     s_over_k
         .num()
         .div_euclid(s_over_k.den())
         .checked_add(1)
-        .ok_or(MeterRefusal::Exact("rounding scale", RatRefusal::Overflow))
+        .ok_or(SplitResidualRefusal::Exact("rounding scale", RatRefusal::Overflow))
 }
 
 /// The two-sided decision on `|r|` for the enclosure against `tol > 0`: `AtMost` iff `-tol <= lo` and `hi <= tol`;
 /// `Above` iff the enclosure lies wholly outside `[-tol, tol]`; else `Undecided{[lo, hi]}`. `Rational`'s order is
 /// exact and never overflows.
-pub fn decide(e: &Enclosure, tol: Rational) -> Result<String, MeterRefusal> {
+pub fn decide(e: &Enclosure, tol: Rational) -> Result<String, SplitResidualRefusal> {
     let neg_tol = ex(tol.checked_neg(), "-tol")?;
     let (lo, hi) = (e.lo(), e.hi());
     Ok(if neg_tol <= lo && hi <= tol {
@@ -287,9 +287,9 @@ pub fn decide(e: &Enclosure, tol: Rational) -> Result<String, MeterRefusal> {
     })
 }
 
-pub fn reading(a: &Args, commit: &str) -> Result<String, MeterRefusal> {
+pub fn reading(a: &SplitResidualArgs, commit: &str) -> Result<String, SplitResidualRefusal> {
     let (mass, v_in) = (a.mass, a.v_in);
-    let run = |dt: f64| -> Result<(f64, f64), MeterRefusal> {
+    let run = |dt: f64| -> Result<(f64, f64), SplitResidualRefusal> {
         let params = HertzImpactParams {
             mass_kg: mass,
             radius_m: a.radius,
@@ -298,7 +298,7 @@ pub fn reading(a: &Args, commit: &str) -> Result<String, MeterRefusal> {
             hunt_crossley_chi_s_per_m: a.chi,
         };
         let o = integrate_hertz_impact(params, &[], dt)
-            .map_err(|e| MeterRefusal::Hertz(format!("{e:?}")))?;
+            .map_err(|e| SplitResidualRefusal::Hertz(format!("{e:?}")))?;
         Ok((o.kinetic_out_j, o.dissipated_j))
     };
     let kinetic_in = a.half * mass * v_in * v_in;
@@ -317,7 +317,7 @@ pub fn reading(a: &Args, commit: &str) -> Result<String, MeterRefusal> {
     let bound = ex(diff.checked_add(rounding), "bound")?;
     let lo = ex(r1.checked_sub(bound), "lo")?;
     let hi = ex(r1.checked_add(bound), "hi")?;
-    let enclosure = Enclosure::new(lo, hi).map_err(MeterRefusal::Enclosure)?;
+    let enclosure = Enclosure::new(lo, hi).map_err(SplitResidualRefusal::Enclosure)?;
     let decision = decide(&enclosure, a.tol)?;
     Ok(format!(
         "meter=PB-B10-ENERGY-SPLIT-RESIDUAL reading=rigid_untyped commit={commit} dt={:e} inputs=m:{:e},R:{:e},Estar:{:e},v_in:{:e},chi:{:e},no_modes residual={} bound={} rounding={} lo={} hi={} residual_f64={:e} lo_f64={:e} hi_f64={:e} tolerance={} decision={decision} kinetic_out_j={ko1:e} dissipated_j={dj1:e} kinetic_in={kinetic_in:e}",
