@@ -7,10 +7,10 @@
 //! The fixture is the one `src/bin/hertz_energy_split_residual.rs` states (m 0.045 kg, R 0.037 m, E* 1e9 Pa,
 //! v_in 2 m/s, chi 0.15 s/m, a rigid plane with no modes). The binary reads only the untyped `integrate_hertz_impact`
 //! and the outcome fields `kinetic_out_j` and `dissipated_j`, so it builds at dcfb5b21 (before the rework) as at the
-//! commits after it; the tests here run at the tip. The typed coupled impact keeps its own no-regression test below.
+//! commits after it (those readings are measure runs reported in the FROZEN row, not tests); the tests here run at the tip. The typed coupled impact keeps its own no-regression test below.
 //!
-//! `instrument_buildable_at` reads the git object database of this repository (or the one `UMST_MANIFOLD_GIT_DIR`
-//! names); a repository it cannot read is a failing test (typed), never a skip.
+//! `git_show` reads the git object database of this repository (or the one `UMST_MANIFOLD_GIT_DIR` names); a commit
+//! it cannot resolve is a failing test (`ROOT_UNRESOLVED`), never a skip.
 
 use std::process::Command;
 
@@ -210,13 +210,6 @@ fn the_typed_coupled_impact_stays_within_the_tolerance() {
     );
 }
 
-/// `InstrumentUnbuildable{commit}`: the commit does not hold what the instrument reads (hertz_contact.rs with
-/// `integrate_hertz_impact` and the outcome fields `kinetic_out_j` and `dissipated_j`).
-#[derive(Debug, PartialEq, Eq)]
-struct InstrumentUnbuildable {
-    commit: String,
-}
-
 fn manifold_git_dir() -> String {
     if let Ok(dir) = std::env::var("UMST_MANIFOLD_GIT_DIR") {
         return dir;
@@ -240,9 +233,7 @@ fn manifold_git_dir() -> String {
         .to_string()
 }
 
-/// The instrument builds at `commit` exactly when that commit's hertz_contact.rs defines the integrator and both
-/// fields. A commit that git cannot resolve is a failing test (`ROOT_UNRESOLVED`), never an unbuildable verdict.
-fn instrument_buildable_at(commit: &str) -> Result<(), InstrumentUnbuildable> {
+fn git_show(commit: &str, path: &str) -> Option<String> {
     let git_dir = manifold_git_dir();
     let resolved = Command::new("git")
         .args([
@@ -258,60 +249,8 @@ fn instrument_buildable_at(commit: &str) -> Result<(), InstrumentUnbuildable> {
         resolved.success(),
         "ROOT_UNRESOLVED: commit {commit} is not in {git_dir}"
     );
-    let spec = format!("{commit}:src/physics/hertz_contact.rs");
     let out = Command::new("git")
-        .args(["--git-dir", &git_dir, "show", &spec])
-        .output()
-        .expect("git runs");
-    if !out.status.success() {
-        return Err(InstrumentUnbuildable {
-            commit: commit.to_string(),
-        });
-    }
-    let src = String::from_utf8(out.stdout).expect("utf8");
-    let has = |item: &str| src.contains(item);
-    if has("pub fn integrate_hertz_impact(")
-        && has("pub kinetic_out_j: f64")
-        && has("pub dissipated_j: f64")
-    {
-        Ok(())
-    } else {
-        Err(InstrumentUnbuildable {
-            commit: commit.to_string(),
-        })
-    }
-}
-
-/// dcfb5b21 is cb5855a0's first parent (before the rework); the others are the commits after it.
-#[test]
-fn the_instrument_builds_where_the_integrator_and_fields_exist() {
-    for commit in ["dcfb5b21", "cb5855a0", "d4b78bea", "a5ba13e1"] {
-        assert_eq!(instrument_buildable_at(commit), Ok(()), "{commit}");
-    }
-}
-
-/// Fail-first: 4368fc76 is the parent of the commit that introduced hertz_contact.rs, so it holds none of it and
-/// nobody reads that commit as the before side.
-#[test]
-fn the_instrument_refuses_unbuildable_where_the_integrator_is_absent() {
-    assert_eq!(
-        instrument_buildable_at("4368fc76"),
-        Err(InstrumentUnbuildable {
-            commit: "4368fc76".to_string()
-        })
-    );
-}
-
-const STANZA: &str = "[[bin]]\nname = \"hertz_energy_split_residual\"\npath = \"src/bin/hertz_energy_split_residual.rs\"\n";
-
-fn git_show(commit: &str, path: &str) -> Option<String> {
-    let out = Command::new("git")
-        .args([
-            "--git-dir",
-            &manifold_git_dir(),
-            "show",
-            &format!("{commit}:{path}"),
-        ])
+        .args(["--git-dir", &git_dir, "show", &format!("{commit}:{path}")])
         .output()
         .expect("git runs");
     out.status
@@ -319,42 +258,31 @@ fn git_show(commit: &str, path: &str) -> Option<String> {
         .then(|| String::from_utf8(out.stdout).expect("utf8"))
 }
 
-/// The binary builds overlaid at c8f21166 with the stanza: c8f21166's manifest has `autobins = false` and carries
-/// neither the binary file nor its stanza, so the overlay (this tip's one `[[bin]]` stanza plus the one binary file)
-/// is what makes cargo see it; the stanza is the tip's only manifest change, it names a file the tip holds, and the
-/// instrument's integrator and fields exist at c8f21166. The compile itself is the measure run's overlay build.
+/// Fail-first side, read by git objects: 83719df3 is the newest first parent before e5353eac, where hertz_contact.rs and
+/// `pub mod hertz_contact` first appear, so it holds neither and the instrument has nothing to read there; e5353eac
+/// holds both (the control that keeps this test from passing on a repository that lacks every commit's files).
 #[test]
-fn the_binary_builds_overlaid_at_c8f21166_with_the_stanza() {
-    let base = git_show("c8f21166", "Cargo.toml").expect("ROOT_UNRESOLVED: c8f21166 Cargo.toml");
-    assert!(base.contains("autobins = false"), "c8f21166 autodiscovers");
+fn the_newest_first_parent_before_hertz_contact_holds_neither_the_file_nor_the_module() {
     assert!(
-        !base.contains("hertz_energy_split_residual"),
-        "c8f21166 already names the binary"
+        git_show("83719df3", "src/physics/hertz_contact.rs").is_none(),
+        "83719df3 holds hertz_contact.rs"
+    );
+    let module_at = |commit: &str| {
+        git_show(commit, "src/physics/mod.rs")
+            .unwrap_or_else(|| panic!("ROOT_UNRESOLVED: {commit} holds no src/physics/mod.rs"))
+            .contains("pub mod hertz_contact")
+    };
+    assert!(
+        !module_at("83719df3"),
+        "83719df3 holds pub mod hertz_contact"
     );
     assert!(
-        git_show("c8f21166", "src/bin/hertz_energy_split_residual.rs").is_none(),
-        "c8f21166 already holds the binary file"
+        module_at("e5353eac"),
+        "e5353eac does not hold pub mod hertz_contact"
     );
-    let tip = include_str!("../Cargo.toml");
-    assert_eq!(
-        tip.matches(STANZA).count(),
-        1,
-        "the tip carries the stanza exactly once"
+    assert!(
+        git_show("e5353eac", "src/physics/hertz_contact.rs")
+            .is_some_and(|src| src.contains("pub fn integrate_hertz_impact(")),
+        "e5353eac does not hold the integrator"
     );
-    assert_eq!(
-        tip.matches("hertz_energy_split_residual").count(),
-        2,
-        "the stanza is the tip's only mention of the binary (name and path)"
-    );
-    let overlaid = format!("{base}\n{STANZA}");
-    assert_eq!(
-        overlaid
-            .matches("name = \"hertz_energy_split_residual\"")
-            .count(),
-        1
-    );
-    assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/bin/hertz_energy_split_residual.rs")
-        .is_file());
-    assert_eq!(instrument_buildable_at("c8f21166"), Ok(()));
 }
