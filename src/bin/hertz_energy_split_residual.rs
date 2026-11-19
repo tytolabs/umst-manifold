@@ -3,33 +3,28 @@
 //! PB-B10-ENERGY-SPLIT-RESIDUAL-METER: the energy-split residual of the Hunt–Crossley impact as a measured
 //! quantity at a commit, never a test count.
 //!
-//! For the third-verification fixture (m 0.045 kg, R 0.037 m, E* 1e9 Pa, v_in 2 m/s, χ 0.15 s/m, modal amplitude
-//! 0.05) the binary integrates the impact at the step `dt` and at `dt/2` and prints the residual
-//! `1 − (kinetic_out + contact dissipated + modal stored + modal dissipated) / kinetic_in` as an exact rational
-//! `p/q` of the f64 values it reads (each f64 converted exactly) with the enclosure `[lo, hi]` around it:
-//! `bound = |r(dt) − r(dt/2)| + rounding`, the difference covering the integration error and the rounding term the
-//! f64 sum (`8·2⁻⁵³·(⌊S/K⌋+1)·2` ≥ 8u·S/K, a power of two, stated beside it). The decision against the tolerance
-//! (default 5/100) is `AtMost` only when `hi ≤ tol`, `Above` only when `lo > tol`, else `Undecided{[lo, hi]}`.
+//! For the third-verification fixture (m 0.045 kg, R 0.037 m, E* 1e9 Pa, v_in 2 m/s, χ 0.15 s/m, a rigid plane,
+//! no modes) the binary integrates the impact at the step `dt` and at `dt/2` with [`integrate_hertz_impact`] and
+//! prints the residual `1 − (kinetic_out + contact dissipated) / kinetic_in` as an exact rational `p/q` of the f64
+//! values it reads (each f64 converted exactly), with the enclosure `[lo, hi]` around it:
+//! `bound = |r(dt) − r(dt/2)| + rounding`, the difference covering the integration error and the rounding term
+//! (`2⁻⁴⁸·(⌊S/K⌋+1)`, at least 8·2⁻⁵³·S/K, the f64 sum's rounding bound, a power of two) stated beside it.
+//! The decision against the tolerance (default 5/100) is two-sided on `|r|`: `AtMost` only when
+//! `−tol ≤ lo` and `hi ≤ tol`, `Above` only when the enclosure lies wholly outside `[−tol, tol]`, else
+//! `Undecided{[lo, hi]}`.
 //!
-//! The binary calls ONLY [`integrate_hertz_impact_typed`] and [`integrate_hertz_modal_impact_typed`], which exist at
-//! umst-manifold c8f21166 and at a5ba13e1 and at no earlier first parent of PB-B10-CONTACT-REWORK's cited commits,
-//! so one instrument reads both sides of the rework. A refusal of hertz_contact (a negative term, a non-finite
-//! input) is printed as its typed refusal and the exit status is 2, never a residual.
-//!
-//! Fixture assumption (the cell names "modal amplitude 0.05"): the sound mode `{amplitude 0.05, ω 800 rad/s,
-//! η 0.02}` of the damped-ball test, driven as the contact mode `{M 0.05 kg, ω 800, η 0.02, φ 1}` of the coupled
-//! reading; the rigid-plane reading (no modal degree of freedom) is printed on a second line.
+//! The binary reads only `integrate_hertz_impact`, `HertzImpactOutcome::kinetic_out_j` and
+//! `HertzImpactOutcome::dissipated_j`, which exist at umst-manifold dcfb5b21 (cb5855a0's first parent, before the
+//! rework) and at cb5855a0, d4b78bea and a5ba13e1 (after), so one instrument reads both sides. A no-mode impact
+//! has no modal term at any of them. A refusal of hertz_contact (a non-finite input) is printed as its typed refusal
+//! and the exit status is 2, never a residual.
 //!
 //! Usage: `hertz_energy_split_residual [--dt S] [--v-in V] [--mass M] [--tol N/D]`; the commit it ran at is read
 //! from the environment variable `UMST_METER_COMMIT` (stated by the operator who built it).
 
 use std::process::ExitCode;
 
-use umst_manifold::physics::hertz_contact::{
-    integrate_hertz_impact_typed, integrate_hertz_modal_impact_typed, ContactMode,
-    HertzImpactOutcome, HertzImpactParams, ModalEnergy,
-};
-use umst_manifold::physics::modal_loss::ImpactSoundMode;
+use umst_manifold::physics::hertz_contact::integrate_hertz_impact;
 
 /// An exact rational `num/den` with `den > 0`, reduced; every operation is checked, an overflow is a typed refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,32 +193,19 @@ fn ov(r: Option<Rat>, what: &'static str) -> Result<Rat, MeterRefusal> {
     r.ok_or(MeterRefusal::RationalOverflow(what))
 }
 
-/// `1 − (kinetic_out + dissipated + modal stored + modal dissipated) / kinetic_in`, exact over the f64 values read,
-/// with the sum `S` it used (for the rounding bound).
-fn residual(kinetic_in_j: f64, o: &HertzImpactOutcome) -> Result<(Rat, Rat), MeterRefusal> {
+/// `1 - (kinetic_out + dissipated) / kinetic_in` from the two outcome fields that exist at every commit read
+/// (kinetic_out_j, dissipated_j); the modal term of a no-mode impact is zero at every commit.
+fn residual(kinetic_in_j: f64, ko: f64, dj: f64) -> Result<(Rat, Rat), MeterRefusal> {
     let k = rat(kinetic_in_j, "kinetic_in")?;
     if k.num <= 0 {
         return Err(MeterRefusal::NonFinite("kinetic_in must be positive"));
     }
-    let mut s = ov(
-        rat(o.kinetic_out_j, "kinetic_out")?.add(rat(o.dissipated_j, "contact dissipated")?),
+    let s = ov(
+        rat(ko, "kinetic_out")?.add(rat(dj, "contact dissipated")?),
         "sum",
     )?;
-    if let ModalEnergy::Coupled {
-        stored_j,
-        dissipated_j,
-        ..
-    } = o.modal
-    {
-        s = ov(s.add(rat(stored_j, "modal stored")?), "sum")?;
-        s = ov(s.add(rat(dissipated_j, "modal dissipated")?), "sum")?;
-    }
-    let r = ov(Rat::ONE.sub(ov(s.div(k), "S/K")?), "1 - S/K")?;
-    Ok((r, ov(s.div(k), "S/K")?))
-}
-
-fn hertz<T>(r: Result<T, impl core::fmt::Debug>) -> Result<T, MeterRefusal> {
-    r.map_err(|e| MeterRefusal::Hertz(format!("{e:?}")))
+    let sk = ov(s.div(k), "S/K")?;
+    Ok((ov(Rat::ONE.sub(sk), "1 - S/K")?, sk))
 }
 
 struct Args {
@@ -259,7 +241,7 @@ fn parse_args() -> Result<Args, MeterRefusal> {
                     .ok_or_else(|| MeterRefusal::BadArgument(format!("--tol {val}")))?;
                 let (n, d) = (n.parse::<i128>(), d.parse::<i128>());
                 a.tol = match (n, d) {
-                    (Ok(n), Ok(d)) if d > 0 => Rat::new(n, d)
+                    (Ok(n), Ok(d)) if n > 0 && d > 0 => Rat::new(n, d)
                         .ok_or_else(|| MeterRefusal::BadArgument(format!("--tol {val}")))?,
                     _ => return Err(MeterRefusal::BadArgument(format!("--tol {val}"))),
                 }
@@ -270,18 +252,29 @@ fn parse_args() -> Result<Args, MeterRefusal> {
     Ok(a)
 }
 
-/// One reading: the residual at `dt` and at `dt/2`, the enclosure and the decision against `tol`.
-fn reading(
-    label: &str,
-    a: &Args,
-    run: &dyn Fn(f64) -> Result<HertzImpactOutcome, MeterRefusal>,
-    params: HertzImpactParams,
-    commit: &str,
-) -> Result<String, MeterRefusal> {
-    let kinetic_in = 0.5 * params.mass_kg * params.v_in_m_s * params.v_in_m_s;
-    let (r1, s_over_k) = residual(kinetic_in, &run(a.dt)?)?;
-    let (r2, _) = residual(kinetic_in, &run(a.dt / 2.0)?)?;
-    // rounding of the f64 sum: 8·2^-53·(S/K) ≤ 2^-48·(⌊S/K⌋+1) with a 4x margin for the f64 floor
+fn ov_le(a: Rat, b: Rat) -> Result<bool, MeterRefusal> {
+    a.le(b).ok_or(MeterRefusal::RationalOverflow("comparison"))
+}
+
+fn reading(a: &Args, commit: &str) -> Result<String, MeterRefusal> {
+    let (mass, v_in) = (a.mass, a.v_in);
+    let run = |dt: f64| -> Result<(f64, f64), MeterRefusal> {
+        let params = umst_manifold::physics::hertz_contact::HertzImpactParams {
+            mass_kg: mass,
+            radius_m: 0.037,
+            e_star_pa: 1.0e9,
+            v_in_m_s: v_in,
+            hunt_crossley_chi_s_per_m: 0.15,
+        };
+        let o = integrate_hertz_impact(params, &[], dt)
+            .map_err(|e| MeterRefusal::Hertz(format!("{e:?}")))?;
+        Ok((o.kinetic_out_j, o.dissipated_j))
+    };
+    let kinetic_in = 0.5 * mass * v_in * v_in;
+    let (ko1, dj1) = run(a.dt)?;
+    let (ko2, dj2) = run(a.dt / 2.0)?;
+    let (r1, s_over_k) = residual(kinetic_in, ko1, dj1)?;
+    let (r2, _) = residual(kinetic_in, ko2, dj2)?;
     let scale = i128::from((s_over_k.to_f64().floor() as i64).max(0) + 1);
     let rounding = ov(Rat::new(scale, 1i128 << 48), "rounding bound")?;
     let bound = ov(
@@ -290,57 +283,33 @@ fn reading(
     )?;
     let lo = ov(r1.sub(bound), "lo")?;
     let hi = ov(r1.add(bound), "hi")?;
-    let decision = if ov_le(hi, a.tol)? {
+    let tol = a.tol;
+    let neg_tol = ov(Rat::ZERO.sub(tol), "-tol")?;
+    // two-sided on |r|: AtMost iff -tol <= lo and hi <= tol; Above iff the enclosure lies outside [-tol, tol]
+    let within = ov_le(neg_tol, lo)? && ov_le(hi, tol)?;
+    let outside = !ov_le(lo, tol)? || !ov_le(neg_tol, hi)?;
+    let abs = if within {
         "AtMost".to_string()
-    } else if !ov_le(lo, a.tol)? {
+    } else if outside {
         "Above".to_string()
     } else {
         format!("Undecided{{[{lo},{hi}]}}")
     };
     Ok(format!(
-        "meter=PB-B10-ENERGY-SPLIT-RESIDUAL reading={label} commit={commit} dt={:e} inputs=m:{:e},R:{:e},Estar:{:e},v_in:{:e},chi:{:e},sound_mode:amp0.05/w800/eta0.02,contact_mode:M0.05/w800/eta0.02/phi1 residual={r1} bound={bound} rounding={rounding} lo={lo} hi={hi} residual_f64={:e} lo_f64={:e} hi_f64={:e} tolerance={} decision={decision}",
+        "meter=PB-B10-ENERGY-SPLIT-RESIDUAL reading=rigid_untyped commit={commit} dt={:e} inputs=m:{:e},R:3.7e-2,Estar:1e9,v_in:{:e},chi:1.5e-1,no_modes residual={r1} bound={bound} rounding={rounding} lo={lo} hi={hi} residual_f64={:e} lo_f64={:e} hi_f64={:e} tolerance={tol} decision={abs} kinetic_out_j={ko1:e} dissipated_j={dj1:e} kinetic_in={kinetic_in:e}",
         a.dt,
-        params.mass_kg,
-        params.radius_m,
-        params.e_star_pa,
-        params.v_in_m_s,
-        params.hunt_crossley_chi_s_per_m,
+        mass,
+        v_in,
         r1.to_f64(),
         lo.to_f64(),
         hi.to_f64(),
-        a.tol,
     ))
-}
-
-fn ov_le(a: Rat, b: Rat) -> Result<bool, MeterRefusal> {
-    a.le(b).ok_or(MeterRefusal::RationalOverflow("comparison"))
 }
 
 fn run() -> Result<(), MeterRefusal> {
     let a = parse_args()?;
     let commit = std::env::var("UMST_METER_COMMIT").unwrap_or_else(|_| "unstated".to_string());
-    let params = HertzImpactParams {
-        mass_kg: a.mass,
-        radius_m: 0.037,
-        e_star_pa: 1.0e9,
-        v_in_m_s: a.v_in,
-        hunt_crossley_chi_s_per_m: 0.15,
-    };
-    let sound = [ImpactSoundMode {
-        amplitude: 0.05,
-        omega_rad_s: 800.0,
-        eta: 0.02,
-    }];
-    let modes = [ContactMode {
-        modal_mass_kg: 0.05,
-        omega_rad_s: 800.0,
-        eta: 0.02,
-        shape_at_contact: 1.0,
-    }];
-    let coupled = |dt: f64| hertz(integrate_hertz_modal_impact_typed(params, &modes, dt));
-    let rigid = |dt: f64| hertz(integrate_hertz_impact_typed(params, &sound, dt));
-    println!("{}", reading("coupled", &a, &coupled, params, &commit)?);
-    println!("{}", reading("rigid_plane", &a, &rigid, params, &commit)?);
+    println!("{}", reading(&a, &commit)?);
     Ok(())
 }
 
