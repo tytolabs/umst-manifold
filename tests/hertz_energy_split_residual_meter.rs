@@ -14,6 +14,8 @@
 
 use std::process::Command;
 
+use umst_math::exact::{Enclosure, RatRefusal, Rational};
+
 use umst_manifold::physics::hertz_contact::{
     energy_split_residual_typed, integrate_hertz_impact, integrate_hertz_modal_impact_typed,
     ContactMode, HertzImpactParams,
@@ -193,8 +195,8 @@ fn a_non_finite_input_prints_its_typed_refusal_and_exits_2() {
 #[path = "../src/bin/hertz_energy_split_residual.rs"]
 mod meter;
 
-fn rat(num: i128, den: i128) -> meter::Rat {
-    meter::Rat::new(num, den).expect("a rational")
+fn rat(num: i128, den: i128) -> Rational {
+    Rational::new(num, den).expect("a rational")
 }
 
 /// A large surplus reads Above under the `|r|` rule at the ordinary tolerance 5/100: the enclosure
@@ -203,7 +205,10 @@ fn rat(num: i128, den: i128) -> meter::Rat {
 #[test]
 fn a_large_surplus_reads_above_at_the_ordinary_tolerance() {
     let tol = rat(5, 100);
-    let decide = |lo: meter::Rat, hi: meter::Rat| meter::decide(lo, hi, tol).expect("a decision");
+    let decide = |lo: Rational, hi: Rational| {
+        let e = Enclosure::new(lo, hi).expect("lo <= hi");
+        meter::decide(&e, tol).expect("a decision")
+    };
     assert_eq!(decide(rat(-3, 10), rat(-2, 10)), "Above");
     assert_eq!(decide(rat(2, 10), rat(3, 10)), "Above");
     assert_eq!(decide(rat(-1, 100), rat(1, 100)), "AtMost");
@@ -222,6 +227,25 @@ fn the_rounding_scale_is_exact_and_refuses_a_negative_sum() {
     assert!(matches!(
         meter::rounding_scale(rat(-1, 2)),
         Err(meter::MeterRefusal::ScaleNegative)
+    ));
+}
+
+/// The dyadic conversion is exact and typed: 3/4 and 1/2 come back as themselves, a non-finite value is `NonFinite`
+/// and one beyond i128 is `Exact(.., Overflow)`, never a clamp or a default.
+#[test]
+fn the_dyadic_conversion_is_exact_and_refuses_what_it_cannot_hold() {
+    assert_eq!(meter::f64_exact(0.75, "x").expect("3/4"), rat(3, 4));
+    assert_eq!(meter::f64_exact(-0.5, "x").expect("-1/2"), rat(-1, 2));
+    assert_eq!(meter::f64_exact(0.0, "x").expect("0"), Rational::ZERO);
+    let r = meter::f64_exact(0.045, "x").expect("0.045");
+    assert_eq!(r.num() as f64 / r.den() as f64, 0.045);
+    assert!(matches!(
+        meter::f64_exact(f64::NAN, "x"),
+        Err(meter::MeterRefusal::NonFinite("x"))
+    ));
+    assert!(matches!(
+        meter::f64_exact(1e300, "x"),
+        Err(meter::MeterRefusal::Exact("x", RatRefusal::Overflow))
     ));
 }
 
