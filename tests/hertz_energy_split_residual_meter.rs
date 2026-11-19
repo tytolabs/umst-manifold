@@ -60,20 +60,36 @@ fn f(stdout: &str, label: &str, key: &str) -> f64 {
         .unwrap_or_else(|e| panic!("{key}: {e}"))
 }
 
+/// The fixture's one copy of the numbers: the file the binary reads.
+fn fixture() -> meter::Fixture {
+    meter::read_fixture(meter::FIXTURE_PATH).expect("the fixture file reads")
+}
+
+fn edge(r: Rational) -> f64 {
+    meter::f64_edge(r, "test").expect("the value converts to f64")
+}
+
+/// The fixture step `dt` and half of it, as the binary computes them.
+fn fixture_dt() -> (f64, f64) {
+    let dt = edge(fixture().dt_s);
+    (dt, dt * edge(rat(1, 2)))
+}
+
 fn params() -> HertzImpactParams {
+    let fx = fixture();
     HertzImpactParams {
-        mass_kg: 0.045,
-        radius_m: 0.037,
-        e_star_pa: 1.0e9,
-        v_in_m_s: 2.0,
-        hunt_crossley_chi_s_per_m: 0.15,
+        mass_kg: edge(fx.mass_kg),
+        radius_m: edge(fx.radius_m),
+        e_star_pa: edge(fx.e_star_pa),
+        v_in_m_s: edge(fx.v_in_m_s),
+        hunt_crossley_chi_s_per_m: edge(fx.chi_s_per_m),
     }
 }
 
 const READING: &str = "rigid_untyped";
 
 fn kinetic_in() -> f64 {
-    0.5 * params().mass_kg * params().v_in_m_s * params().v_in_m_s
+    edge(rat(1, 2)) * params().mass_kg * params().v_in_m_s * params().v_in_m_s
 }
 
 /// The library's residual `(sum - kinetic_in) / kinetic_in` of the no-mode impact at `dt`; the meter prints its
@@ -88,13 +104,13 @@ fn the_enclosure_contains_the_librarys_residual() {
     let r = run(&[]);
     assert_eq!(r.code, 0, "{}", r.stdout);
     assert_eq!(field(&r.stdout, READING, "commit"), "test-commit");
-    assert_eq!(f(&r.stdout, READING, "dt"), 5e-8);
+    assert_eq!(f(&r.stdout, READING, "dt"), fixture_dt().0);
     let (lo, hi, value) = (
         f(&r.stdout, READING, "lo_f64"),
         f(&r.stdout, READING, "hi_f64"),
         f(&r.stdout, READING, "residual_f64"),
     );
-    for dt in [5e-8, 2.5e-8] {
+    for dt in [fixture_dt().0, fixture_dt().1] {
         let lib = -library_residual(dt);
         assert!(
             lo <= lib && lib <= hi,
@@ -103,9 +119,9 @@ fn the_enclosure_contains_the_librarys_residual() {
     }
     // the printed value is the library's residual at dt (1 - S/K against (S - K)/K), up to the library's own f64 rounding
     assert!(
-        (value - (-library_residual(5e-8))).abs() <= 1e-12,
+        (value - (-library_residual(fixture_dt().0))).abs() <= 1e-12,
         "meter {value} against library {}",
-        -library_residual(5e-8)
+        -library_residual(fixture_dt().0)
     );
     let q = field(&r.stdout, READING, "residual");
     let (p, d) = q.split_once('/').expect("p/q");
@@ -249,6 +265,46 @@ fn the_dyadic_conversion_is_exact_and_refuses_what_it_cannot_hold() {
     ));
 }
 
+/// The fixture file is read, never defaulted: the shipped file parses to the numbers the cell names (exactly, as
+/// rationals), and an unreadable path, a missing row and a value that is no exact decimal are the typed refusals.
+#[test]
+fn the_fixture_file_reads_exactly_and_refuses_what_it_cannot_parse() {
+    let fx = fixture();
+    assert_eq!(fx.mass_kg, rat(45, 1000));
+    assert_eq!(fx.radius_m, rat(37, 1000));
+    assert_eq!(fx.e_star_pa, rat(1_000_000_000, 1));
+    assert_eq!(fx.v_in_m_s, rat(2, 1));
+    assert_eq!(fx.chi_s_per_m, rat(15, 100));
+    assert_eq!(fx.dt_s, rat(5, 100_000_000));
+    assert!(matches!(
+        meter::read_fixture("/nonexistent/fixture.tsv"),
+        Err(meter::MeterRefusal::FixtureUnreadable(_))
+    ));
+    let text = std::fs::read_to_string(meter::FIXTURE_PATH).expect("the fixture file reads");
+    let without = |name: &str| {
+        text.lines()
+            .filter(|l| l.split('\t').next() != Some(name))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(matches!(
+        meter::parse_fixture(&without("radius_m")),
+        Err(meter::MeterRefusal::FixtureFieldMissing("radius_m"))
+    ));
+    for bad in ["1e9", "0,15", "", "-", "abc", ".5"] {
+        let broken = text.replace("\t0.15\t", &format!("\t{bad}\t"));
+        assert!(
+            matches!(
+                meter::parse_fixture(&broken),
+                Err(meter::MeterRefusal::FixtureValueUnparsed(
+                    "hunt_crossley_chi_s_per_m"
+                ))
+            ),
+            "{bad:?}"
+        );
+    }
+}
+
 /// The commit the reading ran at is stated, never defaulted: an unset or empty `UMST_METER_COMMIT` prints the typed
 /// `CommitUnstated` refusal, exits 2 and prints no reading.
 #[test]
@@ -288,7 +344,7 @@ fn the_typed_coupled_impact_stays_within_the_tolerance() {
             integrate_hertz_modal_impact_typed(params(), &modes, dt).expect("coupled integrates");
         -energy_split_residual_typed(kinetic_in(), &outcome).expect("coupled split reads")
     };
-    let (r1, r2) = (residual(5e-8), residual(2.5e-8));
+    let (r1, r2) = (residual(fixture_dt().0), residual(fixture_dt().1));
     let bound = (r1 - r2).abs() + 2.0_f64.powi(-48) * (2.0 - r1).floor().max(1.0);
     assert!(
         r1 - bound >= -0.05 && r1 + bound <= 0.05,
