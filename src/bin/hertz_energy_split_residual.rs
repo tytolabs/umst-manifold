@@ -151,9 +151,29 @@ impl Rat {
         }
     }
 
-    /// `self <= o`, `None` when the cross products leave the range.
+    /// `self <= o` by the continued-fraction comparison of the two fractions: no product of the two denominators is
+    /// formed, so no operand pair leaves the 128-bit range.
     fn le(self, o: Rat) -> Option<bool> {
-        Some(self.num.checked_mul(o.den)? <= o.num.checked_mul(self.den)?)
+        let (mut a, mut b, mut c, mut d) = (self.num, self.den, o.num, o.den);
+        let ord = loop {
+            let (qa, qc) = (a.div_euclid(b), c.div_euclid(d));
+            if qa != qc {
+                break qa.cmp(&qc);
+            }
+            let (ra, rc) = (a.rem_euclid(b), c.rem_euclid(d));
+            if ra == 0 && rc == 0 {
+                break core::cmp::Ordering::Equal;
+            }
+            if ra == 0 {
+                break core::cmp::Ordering::Less;
+            }
+            if rc == 0 {
+                break core::cmp::Ordering::Greater;
+            }
+            // ra/b <=> rc/d is the same order as d/rc <=> b/ra (both sides inverted, both sides positive)
+            (a, b, c, d) = (d, rc, b, ra);
+        };
+        Some(ord != core::cmp::Ordering::Greater)
     }
 
     fn to_f64(self) -> f64 {
