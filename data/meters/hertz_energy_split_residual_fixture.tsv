@@ -1,0 +1,13 @@
+# PB-B10-ENERGY-SPLIT-RESIDUAL-METER: the fixture the meter binary src/bin/hertz_energy_split_residual.rs and its
+# test tests/hertz_energy_split_residual_meter.rs both read (one copy of the numbers).
+# Source: the third verification of PB-B10-CONTACT (ucrs 1723), whose reading of about 17/100 on dcfb5b21's line is
+# Cited; its parameters as the cell PB-B10-ENERGY-SPLIT-RESIDUAL-METER states them. The value column is an exact
+# decimal string (digits with an optional point), parsed to an exact rational; the meter converts to f64 only at the
+# call of integrate_hertz_impact.
+name	value	unit	source
+mass_kg	0.045	kg	third verification (ucrs 1723), impactor mass
+radius_m	0.037	m	third verification (ucrs 1723), impactor radius
+e_star_pa	1000000000	Pa	third verification (ucrs 1723), effective contact modulus E*
+v_in_m_s	2	m/s	third verification (ucrs 1723), incoming speed
+hunt_crossley_chi_s_per_m	0.15	s/m	third verification (ucrs 1723), Hunt-Crossley damping chi
+dt_s	0.00000005	s	third verification (ucrs 1723), integration step
