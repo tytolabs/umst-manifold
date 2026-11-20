@@ -4,6 +4,7 @@
 //! rational characterisations of the roots and, at the float edge only, against `f64` oracles with a stated bound.
 
 use core::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use umst_math::stats::chi2::{
@@ -491,8 +492,19 @@ fn degenerate_and_unsupported_tables_are_typed_refusals() {
 // One home
 // ---------------------------------------------------------------------------------------------------------------
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+/// Each Rust source file under `dir`, once by identity. A directory is entered once, by its canonical path, and a
+/// file is kept by its canonical path, so a symlink back into the tree (a workspace root's `umst/umst -> .`) or a
+/// second path to one repository adds no copy; a symlink cycle ends at the first revisit instead of at the
+/// operating system's link limit (40 hops on Linux, which counted one definition 41 times, 20 November 2026).
+/// A path that does not resolve (a dangling link) names no file and is passed over, as before.
+fn rust_files(dir: &Path, seen_dirs: &mut BTreeSet<PathBuf>, out: &mut BTreeSet<PathBuf>) {
+    let Ok(canonical) = std::fs::canonicalize(dir) else {
+        return;
+    };
+    if !seen_dirs.insert(canonical.clone()) {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(&canonical) else {
         return;
     };
     for e in rd.flatten() {
@@ -506,26 +518,19 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
             ) {
                 continue;
             }
-            rust_files(&p, out);
+            rust_files(&p, seen_dirs, out);
         } else if name.ends_with(".rs") {
-            out.push(p);
+            if let Ok(file) = std::fs::canonicalize(&p) {
+                out.insert(file);
+            }
         }
     }
 }
 
-/// The number of definitions `fn <name>(` across the Rust sources of the checkout that holds this crate.
-fn definitions(name: &str) -> usize {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // umst-math sits in umst-manifold, which sits in the umst/ directory of the workspace when the whole tree is
-    // checked out; a lone checkout of umst-manifold is searched alone
-    let root = crate_dir
-        .parent()
-        .and_then(Path::parent)
-        .filter(|p| p.file_name().is_some_and(|n| n == "umst"))
-        .unwrap_or(&crate_dir)
-        .to_path_buf();
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
+/// The number of definitions `fn <name>(` across the Rust sources under `root`, each file counted once.
+fn definitions_under(root: &Path, name: &str) -> usize {
+    let mut files = BTreeSet::new();
+    rust_files(root, &mut BTreeSet::new(), &mut files);
     let needle = format!("fn {name}(");
     files
         .iter()
@@ -539,6 +544,53 @@ fn definitions(name: &str) -> usize {
                 .count()
         })
         .sum()
+}
+
+/// The number of definitions `fn <name>(` across the Rust sources of the checkout that holds this crate.
+fn definitions(name: &str) -> usize {
+    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // umst-math sits in umst-manifold, which sits in the umst/ directory of the workspace when the whole tree is
+    // checked out; a lone checkout of umst-manifold is searched alone
+    let root = crate_dir
+        .parent()
+        .and_then(Path::parent)
+        .filter(|p| p.file_name().is_some_and(|n| n == "umst"))
+        .unwrap_or(&crate_dir)
+        .to_path_buf();
+    definitions_under(&root, name)
+}
+
+/// A fixture tree with one definition reached by three paths: the file itself, a symlink cycle `umst/umst -> .`
+/// (the alias a workspace root carries) and a second symlink to the same repository. Counting by identity finds one.
+#[cfg(unix)]
+#[test]
+fn a_definition_reached_by_a_symlink_cycle_and_an_alias_counts_once() {
+    use std::os::unix::fs::symlink;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .expect("the clock reads after 1970");
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("one_home_identity_{}_{stamp}", std::process::id()));
+    let umst = base.join("umst");
+    let src = umst.join("repo-a").join("src");
+    std::fs::create_dir_all(&src).expect("fixture directories");
+    std::fs::write(
+        src.join("lib.rs"),
+        "pub fn census_probe_target(x: u8) -> u8 {\n    x\n}\n",
+    )
+    .expect("fixture source");
+    symlink(".", umst.join("umst")).expect("cycle link umst/umst -> .");
+    symlink("repo-a", umst.join("repo-a-alias")).expect("alias link to the same repository");
+    assert_eq!(definitions_under(&umst, "census_probe_target"), 1);
+    // the census still sees a second, real definition: identity collapses paths, never files
+    std::fs::create_dir_all(umst.join("repo-b")).expect("second repository");
+    std::fs::write(
+        umst.join("repo-b").join("lib.rs"),
+        "fn census_probe_target() {}\n",
+    )
+    .expect("second source");
+    assert_eq!(definitions_under(&umst, "census_probe_target"), 2);
 }
 
 #[test]
