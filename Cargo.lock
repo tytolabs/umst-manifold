@@ -2806,6 +2806,7 @@ dependencies = [
  "umst-constants",
  "umst-layout-codegen",
  "umst-math",
+ "umst-model-core",
 ]
 
 [[package]]
@@ -2832,6 +2833,7 @@ name = "umst-cartridge-api"
 version = "0.1.0"
 dependencies = [
  "umst-algebra",
+ "umst-property",
 ]
 
 [[package]]
@@ -2867,6 +2869,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "umst-algebra",
  "umst-cartridge-api",
  "umst-cartridge-grounded",
  "umst-chem",
@@ -2908,11 +2911,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "umst-cartridge-polymer"
+name = "umst-cartridge-ht-creep-oxidation"
 version = "0.1.0"
 dependencies = [
  "umst-cartridge-api",
+]
+
+[[package]]
+name = "umst-cartridge-polymer"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "umst-algebra",
+ "umst-cartridge-api",
  "umst-chem",
+ "umst-constants",
 ]
 
 [[package]]
@@ -2933,6 +2946,8 @@ dependencies = [
  "umst-cartridge-api",
  "umst-cartridge-continuum",
  "umst-cartridge-grounded",
+ "umst-cartridge-ht-creep-oxidation",
+ "umst-cartridge-polymer",
  "umst-chem",
  "umst-constants",
 ]
@@ -3002,6 +3017,7 @@ dependencies = [
  "umst-layout-codegen",
  "umst-math",
  "umst-ucrs",
+ "umst-web",
 ]
 
 [[package]]
@@ -3025,6 +3041,20 @@ dependencies = [
  "thiserror 1.0.69",
  "umst-constants",
  "umst-layout-codegen",
+]
+
+[[package]]
+name = "umst-model-core"
+version = "0.1.0"
+dependencies = [
+ "umst-math",
+]
+
+[[package]]
+name = "umst-property"
+version = "0.1.0"
+dependencies = [
+ "umst-algebra",
 ]
 
 [[package]]
@@ -3062,6 +3092,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "umst-math",
+]
+
+[[package]]
+name = "umst-web"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "umst-gate",
+ "umst-ucrs",
 ]
 
 [[package]]
