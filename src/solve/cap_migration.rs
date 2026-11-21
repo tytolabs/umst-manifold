@@ -36,6 +36,9 @@ pub struct CapMigrationSite {
 
 /// Track C migration inventory (monotone: only grows or flips disposition).
 pub const CAP_MIGRATION_SITES: &[CapMigrationSite] = &[
+    // `scalar_residual_unfold` has a production caller in a downstream crate (a scalar stress balance solved by
+    // Newton's method under the caller's stop policy and package meter). This legacy site is not that caller: its
+    // own call site stays open, as the disposition states.
     CapMigrationSite {
         legacy_module: "physics/solvers/fixed_point.rs",
         legacy_token: "repeat_controlled(max_iters)",
