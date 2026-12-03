@@ -2132,27 +2132,29 @@ mod tests {
     /// its derivation names the theorem the bound names, and the predicate admits `[0, 1]` and nothing else.
     #[test]
     fn restitution_upper_bound_row_reads_the_proved_bound() {
-        use super::{registry_f64_by_name, restitution_within_passive_bound, RESTITUTION_UPPER_BOUND};
-        use crate::constants::tier1_derivation::{derivation_for_registry_row, RESTITUTION_UPPER_BOUND_DERIVATION};
+        use super::{registry_f64_by_name, restitution_within_passive_bound};
+        use crate::constants::tier1_derivation::derivation_for_registry_row;
         let bound = umst_constants::RESTITUTION_AT_MOST_ONE_BOUND;
+        let proved_upper = bound.upper.expect("proved upper end");
+        assert!(!proved_upper.strict);
         let row = REGISTRY.iter().find(|e| e.name == "restitution_upper_bound").expect("the row is registered");
-        assert_eq!(row.derivation, RESTITUTION_UPPER_BOUND_DERIVATION);
-        assert_eq!(derivation_for_registry_row("restitution_upper_bound"), Some(RESTITUTION_UPPER_BOUND_DERIVATION));
-        // the expression's leading token, the constant and the proved bound's end are one value
-        assert_eq!(registry_f64_by_name("restitution_upper_bound"), Some(RESTITUTION_UPPER_BOUND));
-        assert_eq!(bound.upper.map(|end| (end.at, end.strict)), Some((RESTITUTION_UPPER_BOUND, false)));
+        let resolved = derivation_for_registry_row("restitution_upper_bound")
+            .expect("derivation_for_registry_row resolves restitution_upper_bound");
+        assert_eq!(row.derivation, resolved);
+        // the expression's leading token and the proved bound's end are one value
+        assert_eq!(registry_f64_by_name("restitution_upper_bound"), Some(proved_upper.at));
         let Derivation::Theorem { decl, expected_value } = row.derivation else {
             panic!("the restitution row is a Theorem row: {:?}", row.derivation)
         };
-        assert_eq!(expected_value, RESTITUTION_UPPER_BOUND);
+        assert_eq!(expected_value, proved_upper.at);
         // the declaration the row names is the theorem the proved bound names
         assert_eq!(format!("UMST.{}.{}", decl.module, decl.name), bound.theorem);
         assert_eq!(bound.parity, "second_law_bound.restitution");
         assert!(row.evidence.contains(decl.name) && row.evidence.contains(bound.parity), "{}", row.evidence);
         // the predicate: the closed interval [0, 1], with the ends in and the next float out
-        assert!(restitution_within_passive_bound(0.0) && restitution_within_passive_bound(RESTITUTION_UPPER_BOUND));
+        assert!(restitution_within_passive_bound(0.0) && restitution_within_passive_bound(proved_upper.at));
         assert!(restitution_within_passive_bound(0.43));
-        assert!(!restitution_within_passive_bound(RESTITUTION_UPPER_BOUND + f64::EPSILON));
+        assert!(!restitution_within_passive_bound(proved_upper.at + f64::EPSILON));
         assert!(!restitution_within_passive_bound(-f64::MIN_POSITIVE));
         assert!(!restitution_within_passive_bound(f64::NAN) && !restitution_within_passive_bound(f64::INFINITY));
     }
