@@ -13,7 +13,7 @@ fn aa_manifold_hilbert_d4_covers_256() {
     use std::collections::BTreeSet;
     let mut s = BTreeSet::new();
     for d in 0u32..256 {
-        let p = d2xy(n, d);
+        let p = d2xy(n, d).expect("in range");
         assert!(s.insert(p), "dupe at {d} -> {p:?}");
     }
     assert_eq!(s.len(), 256, "cover all cells");
@@ -23,7 +23,7 @@ fn aa_manifold_hilbert_d4_covers_256() {
 #[test]
 fn aa_manifold_hilbert_indices_in_range() {
     for d in 0u32..256 {
-        let (x, y) = d2xy(4, d);
+        let (x, y) = d2xy(4, d).expect("in range");
         assert!(x < 16 && y < 16);
     }
 }
@@ -31,8 +31,8 @@ fn aa_manifold_hilbert_indices_in_range() {
 #[test]
 fn aa_manifold_hilbert_adjacent_on_curve() {
     for d in 0u32..255 {
-        let a = d2xy(4, d);
-        let b = d2xy(4, d + 1);
+        let a = d2xy(4, d).expect("in range");
+        let b = d2xy(4, d + 1).expect("in range");
         let m = manhattan(a, b);
         assert!(m <= 1, "Hilbert step d={d} manhattan {m}");
     }
@@ -50,8 +50,8 @@ fn aa_manifold_hilbert_locality_c_bound() {
             if d1 >= 256 {
                 break;
             }
-            let p0 = d2xy(n, d0);
-            let p1 = d2xy(n, d1);
+            let p0 = d2xy(n, d0).expect("in range");
+            let p1 = d2xy(n, d1).expect("in range");
             let m = manhattan(p0, p1) as f64;
             assert!(
                 m <= C * (w as f64).sqrt() + 0.1,
@@ -64,7 +64,7 @@ fn aa_manifold_hilbert_locality_c_bound() {
 #[test]
 fn aa_manifold_xy2d_roundtrip() {
     for d in 0u32..256u32 {
-        let (x, y) = d2xy(4, d);
+        let (x, y) = d2xy(4, d).expect("in range");
         let e = xy2d(4, x, y).expect("ok");
         assert_eq!(d, e);
     }
@@ -76,5 +76,5 @@ fn aa_manifold_hilbert_curve_new_2d() {
     assert_eq!(h.bits, 4);
     assert_eq!(h.dim, 2);
     let t = h.d2xy(5).expect("in range");
-    assert_eq!(d2xy(4, 5), t);
+    assert_eq!(d2xy(4, 5).expect("in range"), t);
 }

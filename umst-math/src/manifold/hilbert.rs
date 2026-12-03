@@ -1,13 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: MIT
-//! Hilbert **2D** curve: space-filling index (L-M0 empirical; `C` locality bound in tests).
+//! Hilbert **2D** curve: the space-filling index of the order-`n` grid, the one curve of the ecosystem.
 //!
-//! Algorithm: the classic recursive quadrant transform (public-domain Wikipedia shape).
-
-// 2D Hilbert d2xy/xy2d — `xy2d` is implemented by **linear scan** on `0..2^(2*bits)`; ok for
-// `bits ≤ 8` (B-Arc can replace with O(bits) if needed for hot paths).
+//! `d2xy` and `xy2d` transliterate the recursion proved in `umst-formal` (Lean `Urge/HilbertPersist.lean`, Coq
+//! `UrgeHilbertPersist.v`, Agda `UrgeHilbertPersist.agda`, Haskell `UMST/UrgeHilbertPersist.hs`): the quarter of an
+//! index picks the quadrant, quadrant 0 swaps the axes, quadrants 1 and 2 translate, quadrant 3 reflects through the
+//! anti-diagonal and translates. Proved for every order n (formal_parity.json rows `hilbert2.*`): the round trip in
+//! both directions, consecutive indices at Manhattan distance 1, and the refusal of an index or a cell outside the
+//! grid. An out-of-range query is a typed refusal, never the origin.
 
 use super::error::ManifoldError;
+
+/// Largest order whose indices fit a `u32`: two axes share the index's bits.
+pub const HILBERT_MAX_ORDER: u8 = (u32::BITS / 2) as u8;
 
 /// `{dim, bits}` — `bits` is the per-axis order `n` (grid side `1 << n`); M-0 tests `dim=2, bits=4` → 256 cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,50 +23,96 @@ pub struct HilbertCurve {
     pub bits: u8,
 }
 
-/// Rotate / reflect quadrant to walk the curve (2D, Wikipedia `rot` helper).
-fn rot2(s: u32, x: &mut u32, y: &mut u32, rx: u32, ry: u32) {
-    if ry == 0 {
-        if rx == 1 {
-            *x = s - 1u32 - *x;
-            *y = s - 1u32 - *y;
+/// Side of the order-`n` grid, 2^n.
+fn side(n: u8) -> u64 {
+    1u64 << n
+}
+
+/// Number of cells of the order-`n` grid, 4^n.
+fn cells(n: u8) -> u64 {
+    1u64 << (2 * u32::from(n))
+}
+
+/// The proved recursion on the grid: `d < cells(n)` (checked by `d2xy`), so every subtraction stays in range
+/// (hilbert2.d2xy_in_grid).
+fn d2xy_grid(n: u8, d: u64) -> (u64, u64) {
+    match n.checked_sub(1) {
+        None => (0, 0),
+        Some(m) => {
+            let q = cells(m);
+            let s = side(m);
+            if d < q {
+                let (x, y) = d2xy_grid(m, d);
+                (y, x)
+            } else if d < 2 * q {
+                let (x, y) = d2xy_grid(m, d - q);
+                (x, y + s)
+            } else if d < 3 * q {
+                let (x, y) = d2xy_grid(m, d - 2 * q);
+                (x + s, y + s)
+            } else {
+                let (x, y) = d2xy_grid(m, d - 3 * q);
+                (s + (s - 1 - y), s - 1 - x)
+            }
         }
-        std::mem::swap(x, y);
     }
 }
 
-/// `d` in `0..4^n` to `(x,y)` in `0..2^n` (2D only).
-pub fn d2xy(n: u8, d: u32) -> (u32, u32) {
-    let nbits = n as u32;
-    let limit = 1u32 << nbits;
-    if d >= limit * limit {
-        // outside valid range: caller bug
-        return (0, 0);
+/// The proved inverse on the grid: `x, y < side(n)` (checked by `xy2d`).
+fn xy2d_grid(n: u8, x: u64, y: u64) -> u64 {
+    match n.checked_sub(1) {
+        None => 0,
+        Some(m) => {
+            let q = cells(m);
+            let s = side(m);
+            match (x < s, y < s) {
+                (true, true) => xy2d_grid(m, y, x),
+                (true, false) => q + xy2d_grid(m, x, y - s),
+                (false, true) => 3 * q + xy2d_grid(m, s - 1 - y, s - 1 - (x - s)),
+                (false, false) => 2 * q + xy2d_grid(m, x - s, y - s),
+            }
+        }
     }
-    let mut t = d;
-    let mut x: u32 = 0;
-    let mut y: u32 = 0;
-    let mut s: u32 = 1;
-    while s < limit {
-        let rx = (t / 2) & 1u32;
-        let ry = (t ^ rx) & 1u32;
-        rot2(s, &mut x, &mut y, rx, ry);
-        x += s * rx;
-        y += s * ry;
-        t /= 4;
-        s <<= 1;
-    }
-    (x, y)
 }
 
-/// Point `(x,y)` to linear distance along the Hilbert curve. **M-0** uses linear scan; **O(4^bits)** (bits≤8 is fine for registry policy).
+/// The order itself is refused past `HILBERT_MAX_ORDER`.
+fn check_order(n: u8) -> Result<(), ManifoldError> {
+    if n > HILBERT_MAX_ORDER {
+        return Err(ManifoldError::OutOfRange(u32::from(n), u32::from(HILBERT_MAX_ORDER)));
+    }
+    Ok(())
+}
+
+/// Largest index of the order-`n` grid, 4^n − 1 (fits `u32` for `n ≤ HILBERT_MAX_ORDER`).
+fn last_index(n: u8) -> u32 {
+    (cells(n) - 1) as u32
+}
+
+/// `d` in `0..4^n` to `(x, y)` in `0..2^n`; an index outside the grid (or an order past `HILBERT_MAX_ORDER`) is
+/// refused `OutOfRange(value, max)` (hilbert2.d2xy_refuses).
+pub fn d2xy(n: u8, d: u32) -> Result<(u32, u32), ManifoldError> {
+    check_order(n)?;
+    if u64::from(d) >= cells(n) {
+        return Err(ManifoldError::OutOfRange(d, last_index(n)));
+    }
+    let (x, y) = d2xy_grid(n, u64::from(d));
+    // x, y < 2^n ≤ 2^16 (hilbert2.d2xy_in_grid).
+    Ok((x as u32, y as u32))
+}
+
+/// `(x, y)` in `0..2^n` to its index in `0..4^n`, in O(n); a cell outside the grid is refused
+/// `OutOfRange(coordinate, side − 1)` (hilbert2.xy2d_refuses).
 pub fn xy2d(n: u8, x: u32, y: u32) -> Result<u32, ManifoldError> {
-    let limit = 1u32 << (2 * n as u32);
-    for d in 0u32..limit {
-        if d2xy(n, d) == (x, y) {
-            return Ok(d);
-        }
+    check_order(n)?;
+    let top = (side(n) - 1) as u32;
+    if u64::from(x) >= side(n) {
+        return Err(ManifoldError::OutOfRange(x, top));
     }
-    Err(ManifoldError::OutOfRange(0, limit - 1))
+    if u64::from(y) >= side(n) {
+        return Err(ManifoldError::OutOfRange(y, top));
+    }
+    // < 4^n ≤ 2^32 (hilbert2.xy2d_in_range).
+    Ok(xy2d_grid(n, u64::from(x), u64::from(y)) as u32)
 }
 
 impl HilbertCurve {
@@ -73,19 +124,12 @@ impl HilbertCurve {
         Some(HilbertCurve { dim: 2, bits })
     }
 
-    /// `d2xy` with error if `d` out of range.
+    /// `d2xy` on this curve's order; refused when `d` is out of range or the curve is not two-dimensional.
     pub fn d2xy(&self, d: u32) -> Result<(u32, u32), ManifoldError> {
         if self.dim != 2 {
-            return Err(ManifoldError::OutOfRange(0, 0));
+            return Err(ManifoldError::OutOfRange(u32::from(self.dim), 2));
         }
-        let side = 1u32 << self.bits;
-        if d >= side * side {
-            return Err(ManifoldError::OutOfRange(
-                d,
-                side.saturating_mul(side).saturating_sub(1),
-            ));
-        }
-        Ok(d2xy(self.bits, d))
+        d2xy(self.bits, d)
     }
 }
 
