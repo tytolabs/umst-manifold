@@ -10,6 +10,7 @@
 pub mod action_sdf;
 pub mod canonicalize;
 pub mod csg;
+pub mod curve_key;
 mod error;
 pub mod hilbert;
 pub mod kernel_record;
@@ -19,6 +20,7 @@ mod provenance;
 pub mod sdf;
 pub mod sphere;
 
+pub use curve_key::{CurveKey, CurveKeyRefusal, MortonCurve, SkillingHilbert};
 pub use error::ManifoldError;
 pub use provenance::Provenance;
 pub use sdf::Sdf;
