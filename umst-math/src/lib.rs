@@ -192,5 +192,7 @@ pub use generalized_eigen::{
 };
 /// THEOREM-BOUND: Clausius–Duhem admissibility (`Gate.lean` conjunct; SSOT for ucrs/formal drift)
 pub use manifold::csg::{clausius_duhem_admissible, ThermoGateState};
+/// Canonical signed-distance field trait re-exported at the crate root for flow solves and design instances.
+pub use manifold::Sdf;
 /// THEOREM-BOUND: `credit_greedy_optimal` (re-export: PMIC / residual coherence capacity)
 pub use pmic::residual_coherence_capacity;

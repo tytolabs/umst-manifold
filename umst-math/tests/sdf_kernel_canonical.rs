@@ -211,3 +211,14 @@ fn an_added_body_has_no_recorded_counterpart_to_compare() {
     assert_eq!(agree("sphere_union_sdf", 1.0, 1.0), Err(KernelRefusal::NoRecordedCounterpart { body: "sphere_union_sdf" }));
     assert!(recorded_difference_of("sphere_sdf").is_none());
 }
+
+#[test]
+fn crate_root_reexports_canonical_sdf_trait() {
+    let sphere = umst_math::manifold::sdf::SphereSdf { c: [0.25, -0.5, 1.0], r: 0.5 };
+    let root_sdf: &dyn umst_math::Sdf = &sphere;
+    for p in points() {
+        let via_root = root_sdf.dist(p);
+        let via_prim = primitives::sphere_sdf(p, sphere.c, sphere.r);
+        assert_eq!(agree("sphere_sdf", via_root, via_prim), Ok(0));
+    }
+}
