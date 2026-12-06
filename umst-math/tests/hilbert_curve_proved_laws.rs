@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The runtime curve against its proved laws (umst-formal rows hilbert2.*, proved for every order n in Lean, Coq,
 //! Agda and Haskell): the order-3 table evaluated from the Lean definition, the round trip in both directions and the
 //! locality of every step on every order up to 8 (the persist key's order), and the refusal of indices, cells and
