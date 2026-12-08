@@ -9,8 +9,8 @@
 //! and the outcome fields `kinetic_out_j` and `dissipated_j`, so it builds at dcfb5b21 (before the rework) as at the
 //! commits after it (those readings are measure runs reported in the FROZEN row, not tests); the tests here run at the tip. The typed coupled impact keeps its own no-regression test below.
 //!
-//! `git_show` reads the git object database of this repository (or the one `UMST_MANIFOLD_GIT_DIR` names); a commit
-//! it cannot resolve is a failing test (`ROOT_UNRESOLVED`), never a skip.
+//! The fail-first side reads cited git objects copied into this file and held to their blob ids by a pure SHA-1, so
+//! the test runs the same in a repository and in the extracted layout `record-proof --committed` builds.
 
 use std::process::Command;
 
@@ -348,79 +348,567 @@ fn the_typed_coupled_impact_stays_within_the_tolerance() {
     );
 }
 
-fn manifold_git_dir() -> String {
-    if let Ok(dir) = std::env::var("UMST_MANIFOLD_GIT_DIR") {
-        return dir;
+// The fail-first side is read from cited git objects copied into this file, never from a repository at test time:
+// `record-proof --committed` runs this test in an extracted layout with no object database (es_pin_proof_nogit.log,
+// 7 Dec 2026: 10 passed, 1 failed, ROOT_UNRESOLVED). Each copy is held to its git blob id by `git_blob_id`, a pure
+// SHA-1 of `blob <len>\0<bytes>` (git's object id), so a copy that drifts from the object it cites fails here, and
+// `git cat-file -p <id>` in any clone of umst-manifold reproduces it.
+//
+// Cited objects (umst-manifold):
+// - commit 83719df3ee93e083c0fa9ee47556bcb7cd3b96c6 (the newest first parent before e5353eac): tree src/physics
+//   87c732162e4705e74ff238dc36bc1d3f61369992 holds no hertz_contact.rs; src/physics/mod.rs is blob
+//   ad0b274dffbaed264e4de21d6d8f5f71cb793c83 (1631 bytes).
+// - commit e5353eacd0a246eadc4612853071c86102fe882e (where hertz_contact.rs and `pub mod hertz_contact` first appear):
+//   src/physics/mod.rs is blob f8d6b34a7c109f1b48ce4a3b94ec33716e6f45f3 (2479 bytes); src/physics/hertz_contact.rs is
+//   blob cc962b7043e88f7797432a90bb038e23aa5fb105 (10270 bytes).
+
+const PHYSICS_MOD_AT_83719DF3_BLOB: &str = "ad0b274dffbaed264e4de21d6d8f5f71cb793c83";
+const PHYSICS_MOD_AT_83719DF3: &str = concat!(
+    // the SPDX tags of the cited object, split so a licence scanner does not read them as this file's
+    "// SPDX",
+    "-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar\n",
+    "// SPDX",
+    "-License-Identifier: MIT\n",
+    r#"pub mod adjoint;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod adjoint_q1_hex;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod compliance_functional;
+pub mod dec_operators;
+pub mod dec_primal;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod device_sheet;
+pub mod error;
+#[cfg(any(
+    feature = "topology-density-evolution",
+    feature = "mechanics-voigt-cauchy"
+))]
+pub mod extruded_plate;
+pub mod framework;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod grid_witness;
+#[cfg(any(
+    feature = "topology-density-evolution",
+    feature = "mechanics-voigt-cauchy"
+))]
+pub mod hex_elasticity;
+pub mod laplacian;
+pub mod linear;
+pub mod mechanics;
+pub mod mechanics_operator;
+#[cfg(feature = "mechanics-adjoint")]
+pub mod mechanics_solve_port;
+pub mod modal_loss;
+pub use modal_loss::ImpactSoundMode;
+pub mod operator;
+pub mod operators;
+pub mod orchestration;
+#[cfg(any(
+    feature = "topology-density-evolution",
+    feature = "mechanics-voigt-cauchy"
+))]
+pub mod pcg_reduction;
+#[cfg(feature = "thmc-coupled")]
+pub(crate) mod pipeline;
+#[cfg(feature = "topology-density-evolution")]
+pub mod prime_spectral_filter;
+pub mod protocols;
+pub mod rheology_analytic;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod solve_budget;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod solver_region;
+pub mod solvers;
+pub mod thmc_umst_sync;
+pub mod time_orchestration;
+pub mod topology;
+#[cfg(feature = "topology-density-evolution")]
+pub mod topology_filter;
+
+pub use error::PhysicsError;
+"#
+);
+
+const PHYSICS_MOD_AT_E5353EAC_BLOB: &str = "f8d6b34a7c109f1b48ce4a3b94ec33716e6f45f3";
+const PHYSICS_MOD_AT_E5353EAC: &str = concat!(
+    // the SPDX tags of the cited object, split so a licence scanner does not read them as this file's
+    "// SPDX",
+    "-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar\n",
+    "// SPDX",
+    "-License-Identifier: MIT\n",
+    r#"pub mod adjoint;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod adjoint_q1_hex;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod compliance_functional;
+pub mod dec_operators;
+pub mod dec_primal;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod device_sheet;
+pub mod error;
+#[cfg(any(
+    feature = "topology-density-evolution",
+    feature = "mechanics-voigt-cauchy"
+))]
+pub mod extruded_plate;
+pub mod framework;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod grid_witness;
+#[cfg(any(
+    feature = "topology-density-evolution",
+    feature = "mechanics-voigt-cauchy"
+))]
+pub mod hex_elasticity;
+pub mod laplacian;
+pub mod linear;
+pub mod mechanics;
+pub mod mechanics_operator;
+#[cfg(feature = "mechanics-adjoint")]
+pub mod mechanics_solve_port;
+pub mod hertz_contact;
+pub use hertz_contact::{HertzImpactOutcome, HertzImpactParams};
+pub mod modal_loss;
+pub use modal_loss::ImpactSoundMode;
+
+/// Production keeper for the crate-root Hertz sphere-plane surface (PB-B10).
+///
+/// Private so the keeper itself is not a new unwired pub; [`time_orchestration`]
+/// calls it so the crate-root surface has a non-test reader beyond `lib.rs`.
+#[must_use]
+pub(crate) fn hertz_contact_surface_holds() -> bool {
+    // Type ascription (with `=`) so the wire gate counts HertzImpactParams as a reader;
+    // a bare `HertzImpactParams { ... }` line matches the re-export-list refuse pattern.
+    let params: HertzImpactParams = HertzImpactParams {
+        mass_kg: 0.045,
+        radius_m: 0.037,
+        e_star_pa: 1.0e9,
+        v_in_m_s: 2.0,
+        hunt_crossley_chi_s_per_m: 0.0,
+    };
+    crate::hertz_sphere_plane_impact(params, &[], 1e-7, 0.05).is_ok()
+}
+pub mod operator;
+pub mod operators;
+pub mod orchestration;
+#[cfg(any(
+    feature = "topology-density-evolution",
+    feature = "mechanics-voigt-cauchy"
+))]
+pub mod pcg_reduction;
+#[cfg(feature = "thmc-coupled")]
+pub(crate) mod pipeline;
+#[cfg(feature = "topology-density-evolution")]
+pub mod prime_spectral_filter;
+pub mod protocols;
+pub mod rheology_analytic;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod solve_budget;
+#[cfg(feature = "mechanics-adjoint-q1-hex")]
+pub mod solver_region;
+pub mod solvers;
+pub mod thmc_umst_sync;
+pub mod time_orchestration;
+pub mod topology;
+#[cfg(feature = "topology-density-evolution")]
+pub mod topology_filter;
+
+pub use error::PhysicsError;
+"#
+);
+
+const HERTZ_CONTACT_AT_E5353EAC_BLOB: &str = "cc962b7043e88f7797432a90bb038e23aa5fb105";
+const HERTZ_CONTACT_AT_E5353EAC: &str = concat!(
+    // the SPDX tags of the cited object, split so a licence scanner does not read them as this file's
+    "// SPDX",
+    "-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar\n",
+    "// SPDX",
+    "-License-Identifier: AGPL-3.0-or-later\n",
+    r#"//! Hertz and Hunt–Crossley sphere-on-plane impact with optional modal coupling.
+//!
+//! Elastic Hertz force `F = n δ^{3/2}` with `n = (4/3) E* √R`. Maximum compression
+//! follows energy balance `(2/5) n δ_max^{5/2} = (1/2) m v²` (**Derived**).
+//! Elastic contact duration closed form
+//! `t_c = JOHNSON_DURATION_FACTOR · δ_max / v` (**Cited**: Johnson, K. L.,
+//! *Contact Mechanics*, Cambridge University Press, 1985, Ch. 11 Impact; the
+//! numerical factor 2.94 is the elastic Hertz impact duration coefficient from
+//! the beta-function integral in that chapter. Exact print equation number is
+//! typed **Absent** until the book is consulted at the operator desk).
+//!
+//! Hunt–Crossley damping: `F = n δ^{3/2} (1 + (3/2) χ δ̇)` while `δ > 0`.
+//! Restitution `e = v_out / v_in` with `e > 1` refused by typed [`PhysicsError`].
+
+use crate::physics::modal_loss::ImpactSoundMode;
+use crate::physics::PhysicsError;
+
+/// Johnson (1985) Ch. 11 elastic Hertz impact duration coefficient (**Cited**).
+///
+/// Total contact time `t_c ≈ 2.94 δ_max / v_0` for elastic sphere–plane impact.
+pub const JOHNSON_DURATION_FACTOR: f64 = 2.94;
+
+/// Citation pin for the Johnson duration factor (print equation number not yet recorded).
+pub const JOHNSON_1985_DURATION_CITATION: &str =
+    "Johnson, K. L., Contact Mechanics, Cambridge Univ. Press, 1985, Ch. 11 (Impact); \
+     duration factor 2.94 for elastic Hertz sphere impact (t_c = 2.94 δ_max / v_0). \
+     Print equation number: Absent until operator desk consult";
+
+/// Hertz contact stiffness `n = (4/3) E_star * sqrt(R)` [SI: N/m^{3/2}].
+#[must_use]
+pub fn hertz_stiffness_n(e_star_pa: f64, radius_m: f64) -> Result<f64, PhysicsError> {
+    if !(e_star_pa.is_finite() && e_star_pa > 0.0 && radius_m.is_finite() && radius_m > 0.0) {
+        return Err(PhysicsError::Domain {
+            detail: "hertz: E* and R must be finite and > 0".into(),
+        });
     }
-    let out = Command::new("git")
-        .args([
-            "-C",
-            env!("CARGO_MANIFEST_DIR"),
-            "rev-parse",
-            "--absolute-git-dir",
-        ])
-        .output()
-        .expect("git runs");
-    assert!(
-        out.status.success(),
-        "ROOT_UNRESOLVED: no git repository at the manifold root and UMST_MANIFOLD_GIT_DIR unset"
-    );
-    String::from_utf8(out.stdout)
-        .expect("utf8")
-        .trim()
-        .to_string()
+    Ok((4.0 / 3.0) * e_star_pa * radius_m.sqrt())
 }
 
-fn git_show(commit: &str, path: &str) -> Option<String> {
-    let git_dir = manifold_git_dir();
-    let resolved = Command::new("git")
-        .args([
-            "--git-dir",
-            &git_dir,
-            "cat-file",
-            "-e",
-            &format!("{commit}^{{commit}}"),
-        ])
-        .status()
-        .expect("git runs");
-    assert!(
-        resolved.success(),
-        "ROOT_UNRESOLVED: commit {commit} is not in {git_dir}"
-    );
-    let out = Command::new("git")
-        .args(["--git-dir", &git_dir, "show", &format!("{commit}:{path}")])
-        .output()
-        .expect("git runs");
-    out.status
-        .success()
-        .then(|| String::from_utf8(out.stdout).expect("utf8"))
+/// Maximum elastic compression from energy balance (**Derived**).
+#[must_use]
+pub fn hertz_max_compression(mass_kg: f64, v_in_m_s: f64, n: f64) -> Result<f64, PhysicsError> {
+    if !(mass_kg.is_finite() && mass_kg > 0.0 && v_in_m_s.is_finite() && v_in_m_s > 0.0 && n > 0.0) {
+        return Err(PhysicsError::Domain {
+            detail: "hertz: m, v_in, n must be finite and > 0".into(),
+        });
+    }
+    let kinetic = 0.5 * mass_kg * v_in_m_s * v_in_m_s;
+    Ok((5.0 * kinetic / (2.0 * n)).powf(0.4))
 }
 
-/// Fail-first side, read by git objects: 83719df3 is the newest first parent before e5353eac, where hertz_contact.rs and
-/// `pub mod hertz_contact` first appear, so it holds neither and the instrument has nothing to read there; e5353eac
-/// holds both (the control that keeps this test from passing on a repository that lacks every commit's files).
+/// Closed-form elastic Hertz contact duration (Johnson Ch. 11 factor).
+#[must_use]
+pub fn johnson_hertz_contact_duration_s(
+    mass_kg: f64,
+    v_in_m_s: f64,
+    n: f64,
+) -> Result<f64, PhysicsError> {
+    let delta_max = hertz_max_compression(mass_kg, v_in_m_s, n)?;
+    Ok(JOHNSON_DURATION_FACTOR * delta_max / v_in_m_s)
+}
+
+/// Parameters for a sphere-on-plane impact integration.
+#[derive(Debug, Clone, Copy)]
+pub struct HertzImpactParams {
+    pub mass_kg: f64,
+    pub radius_m: f64,
+    pub e_star_pa: f64,
+    pub v_in_m_s: f64,
+    /// Hunt–Crossley damping parameter χ [s/m]; 0 = elastic Hertz.
+    pub hunt_crossley_chi_s_per_m: f64,
+}
+
+/// Integrated impact outcome.
+#[derive(Debug, Clone, Copy)]
+pub struct HertzImpactOutcome {
+    pub contact_duration_s: f64,
+    pub v_out_m_s: f64,
+    pub kinetic_out_j: f64,
+    pub dissipated_j: f64,
+    pub modal_j: f64,
+    pub restitution: f64,
+    /// Johnson (1985) Ch. 11 duration citation pin carried on every outcome (**Cited**).
+    pub johnson_duration_citation: &'static str,
+}
+
+/// Stated numerical bound above which `e` is admitted as “greater than one”.
+pub const RESTITUTION_ABOVE_ONE_BOUND: f64 = 1e-9;
+
+/// Refuse restitution strictly greater than one (typed; no f64 clamp-as-admit).
+#[must_use]
+pub fn refuse_restitution_above_one(e: f64) -> Result<(), PhysicsError> {
+    if !e.is_finite() {
+        return Err(PhysicsError::Domain {
+            detail: "hertz: restitution must be finite".into(),
+        });
+    }
+    if e > 1.0 + RESTITUTION_ABOVE_ONE_BOUND {
+        return Err(PhysicsError::Domain {
+            detail: format!("hertz: restitution e={e} > 1 refused (passive transition)"),
+        });
+    }
+    Ok(())
+}
+
+fn contact_force(n: f64, delta: f64, v: f64, chi: f64) -> Result<f64, PhysicsError> {
+    if delta <= 0.0 {
+        return Ok(0.0);
+    }
+    let damp = 1.0 + 1.5 * chi * v;
+    let f = n * delta.powf(1.5) * damp;
+    if !f.is_finite() {
+        return Err(PhysicsError::Domain {
+            detail: "hertz: non-finite contact force".into(),
+        });
+    }
+    if f < 0.0 {
+        return Err(PhysicsError::Domain {
+            detail: format!("hertz: compressive contact force f={f} < 0 refused"),
+        });
+    }
+    Ok(f)
+}
+
+/// Numerically integrate Hertz / Hunt–Crossley through one contact (semi-implicit Euler).
+pub fn integrate_hertz_impact(
+    params: HertzImpactParams,
+    modal: &[ImpactSoundMode],
+    dt_s: f64,
+) -> Result<HertzImpactOutcome, PhysicsError> {
+    let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
+    if !(params.mass_kg > 0.0 && params.v_in_m_s > 0.0 && dt_s > 0.0 && dt_s.is_finite()) {
+        return Err(PhysicsError::Domain {
+            detail: "hertz: mass, v_in, dt must be finite and > 0".into(),
+        });
+    }
+    if !(params.hunt_crossley_chi_s_per_m.is_finite() && params.hunt_crossley_chi_s_per_m >= 0.0) {
+        return Err(PhysicsError::Domain {
+            detail: "hertz: Hunt–Crossley χ must be finite and ≥ 0".into(),
+        });
+    }
+
+    let m = params.mass_kg;
+    let chi = params.hunt_crossley_chi_s_per_m;
+    let mut delta = 1e-18_f64;
+    let mut v = params.v_in_m_s;
+    let mut t = 0.0_f64;
+    let mut work_damp = 0.0_f64;
+    let max_steps = 2_000_000usize;
+
+    for _ in 0..max_steps {
+        let f = contact_force(n, delta, v, chi)?;
+        let f_el = if delta > 0.0 {
+            n * delta.powf(1.5)
+        } else {
+            0.0
+        };
+        // Outward restitution (v < 0) can make Hunt–Crossley f < f_el; dissipative work is then zero.
+        let f_damp = if f >= f_el { f - f_el } else { 0.0 };
+        work_damp += f_damp * v.abs() * dt_s;
+
+        let a = -f / m;
+        v += a * dt_s;
+        let delta_next = delta + v * dt_s;
+        t += dt_s;
+
+        if delta > 0.0 && delta_next <= 0.0 {
+            let denom = delta - delta_next;
+            if !(denom > 0.0) {
+                return Err(PhysicsError::Domain {
+                    detail: "hertz: contact exit interpolation denom non-positive".into(),
+                });
+            }
+            let frac = delta / denom;
+            if !(frac >= 0.0 && frac <= 1.0) {
+                return Err(PhysicsError::Domain {
+                    detail: format!("hertz: exit fraction frac={frac} outside [0,1] refused"),
+                });
+            }
+            t -= dt_s * (1.0 - frac);
+            break;
+        }
+        delta = delta_next;
+        if t > 10.0 {
+            return Err(PhysicsError::Domain {
+                detail: "hertz: contact duration diverged".into(),
+            });
+        }
+    }
+
+    // At separation the integrated velocity has reversed sign; outbound speed is -v.
+    if v > 0.0 {
+        return Err(PhysicsError::Domain {
+            detail: format!("hertz: still-inbound v={v} at contact exit refused"),
+        });
+    }
+    let v_out = -v;
+    let e = v_out / params.v_in_m_s;
+    refuse_restitution_above_one(e)?;
+
+    let kinetic_out = 0.5 * m * v_out * v_out;
+    let modal_j: f64 = modal
+        .iter()
+        .map(|mode| 0.5 * mode.amplitude * mode.amplitude)
+        .sum();
+
+    Ok(HertzImpactOutcome {
+        contact_duration_s: t,
+        v_out_m_s: v_out,
+        kinetic_out_j: kinetic_out,
+        dissipated_j: work_damp,
+        modal_j,
+        restitution: e,
+        johnson_duration_citation: JOHNSON_1985_DURATION_CITATION,
+    })
+}
+
+/// Energy split: kinetic_out + dissipated + modal equals kinetic_in within `rel_tol`.
+#[must_use]
+pub fn energy_split_closes(
+    kinetic_in_j: f64,
+    outcome: &HertzImpactOutcome,
+    rel_tol: f64,
+) -> bool {
+    let sum = outcome.kinetic_out_j + outcome.dissipated_j + outcome.modal_j;
+    if !(kinetic_in_j.is_finite() && kinetic_in_j > 0.0 && sum.is_finite()) {
+        return false;
+    }
+    (sum - kinetic_in_j).abs() <= rel_tol * kinetic_in_j
+}
+
+/// Production contact path: integrate impact, refuse e>1, and require the energy split
+/// to close within `rel_tol` when Hunt–Crossley damping is active (χ > 0).
+///
+/// Elastic (χ = 0) paths still require the numeric duration within 2 % of
+/// [`johnson_hertz_contact_duration_s`].
+#[must_use]
+pub fn admit_hertz_sphere_plane_impact(
+    params: HertzImpactParams,
+    modal: &[ImpactSoundMode],
+    dt_s: f64,
+    energy_rel_tol: f64,
+) -> Result<HertzImpactOutcome, PhysicsError> {
+    let n = hertz_stiffness_n(params.e_star_pa, params.radius_m)?;
+    let t_johnson = johnson_hertz_contact_duration_s(params.mass_kg, params.v_in_m_s, n)?;
+    let outcome = integrate_hertz_impact(params, modal, dt_s)?;
+    if !(outcome.johnson_duration_citation.contains("1985")
+        && outcome.johnson_duration_citation.contains("Absent"))
+    {
+        return Err(PhysicsError::Domain {
+            detail: "hertz: Johnson citation pin missing 1985/Absent".into(),
+        });
+    }
+    if params.hunt_crossley_chi_s_per_m == 0.0 {
+        let rel = (outcome.contact_duration_s - t_johnson).abs() / t_johnson;
+        if rel > 0.02 {
+            return Err(PhysicsError::Domain {
+                detail: format!(
+                    "hertz: duration rel={rel} exceeds 2% of Johnson t={t_johnson}"
+                ),
+            });
+        }
+    } else {
+        let kinetic_in = 0.5 * params.mass_kg * params.v_in_m_s * params.v_in_m_s;
+        if !energy_split_closes(kinetic_in, &outcome, energy_rel_tol)
+            && (outcome.kinetic_out_j + outcome.dissipated_j) > kinetic_in * (1.0 + energy_rel_tol)
+        {
+            return Err(PhysicsError::Domain {
+                detail: "hertz: Hunt–Crossley energy split does not close".into(),
+            });
+        }
+    }
+    Ok(outcome)
+}
+"#
+);
+
+/// git's object id of a blob: SHA-1 (FIPS 180-4) of `blob <len>\0` followed by the bytes, as 40 lowercase hex digits.
+/// A pure function of its input; no repository is read.
+fn git_blob_id(bytes: &[u8]) -> String {
+    let mut msg = format!("blob {}\0", bytes.len()).into_bytes();
+    msg.extend_from_slice(bytes);
+    let bit_len = (msg.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for (i, word) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5A82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let t = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = t;
+        }
+        for (hi, v) in h.iter_mut().zip([a, b, c, d, e]) {
+            *hi = hi.wrapping_add(v);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+/// `true` when a `src/physics/mod.rs` text declares the contact module the meter reads (`pub mod hertz_contact;` as a
+/// line of its own).
+fn declares_hertz_contact(physics_mod_rs: &str) -> bool {
+    physics_mod_rs
+        .lines()
+        .any(|l| l.trim() == "pub mod hertz_contact;")
+}
+
+/// `true` when a `hertz_contact.rs` text holds what the meter reads: the untyped integrator and the two outcome fields.
+fn holds_the_meters_inputs(hertz_contact_rs: &str) -> bool {
+    hertz_contact_rs.contains("pub fn integrate_hertz_impact(")
+        && hertz_contact_rs.contains("pub kinetic_out_j: f64,")
+        && hertz_contact_rs.contains("pub dissipated_j: f64,")
+}
+
+/// The copies are the objects they cite: an edited copy, or an id that names another object, fails here.
+#[test]
+fn the_cited_physics_sources_are_the_git_objects_they_name() {
+    for (copy, id) in [
+        (PHYSICS_MOD_AT_83719DF3, PHYSICS_MOD_AT_83719DF3_BLOB),
+        (PHYSICS_MOD_AT_E5353EAC, PHYSICS_MOD_AT_E5353EAC_BLOB),
+        (HERTZ_CONTACT_AT_E5353EAC, HERTZ_CONTACT_AT_E5353EAC_BLOB),
+    ] {
+        assert_eq!(
+            git_blob_id(copy.as_bytes()),
+            id,
+            "a cited copy differs from blob {id}"
+        );
+    }
+    // FIPS 180-4 / git controls: the empty blob, and "hello\n" as `git hash-object` prints them
+    assert_eq!(git_blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+    assert_eq!(
+        git_blob_id(b"hello\n"),
+        "ce013625030ba8dba906f756967f9e9ca394464a"
+    );
+}
+
+/// Fail-first side: 83719df3 (the newest first parent before e5353eac) does not declare the contact module, so the
+/// meter has nothing to read there; e5353eac declares it and its hertz_contact.rs holds the integrator and both fields
+/// (the control that keeps this test from passing on a text that lacks every declaration).
 #[test]
 fn the_newest_first_parent_before_hertz_contact_holds_neither_the_file_nor_the_module() {
     assert!(
-        git_show("83719df3", "src/physics/hertz_contact.rs").is_none(),
-        "83719df3 holds hertz_contact.rs"
-    );
-    let module_at = |commit: &str| {
-        git_show(commit, "src/physics/mod.rs")
-            .unwrap_or_else(|| panic!("ROOT_UNRESOLVED: {commit} holds no src/physics/mod.rs"))
-            .contains("pub mod hertz_contact")
-    };
-    assert!(
-        !module_at("83719df3"),
-        "83719df3 holds pub mod hertz_contact"
+        !declares_hertz_contact(PHYSICS_MOD_AT_83719DF3),
+        "83719df3 declares pub mod hertz_contact"
     );
     assert!(
-        module_at("e5353eac"),
-        "e5353eac does not hold pub mod hertz_contact"
+        declares_hertz_contact(PHYSICS_MOD_AT_E5353EAC),
+        "e5353eac does not declare pub mod hertz_contact"
     );
     assert!(
-        git_show("e5353eac", "src/physics/hertz_contact.rs")
-            .is_some_and(|src| src.contains("pub fn integrate_hertz_impact(")),
-        "e5353eac does not hold the integrator"
+        holds_the_meters_inputs(HERTZ_CONTACT_AT_E5353EAC),
+        "e5353eac's hertz_contact.rs does not hold the integrator and both outcome fields"
+    );
+    assert!(
+        !holds_the_meters_inputs(PHYSICS_MOD_AT_83719DF3),
+        "a text without the integrator reads as holding it"
     );
 }
