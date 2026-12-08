@@ -793,9 +793,14 @@ Bibliographic metadata is maintained in [`CITATION.cff`](CITATION.cff).
 
 ---
 
-## License
+## Per-layer licences
 
-Released under the [MIT License](LICENSE). © 2026 .
+Copyright 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar. Per-layer licences:
+
+| Path glob | Licence |
+|---|---|
+| `**/*.md` | `CC-BY-SA-4.0` |
+| `**` | `AGPL-3.0-or-later` |
 
 <!-- AUTO-LATTICE:BEGIN -->
 ## Lattice position
