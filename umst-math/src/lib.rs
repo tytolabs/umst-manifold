@@ -90,6 +90,8 @@ pub mod solver_refusal;
 pub mod solve_combinator;
 /// Nested solves composed as Kleisli arrows under `unfold`: budget shares, sub-meters, tolerance chain.
 pub mod solve_kleisli;
+/// Costed lax discretisation functor `D_h`: defect grade (L4), refinement witness (L5), order-free event ledger (F9).
+pub mod solve_lax_discretisation;
 pub mod solve_reversible_step;
 pub mod solve_strategy;
 pub mod solve_variational_sweep;
@@ -156,6 +158,12 @@ pub use solve_combinator::{
 pub use solve_kleisli::{
     nested_unfold, Converged, Nested, NestedRefuse, NestedSpend, SpendLedger, SubMeter,
     SumEnclosure, ToleranceChain,
+};
+/// Costed lax discretisation functor `D_h`: grade, lax composition (L4), refinement (L5), order-free event ledger (F9).
+pub use solve_lax_discretisation::{
+    check_refinement, compose_lax, discretised_selection_descends, DiscretisationGrade,
+    DiscretisationRefusal, EventLedger, LaxDiscretised, RefinementWitness, StampedCellEvent,
+    LAX_DISCRETISATION_FORMAL_KEYS,
 };
 /// The vector residual beside the unfold's scalar residual: its norms' rational enclosures and the admitted scalar.
 pub use solve_vector_residual::{
