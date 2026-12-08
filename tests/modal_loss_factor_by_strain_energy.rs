@@ -104,7 +104,7 @@ fn ill_formed_strain_energies_are_refused() {
 fn band_layout_edges_close_on_the_top_edge() {
     let l = LAYOUT;
     let n = l.band_count();
-    assert!(n > 0);
+    assert_eq!(n, 15);
     let top = l.lo_hz * (n as f64 / l.per_octave).exp2();
     assert!(
         (top - l.hi_hz).abs() <= MEAN_RTOL * l.hi_hz,
@@ -115,6 +115,39 @@ fn band_layout_edges_close_on_the_top_edge() {
     assert_eq!(l.band_of_hz(band_centre_hz(n - 1)), Some(n - 1));
     assert_eq!(l.band_of_hz(l.hi_hz), None);
     assert_eq!(l.band_of_hz(l.lo_hz / 2.0), None);
+}
+
+#[test]
+fn third_octave_and_sixth_octave_layouts_have_literal_counts_and_nest() {
+    let third = ImpactSoundBands::third_octave();
+    let sixth = ImpactSoundBands::sixth_octave();
+    // 300 Hz to 2400 Hz is 3 octaves: 9 third-octave bands and 18 sixth-octave bands.
+    assert_eq!(third.per_octave, 3.0);
+    assert_eq!(sixth.per_octave, 6.0);
+    assert_eq!(third.band_count(), 9);
+    assert_eq!(sixth.band_count(), 18);
+    // Exact octave-boundary indices on 300..2400 Hz.
+    assert_eq!(third.band_of_hz(300.0), Some(0));
+    assert_eq!(third.band_of_hz(600.0), Some(3));
+    assert_eq!(third.band_of_hz(1200.0), Some(6));
+    assert_eq!(third.band_of_hz(2400.0), None);
+    assert_eq!(sixth.band_of_hz(300.0), Some(0));
+    assert_eq!(sixth.band_of_hz(600.0), Some(6));
+    assert_eq!(sixth.band_of_hz(1200.0), Some(12));
+    assert_eq!(sixth.band_of_hz(2400.0), None);
+    // Every sixth-octave band pair (2k, 2k+1) nests exactly inside third-octave band k.
+    for k in 0..9_usize {
+        let lo_3 = third.lo_hz * 2.0_f64.powf(k as f64 / third.per_octave);
+        let hi_3 = third.lo_hz * 2.0_f64.powf((k + 1) as f64 / third.per_octave);
+        let lo_6a = sixth.lo_hz * 2.0_f64.powf((2 * k) as f64 / sixth.per_octave);
+        let mid_6 = sixth.lo_hz * 2.0_f64.powf((2 * k + 1) as f64 / sixth.per_octave);
+        let hi_6b = sixth.lo_hz * 2.0_f64.powf((2 * k + 2) as f64 / sixth.per_octave);
+        assert!((lo_6a - lo_3).abs() <= MEAN_RTOL * lo_3);
+        assert!(mid_6 > lo_3 && mid_6 < hi_3);
+        assert!((hi_6b - hi_3).abs() <= MEAN_RTOL * hi_3);
+        assert_eq!(third.band_of_hz(0.5 * (lo_6a + mid_6)), Some(k));
+        assert_eq!(third.band_of_hz(0.5 * (mid_6 + hi_6b)), Some(k));
+    }
 }
 
 #[test]
@@ -180,6 +213,24 @@ fn band_energies_follow_the_modal_damping() {
     let c =
         impact_sound_band_energies(&[mode_at_hz(1.0, l.hi_hz * 2.0, light)], &l).expect("outside");
     assert_eq!(c.outside_modes, vec![0]);
+}
+
+#[test]
+fn empty_modes_are_refused_with_no_modes() {
+    let e = impact_sound_energy(&[]).expect_err("empty modes must refuse, never return 0.0");
+    assert!(matches!(e, ModalLossRefusal::NoModes), "{e:?}");
+    let b_fixture = impact_sound_band_energies(&[], &LAYOUT)
+        .expect_err("empty modes must refuse, never return silent bands");
+    assert!(
+        matches!(b_fixture, ModalLossRefusal::NoModes),
+        "{b_fixture:?}"
+    );
+    let b_third = impact_sound_band_energies(&[], &ImpactSoundBands::third_octave())
+        .expect_err("empty modes on third-octave layout must refuse");
+    assert!(matches!(b_third, ModalLossRefusal::NoModes), "{b_third:?}");
+    let p = impact_sound_pressure_at(&[], 0.01)
+        .expect_err("empty modes pressure must refuse, never return 0.0");
+    assert!(matches!(p, ModalLossRefusal::NoModes), "{p:?}");
 }
 
 #[test]

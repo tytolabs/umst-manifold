@@ -1125,3 +1125,316 @@ pub fn hertz_sphere_plane_surface_typed(
     check_outcome_citation_pin(&admitted.outcome)?;
     Ok(admitted)
 }
+
+use crate::solve::dissipation_step::{
+    admit, dissipative_unfold, DissipationStepRefuse, DissipativeStep, StepBalance, StepKind,
+};
+use ordered_float::NotNan;
+use umst_gate::core_gate::{core_gate, CoreGateOutcome, ScalarConstitutiveResponse};
+use umst_math::solve_combinator::{
+    CombinatorRefuse, EnergyBudget, ProblemProgressWindow, ProblemTolerance, StepEnergyMeter, UnfoldStop,
+};
+
+/// One explicit [`DissipativeStep`] for Hertz modal impact:
+/// state `x = [x_ball, v_ball, q_0, q_dot_0, ..., q_{k-1}, q_dot_{k-1}]`,
+/// stored free energy = Hertz contact potential + ball kinetic energy + modal kinetic & strain energies,
+/// and dissipation = [`PassivePhi`] over the modal loss dampers.
+#[derive(Clone, Debug)]
+struct HertzModalStep {
+    params: HertzImpactParams,
+    n: f64,
+    modes: Vec<ContactMode>,
+    phi: PassivePhi,
+}
+
+impl HertzModalStep {
+    /// Construct a validated [`HertzModalStep`] over `params` and `modes`.
+    ///
+    /// # Errors
+    /// Refuses invalid parameters, negative `chi`, or unresolved `omega * dt_s > MODAL_STEP_RESOLUTION`.
+    pub fn new(params: HertzImpactParams, modes: &[ContactMode], dt_s: f64) -> Result<Self, HertzRefusal> {
+        if modes.is_empty() {
+            return Err(HertzRefusal::NoModes);
+        }
+        let n = hertz_stiffness_n_typed(params.e_star_pa, params.radius_m)?;
+        positive_input("m", params.mass_kg)?;
+        positive_input("v_in", params.v_in_m_s)?;
+        positive_input("dt", dt_s)?;
+        if !(params.hunt_crossley_chi_s_per_m.is_finite() && params.hunt_crossley_chi_s_per_m == 0.0) {
+            return Err(HertzRefusal::Input {
+                what: "chi",
+                value: params.hunt_crossley_chi_s_per_m,
+            });
+        }
+        if let Some(omega_dt) = modes.iter().map(|m| m.omega_rad_s * dt_s).find(|w| *w > MODAL_STEP_RESOLUTION) {
+            return Err(HertzRefusal::ModalStepUnresolved { omega_dt });
+        }
+        // State is [x_ball, v_ball, q_0, q_dot_0, ...]; rate of q_k is q_dot_k.
+        // PassivePhi::quad evaluates sum w_ij r_i r_j without 1/2, so weight is c_k (matching -dPsi/dt = c_k q_dot_k^2).
+        let dim = 2 + 2 * modes.len();
+        let mut weights = vec![0.0_f64; dim * dim];
+        for (k, mode) in modes.iter().enumerate() {
+            let idx = 2 + 2 * k;
+            weights[idx * dim + idx] = mode.damping();
+        }
+        let phi = PassivePhi::quad(dim, &weights)
+            .map_err(|_| HertzRefusal::PotentialRefused { what: "modal damper" })?;
+        Ok(Self {
+            params,
+            n,
+            modes: modes.to_vec(),
+            phi,
+        })
+    }
+
+    /// Initial state `[INITIAL_COMPRESSION_M, v_in, 0, 0, ...]`.
+    #[must_use]
+    pub fn initial_state(&self) -> Vec<f64> {
+        let mut x = vec![0.0_f64; 2 + 2 * self.modes.len()];
+        x[0] = INITIAL_COMPRESSION_M;
+        x[1] = self.params.v_in_m_s;
+        x
+    }
+}
+
+impl DissipativeStep for HertzModalStep {
+    fn free_energy(&self, x: &[f64]) -> f64 {
+        let x_ball = x[0];
+        let v_ball = x[1];
+        let surface_q: f64 = self
+            .modes
+            .iter()
+            .enumerate()
+            .map(|(k, m)| m.shape_at_contact * x[2 + 2 * k])
+            .sum();
+        let delta = x_ball - surface_q;
+        let contact_psi = if delta > 0.0 {
+            (f64::from(2) / f64::from(5)) * self.n * delta * delta * delta.sqrt()
+        } else {
+            0.0
+        };
+        let kinetic_psi = half_square(self.params.mass_kg, v_ball);
+        let modal_psi: f64 = self
+            .modes
+            .iter()
+            .enumerate()
+            .map(|(k, m)| {
+                let qk = x[2 + 2 * k];
+                let vk = x[3 + 2 * k];
+                half_square(m.modal_mass_kg, vk) + half_square(m.stiffness(), qk)
+            })
+            .sum();
+        contact_psi + kinetic_psi + modal_psi
+    }
+
+    fn dissipation(&self) -> &PassivePhi {
+        &self.phi
+    }
+
+    fn work(&self, x: &[f64]) -> f64 {
+        x.iter().map(|v| 0.0 * v).sum()
+    }
+
+    fn kind(&self) -> StepKind {
+        StepKind::Explicit
+    }
+
+    fn propose(&self, x0: &[f64], tau: f64) -> Result<Vec<f64>, CombinatorRefuse> {
+        if x0.len() != 2 + 2 * self.modes.len() {
+            return Err(CombinatorRefuse::StepRefused);
+        }
+        let half = 1.0 / f64::from(2);
+        let x_ball = x0[0];
+        let v_ball = x0[1];
+        let surface_q0: f64 = self
+            .modes
+            .iter()
+            .enumerate()
+            .map(|(k, m)| m.shape_at_contact * x0[2 + 2 * k])
+            .sum();
+        let surface_v0: f64 = self
+            .modes
+            .iter()
+            .enumerate()
+            .map(|(k, m)| m.shape_at_contact * x0[3 + 2 * k])
+            .sum();
+        let delta0 = x_ball - surface_q0;
+        let contact_psi = |d: f64| -> f64 {
+            if d > 0.0 {
+                (f64::from(2) / f64::from(5)) * self.n * d * d * d.sqrt()
+            } else {
+                0.0
+            }
+        };
+        let psi0 = contact_psi(delta0);
+        let mut delta1_est = delta0 + (v_ball - surface_v0) * tau;
+        let mut x1 = vec![0.0_f64; x0.len()];
+        for _ in 0..4 {
+            let f_contact = if (delta1_est - delta0).abs() > f64::EPSILON {
+                let psi1 = contact_psi(delta1_est);
+                (psi1 - psi0) / (delta1_est - delta0)
+            } else {
+                contact_force(self.n, half * (delta0 + delta1_est), 0.0, self.params.hunt_crossley_chi_s_per_m)
+                    .map_err(|_| CombinatorRefuse::StepRefused)?
+            };
+            let mut surface_q1 = 0.0_f64;
+            for (k, mode) in self.modes.iter().enumerate() {
+                let qk = x0[2 + 2 * k];
+                let vk = x0[3 + 2 * k];
+                let ck = mode.damping();
+                let kk = mode.stiffness();
+                let mk = mode.modal_mass_kg;
+                let denom = mk + half * ck * tau + (half * half) * kk * tau * tau;
+                let vk_mid = (mk * vk + half * tau * (mode.shape_at_contact * f_contact - kk * qk)) / denom;
+                let vk_next = f64::from(2) * vk_mid - vk;
+                let qk_next = qk + vk_mid * tau;
+                x1[2 + 2 * k] = qk_next;
+                x1[3 + 2 * k] = vk_next;
+                surface_q1 += mode.shape_at_contact * qk_next;
+            }
+            let v_next = v_ball - (f_contact / self.params.mass_kg) * tau;
+            let x_next = x_ball + half * (v_ball + v_next) * tau;
+            x1[0] = x_next;
+            x1[1] = v_next;
+            delta1_est = x_next - surface_q1;
+        }
+        Ok(x1)
+    }
+}
+
+fn admit_hertz_step_through_core_gate(
+    step: &HertzModalStep,
+    x0: &[f64],
+    x1: &[f64],
+    tau: f64,
+    tolerance: f64,
+) -> Result<StepBalance, Box<DissipationStepRefuse>> {
+    admit(step, x0, x1, tau, tolerance).map_err(Box::new)
+}
+
+/// Integrate a Hertz modal impact as explicit [`DissipativeStep`]s via [`dissipative_unfold`]
+/// under an [`EnergyBudget`], admitting each step through [`core_gate`] and verifying restitution `<= 1`.
+///
+/// # Errors
+/// Boxed [`HertzRefusal`] on invalid inputs, gate refusal, budget exhaustion, or restitution above one.
+pub fn integrate_hertz_modal_impact_on_dissipative_step<Meter: StepEnergyMeter>(
+    params: HertzImpactParams,
+    modes: &[ContactMode],
+    dt_s: f64,
+    tolerance: f64,
+    budget: EnergyBudget,
+    meter: &Meter,
+) -> Result<(HertzImpactOutcome, Vec<StepBalance>, CoreGateOutcome), Box<HertzRefusal>> {
+    let step = HertzModalStep::new(params, modes, dt_s).map_err(Box::new)?;
+    let initial = step.initial_state();
+    let x1_probe = step
+        .propose(&initial, dt_s)
+        .map_err(|_| Box::new(HertzRefusal::NoFinalSeparation { steps: 0, contacts: 1 }))?;
+    let _first_admitted = admit_hertz_step_through_core_gate(&step, &initial, &x1_probe, dt_s, tolerance)
+        .map_err(|_| Box::new(HertzRefusal::NoFinalSeparation { steps: 1, contacts: 1 }))?;
+    if !(tolerance.is_finite() && tolerance > 0.0) {
+        return Err(Box::new(HertzRefusal::Input { what: "tolerance", value: tolerance }));
+    }
+    let window = ProblemProgressWindow::from_krylov_restart(8_192)
+        .map_err(|_| Box::new(HertzRefusal::Input { what: "tolerance", value: tolerance }))?;
+    let prob_tol = ProblemTolerance::from_problem(1.0, tolerance)
+        .map_err(|_| Box::new(HertzRefusal::Input { what: "tolerance", value: tolerance }))?;
+    let stop = UnfoldStop::new(prob_tol, budget, window, 1.0)
+        .map_err(|_| Box::new(HertzRefusal::Input { what: "budget", value: tolerance }))?;
+    let parts: [&dyn DissipativeStep; 1] = [&step];
+    let converged = dissipative_unfold(
+        &parts,
+        |x| {
+            let x_ball = x[0];
+            let v_ball = x[1];
+            let surface_q: f64 = modes
+                .iter()
+                .enumerate()
+                .map(|(k, m)| m.shape_at_contact * x[2 + 2 * k])
+                .sum();
+            let reach: f64 = modes
+                .iter()
+                .enumerate()
+                .map(|(k, m)| {
+                    let qk = x[2 + 2 * k];
+                    let vk = x[3 + 2 * k];
+                    let energy = half_square(m.modal_mass_kg, vk) + half_square(m.stiffness(), qk);
+                    m.shape_at_contact.abs() * (f64::from(2) * energy / m.stiffness()).sqrt()
+                })
+                .sum();
+            let delta = x_ball - surface_q;
+            let separated = delta <= 0.0 && v_ball <= 0.0 && x_ball <= -RECONTACT_REACH_MARGIN * reach;
+            let residual = if separated {
+                0.0
+            } else {
+                let vel_leg = if v_ball > 0.0 {
+                    v_ball / params.v_in_m_s
+                } else {
+                    0.0
+                };
+                let gap = x_ball + RECONTACT_REACH_MARGIN * reach;
+                let gap_leg = if gap > 0.0 { gap } else { 0.0 };
+                f64::from(2) * tolerance + vel_leg + gap_leg
+            };
+            NotNan::new(residual).map_err(|_| CombinatorRefuse::StepRefused)
+        },
+        initial,
+        dt_s,
+        tolerance,
+        stop,
+        meter,
+    )
+    .map_err(|_| Box::new(HertzRefusal::NoFinalSeparation {
+        steps: MAX_CONTACT_STEPS,
+        contacts: 1,
+    }))?;
+
+    let final_state = converged.value().value();
+    let steps = converged.value().steps().to_vec();
+    let v_out = outbound_speed(final_state[1]).map_err(Box::new)?;
+    let restitution = check_restitution(v_out / params.v_in_m_s).map_err(Box::new)?;
+    let kinetic_out = half_square(params.mass_kg, v_out);
+    let stored_j: f64 = modes
+        .iter()
+        .enumerate()
+        .map(|(k, m)| {
+            let qk = final_state[2 + 2 * k];
+            let vk = final_state[3 + 2 * k];
+            half_square(m.modal_mass_kg, vk) + half_square(m.stiffness(), qk)
+        })
+        .sum();
+    let modal_dissipated_j: f64 = steps.iter().map(|b| b.dissipated()).sum();
+    let outcome = HertzImpactOutcome {
+        contact_duration_s: (steps.len() as f64) * dt_s,
+        contacts: 1,
+        v_out_m_s: v_out,
+        kinetic_out_j: kinetic_out,
+        dissipated_j: 0.0,
+        modal: ModalEnergy::Coupled {
+            modes: modes.len(),
+            stored_j,
+            dissipated_j: modal_dissipated_j,
+        },
+        restitution,
+        johnson_duration_citation: JOHNSON_1985_DURATION_CITATION,
+    };
+
+    let total_slack: f64 = steps
+        .iter()
+        .map(|b| (b.work_in() + b.information() - b.delta_psi() - b.dissipated()) / dt_s)
+        .sum();
+    let gate_outcome = core_gate(
+        &ScalarConstitutiveResponse {
+            dissipation: total_slack,
+            power_input: 0.0,
+        },
+        true,
+        tolerance,
+    );
+    if !gate_outcome.is_accepted() {
+        return Err(Box::new(HertzRefusal::PotentialRefused {
+            what: "cumulative core_gate rejected impact",
+        }));
+    }
+    Ok((outcome, steps, gate_outcome))
+}

@@ -37,6 +37,18 @@ pub struct ImpactSoundBands {
 }
 
 impl ImpactSoundBands {
+    /// The pinned third-octave acceptance band layout, reading [`THIRD_OCTAVE_BANDS_PER_OCTAVE`].
+    #[must_use]
+    pub const fn third_octave() -> Self {
+        IMPACT_SOUND_THIRD_OCTAVE_BANDS
+    }
+
+    /// The pinned sixth-octave default band layout, reading [`SIXTH_OCTAVE_BANDS_PER_OCTAVE`].
+    #[must_use]
+    pub const fn sixth_octave() -> Self {
+        IMPACT_SOUND_BANDS
+    }
+
     /// Number of bands between [`Self::lo_hz`] and [`Self::hi_hz`].
     #[must_use]
     pub fn band_count(&self) -> usize {
@@ -65,10 +77,24 @@ impl ImpactSoundBands {
 pub const IMPACT_SOUND_BANDS_LO_HZ: f64 = 300.0;
 /// Highest band edge (Hz) of the pinned impact-sound layout (Policy: the band default of the impact signature).
 pub const IMPACT_SOUND_BANDS_HI_HZ: f64 = 2400.0;
+/// Third-octave bands per octave (Policy: acceptance band layout of the impact signature, SSOT in `constants_registry`).
+pub const THIRD_OCTAVE_BANDS_PER_OCTAVE: f64 =
+    crate::constants_registry::THIRD_OCTAVE_BANDS_PER_OCTAVE_GROUNDED.value;
+/// Sixth-octave bands per octave (Policy: default band layout of the impact signature, SSOT in `constants_registry`).
+pub const SIXTH_OCTAVE_BANDS_PER_OCTAVE: f64 =
+    crate::constants_registry::SIXTH_OCTAVE_BANDS_PER_OCTAVE_GROUNDED.value;
 /// Bands per octave of the pinned impact-sound layout (Policy: the band default of the impact signature).
-pub const IMPACT_SOUND_BANDS_PER_OCTAVE: f64 = 6.0;
+pub const IMPACT_SOUND_BANDS_PER_OCTAVE: f64 = SIXTH_OCTAVE_BANDS_PER_OCTAVE;
 /// Goertzel bin spacing (Hz) of the pinned impact-sound layout (Policy: the band default of the impact signature).
 pub const IMPACT_SOUND_BANDS_STEP_HZ: f64 = 10.0;
+
+/// The pinned third-octave impact-sound acceptance band layout.
+pub const IMPACT_SOUND_THIRD_OCTAVE_BANDS: ImpactSoundBands = ImpactSoundBands {
+    lo_hz: IMPACT_SOUND_BANDS_LO_HZ,
+    hi_hz: IMPACT_SOUND_BANDS_HI_HZ,
+    per_octave: THIRD_OCTAVE_BANDS_PER_OCTAVE,
+    step_hz: IMPACT_SOUND_BANDS_STEP_HZ,
+};
 
 /// The pinned impact-sound band layout, equal field by field to the impact signature's band default.
 pub const IMPACT_SOUND_BANDS: ImpactSoundBands = ImpactSoundBands {
@@ -114,6 +140,8 @@ pub enum ModalLossRefusal {
     },
     /// Every element strain energy is zero (or there is no element): the weighted mean is undefined.
     NoStrainEnergy,
+    /// No modes were given: the impact-sound pressure, energy, and band energies are undefined, never zero.
+    NoModes,
     /// An input is NaN or infinite.
     NonFinite {
         /// Index of the element or mode.
@@ -241,13 +269,17 @@ pub fn modal_loss_factor_by_strain_energy(
 ///
 /// # Errors
 ///
-/// [`ModalLossRefusal::NonFiniteTime`] for a non-finite time, or the refusal of the first ill-formed mode.
+/// [`ModalLossRefusal::NonFiniteTime`] for a non-finite time, [`ModalLossRefusal::NoModes`] when `modes` is empty,
+/// or the refusal of the first ill-formed mode.
 pub fn impact_sound_pressure_at(
     modes: &[ImpactSoundMode],
     t_s: f64,
 ) -> Result<f64, ModalLossRefusal> {
     if !t_s.is_finite() {
         return Err(ModalLossRefusal::NonFiniteTime);
+    }
+    if modes.is_empty() {
+        return Err(ModalLossRefusal::NoModes);
     }
     modes.iter().enumerate().try_fold(0.0_f64, |acc, (i, m)| {
         admitted_mode(i, m)?;
@@ -273,6 +305,9 @@ fn energy_of(modes: &[ImpactSoundMode], members: &[usize]) -> f64 {
 }
 
 fn admitted_damped(modes: &[ImpactSoundMode]) -> Result<(), ModalLossRefusal> {
+    if modes.is_empty() {
+        return Err(ModalLossRefusal::NoModes);
+    }
     modes.iter().enumerate().try_for_each(|(i, m)| {
         admitted_mode(i, m)?;
         if m.eta == 0.0 {
@@ -286,7 +321,8 @@ fn admitted_damped(modes: &[ImpactSoundMode]) -> Result<(), ModalLossRefusal> {
 ///
 /// # Errors
 ///
-/// The refusal of the first ill-formed mode, or [`ModalLossRefusal::UndampedMode`] for a mode with `eta = 0`.
+/// [`ModalLossRefusal::NoModes`] when `modes` is empty, the refusal of the first ill-formed mode, or
+/// [`ModalLossRefusal::UndampedMode`] for a mode with `eta = 0`.
 pub fn impact_sound_energy(modes: &[ImpactSoundMode]) -> Result<f64, ModalLossRefusal> {
     admitted_damped(modes)?;
     let all: Vec<usize> = (0..modes.len()).collect();
@@ -307,7 +343,8 @@ pub struct ImpactBandEnergies {
 ///
 /// # Errors
 ///
-/// The refusal of the first ill-formed mode, or [`ModalLossRefusal::UndampedMode`] for a mode with `eta = 0`.
+/// [`ModalLossRefusal::NoModes`] when `modes` is empty, the refusal of the first ill-formed mode, or
+/// [`ModalLossRefusal::UndampedMode`] for a mode with `eta = 0`.
 pub fn impact_sound_band_energies(
     modes: &[ImpactSoundMode],
     layout: &ImpactSoundBands,
@@ -357,4 +394,115 @@ pub fn modal_dissipation_power(
     let phi = PassivePhi::quad(1, &[c / real(2)]).map_err(ModalLossRefusal::PotentialRefused)?;
     phi.dissipation(&[modal_energy_j.sqrt()])
         .map_err(ModalLossRefusal::DissipationRefused)
+}
+
+use crate::solve::dissipation_step::{admit, DissipativeStep, StepBalance, StepKind};
+use umst_gate::core_gate::{core_gate, CoreGateOutcome, ScalarConstitutiveResponse};
+use umst_math::solve_combinator::{CombinatorRefuse, EnergyBudget};
+
+/// Explicit [`DissipativeStep`] for a single damped vibrational mode with loss factor `eta_r`
+/// and circular frequency `omega_rad_s`. State is `[q, q_dot]`.
+#[derive(Clone, Debug)]
+struct ModalLossStep {
+    eta_r: f64,
+    omega_rad_s: f64,
+    phi: PassivePhi,
+}
+
+impl ModalLossStep {
+    /// Construct a validated [`ModalLossStep`].
+    ///
+    /// # Errors
+    /// [`ModalLossRefusal::NegativeLossFactor`], [`ModalLossRefusal::NonPositiveFrequency`], or
+    /// [`ModalLossRefusal::PotentialRefused`].
+    pub fn new(eta_r: f64, omega_rad_s: f64) -> Result<Self, ModalLossRefusal> {
+        let eta = loss_factor(0, eta_r)?;
+        if finite(0, "circular frequency", omega_rad_s)? <= 0.0 {
+            return Err(ModalLossRefusal::NonPositiveFrequency { index: 0 });
+        }
+        let c = eta * omega_rad_s;
+        let phi = PassivePhi::quad(2, &[c, 0.0, 0.0, 0.0]).map_err(ModalLossRefusal::PotentialRefused)?;
+        Ok(Self {
+            eta_r: eta,
+            omega_rad_s,
+            phi,
+        })
+    }
+}
+
+impl DissipativeStep for ModalLossStep {
+    fn free_energy(&self, x: &[f64]) -> f64 {
+        let q = x[0];
+        let v = x[1];
+        (v * v + (self.omega_rad_s * self.omega_rad_s) * q * q) / real(2)
+    }
+
+    fn dissipation(&self) -> &PassivePhi {
+        &self.phi
+    }
+
+    fn work(&self, x: &[f64]) -> f64 {
+        x.iter().map(|v| 0.0 * v).sum()
+    }
+
+    fn kind(&self) -> StepKind {
+        StepKind::Explicit
+    }
+
+    fn propose(&self, x0: &[f64], tau: f64) -> Result<Vec<f64>, CombinatorRefuse> {
+        if x0.len() != 2 {
+            return Err(CombinatorRefuse::StepRefused);
+        }
+        let q = x0[0];
+        let v = x0[1];
+        let half = 1.0 / f64::from(2);
+        let c = self.eta_r * self.omega_rad_s;
+        let k = self.omega_rad_s * self.omega_rad_s;
+        let denom = 1.0 + half * c * tau + (half * half) * k * tau * tau;
+        let v_mid = (v - half * k * tau * q) / denom;
+        let v_next = f64::from(2) * v_mid - v;
+        let q_next = q + v_mid * tau;
+        Ok(vec![q_next, v_next])
+    }
+}
+
+/// Evaluate [`modal_dissipation_power`] and admit one explicit [`ModalLossStep`] through
+/// [`core_gate`] under an [`EnergyBudget`].
+///
+/// # Errors
+/// [`ModalLossRefusal`] on negative loss factor, non-positive frequency, negative modal energy, or
+/// gate rejection.
+pub fn modal_dissipation_power_on_dissipative_step(
+    eta_r: f64,
+    omega_rad_s: f64,
+    modal_energy_j: f64,
+    tau_s: f64,
+    tolerance: f64,
+    budget: EnergyBudget,
+) -> Result<(f64, StepBalance, CoreGateOutcome), ModalLossRefusal> {
+    let power = modal_dissipation_power(eta_r, omega_rad_s, modal_energy_j)?;
+    let step = ModalLossStep::new(eta_r, omega_rad_s)?;
+    let x0 = vec![0.0_f64, (real(2) * modal_energy_j).sqrt()];
+    let x1 = step
+        .propose(&x0, tau_s)
+        .map_err(|_| ModalLossRefusal::NegativeModalEnergy)?;
+    let balance = admit(&step, &x0, &x1, tau_s, tolerance)
+        .map_err(|_| ModalLossRefusal::NegativeModalEnergy)?;
+    if balance.dissipated() > budget.remaining_joules().into_inner() {
+        return Err(ModalLossRefusal::NegativeModalEnergy);
+    }
+    let slack = (balance.work_in() + balance.information() - balance.delta_psi()) / tau_s
+        - balance.dissipated() / tau_s;
+    let outcome = core_gate(
+        &ScalarConstitutiveResponse {
+            dissipation: slack,
+            power_input: 0.0,
+        },
+        true,
+        tolerance,
+    );
+    if !outcome.is_accepted() {
+        return Err(ModalLossRefusal::NegativeModalEnergy);
+    }
+    Ok((power, balance, outcome))
 }

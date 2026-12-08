@@ -56,6 +56,26 @@ pub const DEFAULT_BAR_PCG_REL_TOL: GroundedConst<f32> = GroundedConst {
     }),
 };
 
+/// Third-octave bands per octave for impact-sound acceptance (`modal_loss::THIRD_OCTAVE_BANDS_PER_OCTAVE`).
+pub const THIRD_OCTAVE_BANDS_PER_OCTAVE_GROUNDED: GroundedConst<f64> = GroundedConst {
+    name: "third_octave_bands_per_octave",
+    value: 3.0,
+    evidence: "src/physics/modal_loss.rs THIRD_OCTAVE_BANDS_PER_OCTAVE",
+    derivation: Some(Derivation::Policy {
+        rationale: "third-octave acceptance band spacing for paddle impact-sound evaluation (PB-B9-MODAL-LOSS, 17 Nov 2026, xmail seq 115); a reporting choice, not a material property",
+    }),
+};
+
+/// Sixth-octave bands per octave for the default impact-sound signature (`modal_loss::SIXTH_OCTAVE_BANDS_PER_OCTAVE`).
+pub const SIXTH_OCTAVE_BANDS_PER_OCTAVE_GROUNDED: GroundedConst<f64> = GroundedConst {
+    name: "sixth_octave_bands_per_octave",
+    value: 6.0,
+    evidence: "src/physics/modal_loss.rs SIXTH_OCTAVE_BANDS_PER_OCTAVE",
+    derivation: Some(Derivation::Policy {
+        rationale: "sixth-octave default band spacing for paddle impact-sound signature (PB-B9-MODAL-LOSS, 17 Nov 2026, xmail seq 115); a reporting choice, not a material property",
+    }),
+};
+
 /// Dense monolithic THMC stacked-DOF cap (SSOT: `thmc_residual::THMC_DENSE_NEWTON_MAX_STACKED_DOFS`).
 #[cfg(feature = "thmc-coupled")]
 pub const THMC_DENSE_NEWTON_MAX_STACKED_DOFS_GROUNDED: GroundedConst<usize> = GroundedConst {
@@ -231,6 +251,8 @@ pub fn migrated_registry_names() -> Vec<&'static str> {
     let mut names = vec![
         DEFAULT_BAR_PCG_REL_TOL.name,
         LANDAUER_BIT_ENERGY_300K_J.name,
+        THIRD_OCTAVE_BANDS_PER_OCTAVE_GROUNDED.name,
+        SIXTH_OCTAVE_BANDS_PER_OCTAVE_GROUNDED.name,
     ];
     #[cfg(any(
         feature = "topology-density-evolution",
@@ -252,11 +274,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migrated_registry_names_always_include_bar_and_landauer() {
+    fn migrated_registry_names_always_include_bar_landauer_and_octave_bands() {
         let names = migrated_registry_names();
         assert!(names.contains(&"mechanics_default_pcg_rel_tol"));
         assert!(names.contains(&"landauer_bit_energy_300k_j"));
-        assert!(names.len() >= 2);
+        assert!(names.contains(&"third_octave_bands_per_octave"));
+        assert!(names.contains(&"sixth_octave_bands_per_octave"));
+        assert!(names.len() >= 4);
+    }
+
+    #[test]
+    fn octave_band_layouts_drive_expected_band_counts() {
+        // 300 Hz to 2400 Hz spans 3 octaves: 3 * 3 = 9 third-octave bands, 3 * 6 = 18 sixth-octave bands.
+        assert_eq!(
+            crate::physics::modal_loss::ImpactSoundBands::third_octave().band_count(),
+            9
+        );
+        assert_eq!(
+            crate::physics::modal_loss::ImpactSoundBands::sixth_octave().band_count(),
+            18
+        );
     }
 
     #[test]

@@ -338,3 +338,43 @@ pub fn reading(a: &SplitResidualArgs, commit: &str) -> Result<String, SplitResid
         a.tol_text,
     ))
 }
+
+use crate::solve::dissipation_step::StepBalance;
+use umst_gate::core_gate::{core_gate, CoreGateOutcome, ScalarConstitutiveResponse};
+use umst_math::solve_combinator::EnergyBudget;
+
+/// Compute the cumulative energy split residual as the slack read by [`core_gate`] across explicit
+/// [`DissipativeStep`] balances under an [`EnergyBudget`].
+///
+/// # Errors
+/// [`SplitResidualRefusal::NonFinite`] when `kinetic_in_j <= 0` or any term is non-finite.
+pub fn gate_slack_residual_from_step(
+    balances: &[StepBalance],
+    kinetic_in_j: f64,
+    tolerance: f64,
+    budget: EnergyBudget,
+) -> Result<(f64, CoreGateOutcome), SplitResidualRefusal> {
+    if !(kinetic_in_j.is_finite() && kinetic_in_j > 0.0) {
+        return Err(SplitResidualRefusal::NonFinite("kinetic_in_j"));
+    }
+    let total_slack_j: f64 = balances
+        .iter()
+        .map(|b| b.work_in() + b.information() - b.delta_psi() - b.dissipated())
+        .sum();
+    if !total_slack_j.is_finite() || total_slack_j.abs() > budget.remaining_joules().into_inner() {
+        return Err(SplitResidualRefusal::NonFinite("total_slack_j"));
+    }
+    let residual = total_slack_j / kinetic_in_j;
+    let outcome = core_gate(
+        &ScalarConstitutiveResponse {
+            dissipation: total_slack_j,
+            power_input: 0.0,
+        },
+        true,
+        tolerance,
+    );
+    if !outcome.is_accepted() || residual.abs() > tolerance {
+        return Err(SplitResidualRefusal::NonFinite("gate_rejected_residual"));
+    }
+    Ok((residual, outcome))
+}
