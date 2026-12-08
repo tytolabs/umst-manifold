@@ -19,7 +19,7 @@ use crate::core::material_transition::{
     intrinsic_strength_or_unmodelled_mpa, reaction_closure_free_energy_j_per_kg,
     MaterialTransitionParams, SubstrateMaterialParams,
 };
-use umst_cartridge_concrete::evaluate_material_conjuncts;
+use umst_gate::material_gate::evaluate_material_conjuncts;
 
 pub use self::constants_registry_gate_census_fixture::{
     CENSUS_BINDER_LIQUID_RATIO, CENSUS_DT_ONE_HOUR_S, CENSUS_FREE_ENERGY_DROP_J,
@@ -1175,7 +1175,7 @@ mod transition_witness_tests {
     use crate::gate::core_gate::{core_gate, scalar_response_from_transition};
     use crate::gate::material_gate::MaterialTransitionWitness;
     use crate::gate::verdict::ConjunctVerdict;
-    use umst_cartridge_concrete::evaluate_material_conjuncts;
+    use umst_gate::material_gate::evaluate_material_conjuncts;
 
     #[test]
     fn transition_outcome_from_gate_witnesses_composes_core_and_material() {

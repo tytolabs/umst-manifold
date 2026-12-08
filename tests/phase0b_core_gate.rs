@@ -6,7 +6,7 @@
 //! **Parity anchor:** `gate_parity_v0.json` · SHA256 `d5608148e29eeabd83935988699d08ce1233c3e87f2cd217d658e0c71c7a841e`.  
 //! **Next:** Phase 0c — three-way split of `contribution.rs`.
 
-use umst_cartridge_concrete::evaluate_material_conjuncts;
+use umst_gate::material_gate::evaluate_material_conjuncts;
 use umst_manifold::gate::admissibility_census::{
     ADMISSIBILITY_COMPUTE_SITES, GATE_PARITY_V0_SHA256, GATE_PARITY_V0_SHA256_PREFIX,
 };

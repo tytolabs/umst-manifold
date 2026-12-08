@@ -8,7 +8,7 @@
 //! **Parity anchor:** `gate_parity_v0.json` · SHA256 `d5608148…` (5-row UNLOCK-3; routing unchanged).
 //! **Completed:** Phase 0f parity lock → **M0** earned.
 
-use umst_cartridge_concrete::evaluate_material_conjuncts;
+use umst_gate::material_gate::evaluate_material_conjuncts;
 use umst_manifold::ai::cbf::ThermodynamicCBF;
 use umst_manifold::core::MaterialTransitionParams;
 use umst_manifold::gate::admissibility_census::{

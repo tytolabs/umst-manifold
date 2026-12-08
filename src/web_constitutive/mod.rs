@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //! `WebConstitutiveModel` — informational domain cartridge (build-spec §A8 · WEB-005).
 //!
-//! Parallel to concrete [`umst_cartridge_concrete::evaluate_material_conjuncts`]: extracts web
+//! Parallel to [`umst_gate::material_gate::evaluate_material_conjuncts`]: extracts web
 //! constitutive quantities from the 64D `WebStateTensor` layout and routes them through Core
 //! `gate<R>`. Host informational gate lives in `umst-web::response`; this module is the manifold
 //! tensor-engine cartridge surface.
@@ -274,7 +274,7 @@ impl WebConstitutiveModel {
 
 /// Web domain conjunct evaluation — non-negative cost legs ∧ monotone hooks.
 ///
-/// SSOT parallel to [`umst_cartridge_concrete::evaluate_material_conjuncts`].
+/// SSOT parallel to [`umst_gate::material_gate::evaluate_material_conjuncts`].
 #[must_use]
 pub fn evaluate_web_conjuncts(
     response: &WebConstitutiveResponse,

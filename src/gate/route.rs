@@ -16,7 +16,7 @@ use super::transition_proposal::{
     transition_outcome, ThermodynamicStateSnapshot, ThermodynamicTransitionOutcome,
     TRANSITION_TOLERANCE,
 };
-use umst_cartridge_concrete::evaluate_material_conjuncts;
+use umst_gate::material_gate::evaluate_material_conjuncts;
 
 /// Canonical snapshot transition — composes Core + Material conjuncts (parity SSOT).
 #[must_use]
@@ -112,7 +112,7 @@ mod tests {
     use super::super::verdict::{AdmissibilityVerdict, ConjunctVerdict, GateRejectReason};
     use super::*;
     use crate::core::material_transition::SubstrateMaterialParams;
-    use umst_cartridge_concrete::evaluate_material_conjuncts;
+    use umst_gate::material_gate::evaluate_material_conjuncts;
 
     #[test]
     fn route_delegates_to_transition_outcome() {

@@ -341,7 +341,7 @@ pub const GATE_CONSUMER_REROUTE_ROWS: &[GateConsumerRerouteRow] = &[
     },
     GateConsumerRerouteRow {
         band_id: "gate:route",
-        target: "umst-cartridge-concrete::evaluate_material_conjuncts",
+        target: "umst-gate::material_gate::evaluate_material_conjuncts",
         edge_count: 2,
     },
     GateConsumerRerouteRow {

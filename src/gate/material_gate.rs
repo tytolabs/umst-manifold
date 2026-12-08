@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: MIT
-//! Manifold shim — SSOT wire types in `umst-gate` (P2.0); predicate SSOT in
-//! `umst_cartridge_concrete::evaluate_material_conjuncts` (B4 @ Z20).
+//! Manifold shim — SSOT wire types and predicate in `umst-gate` (GLB rank 0).
 pub use umst_gate::material_gate::{MaterialGateOutcome, MaterialTransitionWitness};
 
 #[cfg(test)]
@@ -22,7 +21,7 @@ mod tests {
         transition_outcome, ThermodynamicStateSnapshot, TRANSITION_TOLERANCE,
     };
     use crate::gate::verdict::{ConjunctVerdict, GateRejectReason};
-    use umst_cartridge_concrete::evaluate_material_conjuncts;
+    use umst_gate::material_gate::evaluate_material_conjuncts;
 
     #[test]
     fn manifold_shim_reexports_material_wire_types() {

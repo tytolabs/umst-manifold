@@ -18,7 +18,7 @@ use super::transition_proposal::{
     transition_outcome, ThermodynamicStateSnapshot, ThermodynamicTransitionOutcome,
 };
 use super::verdict::ConjunctVerdict;
-use umst_cartridge_concrete::evaluate_material_conjuncts;
+use umst_gate::material_gate::evaluate_material_conjuncts;
 
 /// Landauer erasure debit expressed as open-system `P_input` (joules).
 #[must_use]
