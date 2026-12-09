@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Detect whether workflow job headers mark setup-ci lanes as non-blocking on public runners.
 
 /// True when every named job header in `workflow_yml` sets `continue-on-error: true`.

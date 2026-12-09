@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! K4-FRACTURE-PHAM-MARIGO-BAR-TEST — homogeneous 1-D AT2 bar nucleation stress.
 //!
 //! Drive a uniform chain with monotone uniaxial strain. Damage stays on the homogeneous

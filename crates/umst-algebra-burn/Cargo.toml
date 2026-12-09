@@ -4,6 +4,7 @@
 name = "umst-algebra-burn"
 version = "0.1.0"
 edition = "2021"
+repository = "https://github.com/tytolabs/umst-manifold"
 rust-version = "1.75"
 authors = [
     "Santhosh Shyamsundar <santhoshshyamsundar@gmail.com>",

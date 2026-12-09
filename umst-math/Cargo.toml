@@ -4,6 +4,7 @@
 name = "umst-math"
 version = "0.1.0"
 edition = "2021"
+repository = "https://github.com/tytolabs/umst-manifold"
 description = "UMST mathematical kernel — Rust mirror of tytolabs Lean formalizations (UMST Phase 2)"
 license = "MIT"
 rust-version = "1.74"

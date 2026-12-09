@@ -4,6 +4,7 @@
 name = "umst-runtime-arena"
 version = "0.1.0"
 edition = "2021"
+repository = "https://github.com/tytolabs/umst-manifold"
 description = "UMST runtime arena — warm-boundary parse of versioned arena bytes (optional mmap feature)"
 license = "MIT"
 rust-version = "1.75"
