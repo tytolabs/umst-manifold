@@ -26,6 +26,12 @@ pub mod credit;
 /// §14bis.f-S-0 — PQC primitives (ML-KEM / ML-DSA / SLH-DSA / SHA3-256).
 #[allow(missing_docs)]
 pub mod crypto;
+/// The hybrid KEM combiner's types (FORMAL-PQ-HYBRID-COMBINER-AND-DOWNGRADE-REFUSAL). Their filed production reader
+/// is the session admission of HYBRID-KEM-REQUIRED-ON-SYNC-SESSIONS, which calls `crypto::kem::hybrid::combine`.
+pub use crypto::kem::hybrid::{
+    AgeComparison, ClassicalComponent, ClassicalScheme, CombinerInput, ComponentFault,
+    DomainAbsence, Field, HybridLayout, HybridRefusal, PqComponent,
+};
 pub mod density;
 pub mod dignity;
 pub mod dpi;

@@ -2,4 +2,6 @@
 // SPDX-License-Identifier: MIT
 //! Post-quantum key encapsulation (FIPS 203 ML-KEM).
 
+pub mod checked_key;
+pub mod hybrid;
 pub mod ml_kem_768;

@@ -7,6 +7,8 @@
 pub mod error;
 pub mod hash;
 pub mod kem;
+pub mod pq_arith;
 pub mod sig;
+pub mod suite;
 
 pub use error::CryptoError;
