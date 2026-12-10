@@ -201,6 +201,16 @@ fn residual(kinetic_in_j: f64, ko: f64, dj: f64) -> Result<(Rational, Rational),
     Ok((ex(Rational::ONE.checked_sub(sk), "1 - S/K")?, sk))
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ModalStepCli {
+    modal_mass_kg: f64,
+    omega_rad_s: f64,
+    eta: f64,
+    shape_at_contact: f64,
+    temp_k: f64,
+    power_ceiling_w: f64,
+}
+
 pub struct SplitResidualArgs {
     dt: f64,
     v_in: f64,
@@ -213,6 +223,8 @@ pub struct SplitResidualArgs {
     tol: Rational,
     /// The tolerance as the operator wrote it (`5/100` by default), printed as given.
     tol_text: String,
+    /// Optional coupled modal dissipative-step parameters (`--modal-step m,omega,eta,shape,T_K,P_W`).
+    modal_step: Option<ModalStepCli>,
 }
 
 pub fn parse_args(fx: &SplitResidualFixture, argv: &[String]) -> Result<SplitResidualArgs, SplitResidualRefusal> {
@@ -226,6 +238,7 @@ pub fn parse_args(fx: &SplitResidualFixture, argv: &[String]) -> Result<SplitRes
         half: f64_edge(ex(Rational::new(1, 2), "one half")?, "one half")?,
         tol: ex(Rational::new(5, 100), "default tolerance")?,
         tol_text: "5/100".to_string(),
+        modal_step: None,
     };
     let mut it = argv.iter().cloned();
     while let Some(flag) = it.next() {
@@ -251,6 +264,39 @@ pub fn parse_args(fx: &SplitResidualFixture, argv: &[String]) -> Result<SplitRes
                     _ => return Err(SplitResidualRefusal::BadArgument(format!("--tol {val}"))),
                 };
                 a.tol_text = val;
+            }
+            "--modal-step" => {
+                let parts: Vec<&str> = val.split(',').collect();
+                if parts.len() != 6 {
+                    return Err(SplitResidualRefusal::BadArgument(format!(
+                        "--modal-step expects 6 comma-separated SI values (m_kg,omega_rad_s,eta,shape,temp_k,power_w), got {val}"
+                    )));
+                }
+                let modal_mass_kg = f(parts[0])?;
+                let omega_rad_s = f(parts[1])?;
+                let eta = f(parts[2])?;
+                let shape_at_contact = f(parts[3])?;
+                let temp_k = f(parts[4])?;
+                let power_ceiling_w = f(parts[5])?;
+                if !(modal_mass_kg > 0.0
+                    && omega_rad_s > 0.0
+                    && eta >= 0.0
+                    && shape_at_contact.is_finite()
+                    && temp_k > 0.0
+                    && power_ceiling_w > 0.0)
+                {
+                    return Err(SplitResidualRefusal::BadArgument(format!(
+                        "--modal-step values out of physical domain: {val}"
+                    )));
+                }
+                a.modal_step = Some(ModalStepCli {
+                    modal_mass_kg,
+                    omega_rad_s,
+                    eta,
+                    shape_at_contact,
+                    temp_k,
+                    power_ceiling_w,
+                });
             }
             _ => return Err(SplitResidualRefusal::BadArgument(flag)),
         }
@@ -288,6 +334,9 @@ pub fn decide(e: &Enclosure, tol: Rational) -> Result<String, SplitResidualRefus
 }
 
 pub fn reading(a: &SplitResidualArgs, commit: &str) -> Result<String, SplitResidualRefusal> {
+    if let Some(cfg) = a.modal_step {
+        return modal_dissipative_step_reading(a, cfg, commit);
+    }
     let (mass, v_in) = (a.mass, a.v_in);
     let run = |dt: f64| -> Result<(f64, f64), SplitResidualRefusal> {
         let params = HertzImpactParams {
@@ -339,9 +388,84 @@ pub fn reading(a: &SplitResidualArgs, commit: &str) -> Result<String, SplitResid
     ))
 }
 
+use crate::physics::hertz_contact::{
+    integrate_hertz_modal_impact_on_dissipative_step, ContactMode,
+};
+use crate::physics::modal_loss::modal_dissipation_power_on_dissipative_step;
 use crate::solve::dissipation_step::StepBalance;
 use umst_gate::core_gate::{core_gate, CoreGateOutcome, ScalarConstitutiveResponse};
-use umst_math::solve_combinator::EnergyBudget;
+use umst_math::solve_combinator::{BoundedPackageMeter, EnergyBudget};
+
+fn modal_dissipative_step_reading(
+    a: &SplitResidualArgs,
+    cfg: ModalStepCli,
+    commit: &str,
+) -> Result<String, SplitResidualRefusal> {
+    let kinetic_in = a.half * a.mass * a.v_in * a.v_in;
+    if !(kinetic_in.is_finite() && kinetic_in > 0.0) {
+        return Err(SplitResidualRefusal::NonFinite("kinetic_in"));
+    }
+    let tol_f64 = to_f64(a.tol);
+    let params = HertzImpactParams {
+        mass_kg: a.mass,
+        radius_m: a.radius,
+        e_star_pa: a.e_star,
+        v_in_m_s: a.v_in,
+        hunt_crossley_chi_s_per_m: 0.0,
+    };
+    let mode = ContactMode {
+        modal_mass_kg: cfg.modal_mass_kg,
+        omega_rad_s: cfg.omega_rad_s,
+        eta: cfg.eta,
+        shape_at_contact: cfg.shape_at_contact,
+    };
+    let budget = EnergyBudget::from_joules_at(kinetic_in + 1.0, cfg.temp_k)
+        .map_err(|e| SplitResidualRefusal::Hertz(format!("{e:?}")))?;
+    let meter = BoundedPackageMeter::from_operator_ceiling_watts(cfg.power_ceiling_w)
+        .map_err(|e| SplitResidualRefusal::Hertz(format!("{e:?}")))?;
+    let (outcome, balances, impact_gate) = integrate_hertz_modal_impact_on_dissipative_step(
+        params,
+        &[mode],
+        a.dt,
+        tol_f64,
+        budget,
+        &meter,
+    )
+    .map_err(|e| SplitResidualRefusal::Hertz(format!("{e:?}")))?;
+    if !impact_gate.is_accepted() {
+        return Err(SplitResidualRefusal::Hertz(format!(
+            "core_gate rejected impact step: {impact_gate:?}"
+        )));
+    }
+    let (slack, slack_gate) =
+        gate_slack_residual_from_step(&balances, kinetic_in, tol_f64, budget)?;
+    if !slack_gate.is_accepted() {
+        return Err(SplitResidualRefusal::Hertz(format!(
+            "core_gate rejected slack residual: {slack_gate:?}"
+        )));
+    }
+    let (modal_power_w, _modal_balance, modal_gate) = modal_dissipation_power_on_dissipative_step(
+        cfg.eta,
+        cfg.omega_rad_s,
+        kinetic_in,
+        a.dt,
+        tol_f64,
+        budget,
+    )
+    .map_err(|e| SplitResidualRefusal::Hertz(format!("{e:?}")))?;
+    if !modal_gate.is_accepted() {
+        return Err(SplitResidualRefusal::Hertz(format!(
+            "core_gate rejected modal dissipation step: {modal_gate:?}"
+        )));
+    }
+    Ok(format!(
+        "meter=PB-B10-ENERGY-SPLIT-RESIDUAL reading=modal_dissipative_step commit={commit} dt={:e} restitution={:e} slack_residual={slack:e} modal_power_w={modal_power_w:e} steps={} tolerance={} gate=Admitted",
+        a.dt,
+        outcome.restitution,
+        balances.len(),
+        a.tol_text,
+    ))
+}
 
 /// Compute the cumulative energy split residual as the slack read by [`core_gate`] across explicit
 /// [`DissipativeStep`] balances under an [`EnergyBudget`].

@@ -75,7 +75,8 @@ impl DissipativeStep for ReversedModalLossStep {
         &self.phi
     }
     fn work(&self, x: &[f64]) -> f64 {
-        x.iter().map(|v| 0.0 * v).sum()
+        let external_force = 0.0_f64;
+        x.first().copied().map_or(0.0, |q| external_force * q)
     }
     fn kind(&self) -> StepKind {
         StepKind::Explicit
@@ -104,4 +105,35 @@ fn planted_fault_reversing_modal_loss_sign_creates_energy_and_is_refused() {
         matches!(verdict, Err(DissipationStepRefuse::Rejected { .. })),
         "energy-creating step must be refused by core_gate, got: {verdict:?}"
     );
+}
+
+#[test]
+fn modal_step_cli_mode_executes_and_enforces_core_gate() {
+    use umst_manifold::physics::hertz_energy_split_residual::{
+        parse_args, read_fixture, reading, SplitResidualRefusal, FIXTURE_PATH,
+    };
+
+    let fx = read_fixture(FIXTURE_PATH).expect("fixture");
+    let argv = vec![
+        "--dt".to_owned(),
+        "5e-7".to_owned(),
+        "--modal-step".to_owned(),
+        "0.25,2000.0,0.04,1.0,293.15,100.0".to_owned(),
+    ];
+    let args = parse_args(&fx, &argv).expect("parse --modal-step");
+    let line = reading(&args, "test-commit").expect("modal dissipative step reading");
+    assert!(
+        line.contains("reading=modal_dissipative_step"),
+        "expected modal_dissipative_step line, got: {line}"
+    );
+    assert!(
+        line.contains("gate=Admitted"),
+        "expected gate=Admitted, got: {line}"
+    );
+
+    let bad_argv = vec!["--modal-step".to_owned(), "0.05,2000.0".to_owned()];
+    assert!(matches!(
+        parse_args(&fx, &bad_argv),
+        Err(SplitResidualRefusal::BadArgument(_))
+    ));
 }
