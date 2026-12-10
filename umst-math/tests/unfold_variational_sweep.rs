@@ -21,6 +21,7 @@ fn h() -> SymmetricOperator {
 #[test]
 fn rayleigh_quotients_lie_between_the_extreme_eigenvalues() {
     let h = h();
+    assert_eq!(h.order(), 2);
     let entries = [r(-3, 1), r(-1, 2), r(0, 1), r(1, 3), r(2, 1)];
     let mut checked = 0_u32;
     for &a in &entries {
@@ -47,6 +48,8 @@ fn a_descending_sweep_is_admitted_and_its_ledger_bounds_the_ground_energy() {
     let s1 = SweepCertificate::admit(&h, &psi[0], &psi[1], r(1, 10)).expect("first sweep");
     let s2 = SweepCertificate::admit(&h, &psi[1], &psi[2], r(1, 20)).expect("second sweep");
     assert_eq!((s1.energy_before(), s1.energy_after()), (r(2, 1), r(6, 5)));
+    assert_eq!(s1.grade().weight(), r(1, 10));
+    assert_eq!(s2.grade().weight(), r(1, 20));
     assert_eq!(s1.energy_drop().expect("drop"), r(4, 5));
     s2.check(&h, &psi[2]).expect("exact recheck");
     let ledger = SweepLedger::of(s1)
