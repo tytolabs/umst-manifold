@@ -912,3 +912,45 @@ fn the_newest_first_parent_before_hertz_contact_holds_neither_the_file_nor_the_m
         "a text without the integrator reads as holding it"
     );
 }
+
+#[test]
+fn parse_args_admits_valid_overrides_and_refuses_malformed_flags() {
+    let fx = fixture();
+
+    // Empty argv admits fixture defaults without error.
+    let defaults = meter::parse_args(&fx, &[]).expect("empty argv admits fixture defaults");
+    let _ = defaults;
+
+    // Valid overrides (--dt, --v-in, --mass, --tol) are admitted.
+    let valid_argv: Vec<String> = [
+        "--dt", "1e-6", "--v-in", "2.5", "--mass", "0.050", "--tol", "1/100",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    assert!(
+        meter::parse_args(&fx, &valid_argv).is_ok(),
+        "valid flag overrides must be admitted"
+    );
+
+    // Missing value for a flag is refused as BadArgument.
+    let missing_val = vec!["--dt".to_string()];
+    assert!(matches!(
+        meter::parse_args(&fx, &missing_val),
+        Err(meter::SplitResidualRefusal::BadArgument(_))
+    ));
+
+    // Non-rational --tol is refused as BadArgument.
+    let bad_tol = vec!["--tol".to_string(), "0.05".to_string()];
+    assert!(matches!(
+        meter::parse_args(&fx, &bad_tol),
+        Err(meter::SplitResidualRefusal::BadArgument(_))
+    ));
+
+    // Unknown flag is refused as BadArgument.
+    let unknown = vec!["--bogus".to_string(), "1".to_string()];
+    assert!(matches!(
+        meter::parse_args(&fx, &unknown),
+        Err(meter::SplitResidualRefusal::BadArgument(_))
+    ));
+}
