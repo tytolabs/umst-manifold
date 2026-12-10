@@ -243,7 +243,7 @@ where
         stop,
     } = forward;
     let state = nested_unfold(initial, residual_of, step, stop, meter);
-    let sensitivity = implicit_sensitivity::<B, R, J>(&state, model, device);
+    let sensitivity = sensitivity_at::<B, R, J>(&state, model, device);
     (state, sensitivity)
 }
 
