@@ -239,13 +239,38 @@ pub fn landauer_bit_energy_enclosed(temperature: Kelvin) -> Result<Joule, Landau
     landauer_price(1, temperature)
 }
 
+/// Reconstruct a normal positive `f64` constant as `NotNan<f64>` using infallible
+/// `NotNan::<f64>::from(u32)` arithmetic on its IEEE-754 significand and binary exponent
+/// (exact bit-for-bit, zero `.expect`, zero `.unwrap`, zero `unsafe`).
+fn normal_positive_const_to_notnan(x: f64) -> NotNan<f64> {
+    let bits = x.to_bits();
+    let exp_bits = i32::try_from((bits >> 52) & 0x7ff).map_or(0, |e| e);
+    let mant: u64 = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+    let hi = u32::try_from(mant >> 32).map_or(0, |v| v);
+    let lo = u32::try_from(mant & 0xffff_ffff).map_or(0, |v| v);
+    let two_32 = NotNan::<f64>::from(u32::MAX) + NotNan::<f64>::from(1_u32);
+    let mut val = NotNan::<f64>::from(hi) * two_32 + NotNan::<f64>::from(lo);
+    let shift = exp_bits - 1023 - 52;
+    let two = NotNan::<f64>::from(2_u32);
+    if shift > 0 {
+        for _ in 0..shift {
+            val *= two;
+        }
+    } else if shift < 0 {
+        for _ in 0..(-shift) {
+            val /= two;
+        }
+    }
+    val
+}
+
 /// Landauer bit energy **k_B T ln 2** [J] at temperature `T` [K] (runtime `f64` edge).
 ///
 /// `k_B` and `ln 2` come from umst-constants enclosures, not local literals.
 pub fn landauer_bit_energy_joules(temperature_k: NotNan<f64>) -> NotNan<f64> {
-    let t = temperature_k.into_inner();
-    let j = K_B * t * umst_constants::LOG_TWO_ENCLOSURE_LOWER;
-    NotNan::new(j).expect("positive energy")
+    let kb = normal_positive_const_to_notnan(K_B);
+    let ln2 = normal_positive_const_to_notnan(umst_constants::LOG_TWO_ENCLOSURE_LOWER);
+    kb * temperature_k * ln2
 }
 
 /// Epistemic Landauer cost [J]: bit energy times epistemic MI in bits (Lean `epistemicLandauerCost`).
@@ -278,11 +303,24 @@ pub fn measurement_cost_joules(
 /// Diagonal Landauer **cost proxy** in bits: **(1 − RCC) · H_bit** scale; here returns **1 − RCC**
 /// as the dimensionless factor paired with [`landauer_bit_energy_joules`] in UMST Oracle v2.
 ///
+/// Refuses any `residual_coherence` outside `[0, 1]` or non-finite with [`LandauerRefuse::Domain`]
+/// (never clamps an out-of-domain coherence violation).
+///
 /// Proof: `principle_of_maximal_information_collapse` linkage (PMIC + Landauer).
 /// DOI: 10.5281/zenodo.19159660
-pub fn landauer_cost_diagonal_bits(residual_coherence: NotNan<f64>) -> NotNan<f64> {
-    let r = residual_coherence.into_inner().clamp(0.0, 1.0);
-    NotNan::new(1.0 - r).expect("1-RCC")
+///
+/// # Errors
+/// Returns [`LandauerRefuse::Domain`] when `residual_coherence` is non-finite or outside `[0, 1]`.
+pub fn landauer_cost_diagonal_bits(
+    residual_coherence: NotNan<f64>,
+) -> Result<NotNan<f64>, LandauerRefuse> {
+    let r = residual_coherence.into_inner();
+    if !r.is_finite() || !(0.0..=1.0).contains(&r) {
+        return Err(LandauerRefuse::Domain(
+            "residual coherence must be finite and lie in [0, 1]",
+        ));
+    }
+    NotNan::new(1.0 - r).map_err(|_| LandauerRefuse::Domain("non-finite residual coherence"))
 }
 
 #[cfg(test)]

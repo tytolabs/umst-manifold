@@ -157,3 +157,27 @@ fn planted_fault_lives_only_in_git_archive_copy() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn runtime_landauer_edges_have_bit_exact_notnan_product_and_refuse_out_of_domain_coherence() {
+    use ordered_float::NotNan;
+    use umst_math::landauer::{
+        landauer_bit_energy_joules, landauer_cost_diagonal_bits, LandauerRefuse, K_B,
+    };
+
+    // Bit-exact match to K_B * T * LOG_TWO_ENCLOSURE_LOWER without .expect or silent zeroing.
+    let e300 = landauer_bit_energy_joules(NotNan::new(300.0).expect("300")).into_inner();
+    let expected = K_B * 300.0 * umst_constants::LOG_TWO_ENCLOSURE_LOWER;
+    assert_eq!(e300.to_bits(), expected.to_bits());
+
+    // Out-of-[0, 1] residual coherence is refused (never clamped).
+    for bad_r in [-0.01_f64, 1.01_f64, f64::INFINITY, f64::NEG_INFINITY] {
+        let res = landauer_cost_diagonal_bits(NotNan::new(bad_r).expect("non-nan"));
+        assert!(
+            matches!(res, Err(LandauerRefuse::Domain(_))),
+            "expected Domain refusal for rcc={bad_r}, got {res:?}"
+        );
+    }
+    let ok_mid = landauer_cost_diagonal_bits(NotNan::new(0.25).expect("0.25")).expect("in [0, 1]");
+    assert!((ok_mid.into_inner() - 0.75).abs() < 1e-12);
+}
