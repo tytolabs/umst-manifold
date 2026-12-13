@@ -334,6 +334,44 @@ fn softmax_slice(logits: &[f32]) -> Result<Vec<f32>, LiquidPpoRefusal> {
     Ok(exps.into_iter().map(|e| e / sum).collect())
 }
 
+const UTILITY_LATTICE_Q20: i128 = 1_048_576;
+
+/// Exact Euclidean projection of a `Rational` onto the power-of-2 rational lattice `Q20 = 2^20`:
+/// `q * Q20 + (r * Q20) / den` (zero floats, prevents `i128` LCM denominator overflow when
+/// summing arbitrary coprime transition utilities).
+fn project_utility_q20(u: Rational) -> Result<i128, LiquidPpoRefusal> {
+    let den = u.den();
+    if den <= 0 {
+        return Err(LiquidPpoRefusal::NonFiniteTensor {
+            detail: "utility denominator non-positive".to_string(),
+        });
+    }
+    let q = u.num() / den;
+    let r = u.num() % den;
+    let whole = q.checked_mul(UTILITY_LATTICE_Q20).ok_or_else(|| {
+        LiquidPpoRefusal::NonFiniteTensor {
+            detail: "utility Q20 whole overflow".to_string(),
+        }
+    })?;
+    let frac = match r.checked_mul(UTILITY_LATTICE_Q20) {
+        Some(scaled_r) => scaled_r / den,
+        None => {
+            let scaled_den = den / UTILITY_LATTICE_Q20;
+            if scaled_den <= 0 {
+                return Err(LiquidPpoRefusal::NonFiniteTensor {
+                    detail: "utility Q20 remainder overflow".to_string(),
+                });
+            }
+            r / scaled_den
+        }
+    };
+    whole.checked_add(frac).ok_or_else(|| {
+        LiquidPpoRefusal::NonFiniteTensor {
+            detail: "utility Q20 sum overflow".to_string(),
+        }
+    })
+}
+
 fn certified_transition_utility(t: &UcrsCausalTransition) -> Result<Rational, LiquidPpoRefusal> {
     if t.coupled_dissipation_mj < Rational::int(0) {
         return Err(LiquidPpoRefusal::CbfUnsafe {
@@ -559,7 +597,7 @@ impl LiquidPpoPolicy {
         let mut matter_count = 0usize;
         let mut information_count = 0usize;
         let mut bridge_count = 0usize;
-        let mut utility_sum = Rational::int(0);
+        let mut utility_sum_q20: i128 = 0;
         let mut trajectory: Vec<(Vec<f32>, usize, f32, f32)> =
             Vec::with_capacity(episode.transitions.len());
 
@@ -601,7 +639,8 @@ impl LiquidPpoPolicy {
                 RealmKind::Bridge => bridge_count += 1,
             }
             let util = certified_transition_utility(t)?;
-            utility_sum = utility_sum.checked_add(util).map_err(|_| {
+            let util_q20 = project_utility_q20(util)?;
+            utility_sum_q20 = utility_sum_q20.checked_add(util_q20).ok_or_else(|| {
                 LiquidPpoRefusal::NonFiniteTensor {
                     detail: "utility sum overflow".to_string(),
                 }
@@ -660,15 +699,21 @@ impl LiquidPpoPolicy {
             *w += self.learning_rate * *g;
         }
 
-        let mean_util = utility_sum
-            .checked_div(Rational::int(i128::try_from(trajectory.len()).map_err(|_| {
-                LiquidPpoRefusal::NonFiniteTensor {
-                    detail: "episode length overflow".to_string(),
-                }
-            })?))
-            .map_err(|_| LiquidPpoRefusal::NonFiniteTensor {
-                detail: "mean utility division failed".to_string(),
-            })?;
+        let count_i128 = i128::try_from(trajectory.len()).map_err(|_| {
+            LiquidPpoRefusal::NonFiniteTensor {
+                detail: "episode length overflow".to_string(),
+            }
+        })?;
+        let mean_den = UTILITY_LATTICE_Q20.checked_mul(count_i128).ok_or_else(|| {
+            LiquidPpoRefusal::NonFiniteTensor {
+                detail: "mean utility denominator overflow".to_string(),
+            }
+        })?;
+        let mean_util = Rational::new(utility_sum_q20, mean_den).map_err(|_| {
+            LiquidPpoRefusal::NonFiniteTensor {
+                detail: "mean utility rational construction failed".to_string(),
+            }
+        })?;
 
         Ok(LiquidPpoUpdateReceipt {
             transitions_processed: trajectory.len(),

@@ -255,3 +255,85 @@ fn liquid_graph_cell_1024_node_forward_step_benchmark() {
     assert_eq!(next.dims(), [n, h]);
     eprintln!("P49 1024-node LiquidGraphCell NdArray forward_step latency: {elapsed_ms} ms");
 }
+
+fn next_prime(mut candidate: i128) -> i128 {
+    loop {
+        if candidate >= 2 {
+            let mut d = 2i128;
+            let mut prime = true;
+            while d * d <= candidate {
+                if candidate % d == 0 {
+                    prime = false;
+                    break;
+                }
+                d += 1;
+            }
+            if prime {
+                return candidate;
+            }
+        }
+        candidate += 1;
+    }
+}
+
+#[test]
+fn coprime_128_transitions_never_overflow_rational_utility_sum() {
+    let mut policy = LiquidPpoPolicy::new_deterministic(4, 8, 3);
+    let cbf = SecondLawCbfState::safe();
+
+    // Generate 128 transitions with distinct large prime denominators (10_007, 10_009, 10_037, ...)
+    // whose exact LCM would exceed i128::MAX by >500 orders of magnitude without Q20 projection.
+    let mut transitions = Vec::with_capacity(128);
+    let mut prime = 10_007i128;
+    for idx in 0..128usize {
+        let diss = Rational::new(prime - 1, prime).expect("valid rational");
+        let gain = Rational::new(4 + ((idx % 5) as i128), 1).expect("valid gain");
+        let seq = (idx as u64) + 1;
+        let action = idx % 3;
+        let state_features = match action {
+            0 => vec![0.9, 0.1, 0.1, 0.3],
+            1 => vec![0.1, 0.9, 0.1, 0.5],
+            _ => vec![0.1, 0.1, 0.9, 0.7],
+        };
+        transitions.push(UcrsCausalTransition {
+            realm: match action {
+                0 => RealmKind::Information,
+                1 => RealmKind::Matter,
+                _ => RealmKind::Bridge,
+            },
+            prev_seq: seq,
+            next_seq: seq + 1,
+            dt_us: 1_000 + (idx as u64) * 500,
+            coupled_dissipation_mj: diss,
+            emi_gain: gain,
+            state_features,
+            action_index: action,
+            old_log_prob: -(3.0_f32).ln(),
+            witness_digest: [idx as u8; 32],
+        });
+        prime = next_prime(prime + 1);
+    }
+    let episode = CrossRealmEpisode { transitions };
+
+    let before_utility = policy
+        .episode_certified_alignment_micro(&episode, &cbf)
+        .expect("before alignment");
+    let mut last_receipt = None;
+    for _ in 0..4 {
+        let receipt = policy
+            .update_from_episode(&episode, &cbf)
+            .expect("128 coprime transitions must not overflow utility sum");
+        assert_eq!(receipt.transitions_processed, 128);
+        assert!(receipt.mean_certified_utility_den > 0);
+        assert!(receipt.mean_certified_utility_num > 0);
+        last_receipt = Some(receipt);
+    }
+    let after_utility = policy
+        .episode_certified_alignment_micro(&episode, &cbf)
+        .expect("after alignment");
+    assert!(last_receipt.is_some());
+    assert!(
+        after_utility >= before_utility,
+        "expected non-decreasing certified utility: before={before_utility} after={after_utility}"
+    );
+}
