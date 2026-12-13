@@ -6,12 +6,18 @@
 //! Cartridge atoms remain generic over `A: TensorAlgebra`.
 
 pub mod golden_harness;
+pub mod liquid_ppo;
 pub mod parity_rank;
 pub mod rank0;
 pub mod rank1;
 pub mod rank1_field_harness;
 pub mod surface_lift;
 pub mod tensor;
+
+pub use liquid_ppo::{
+    CrossRealmEpisode, LiquidGraphCell, LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt,
+    RealmKind, SecondLawCbfState, UcrsCausalTransition,
+};
 
 pub use golden_harness::{
     compare_burn_lift_to_golden, compare_host_relative, compare_host_scalar, rank1_eps,

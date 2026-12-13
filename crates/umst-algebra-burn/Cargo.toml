@@ -21,13 +21,13 @@ categories = ["science", "mathematics"]
 burn = { version = "=0.13.2", default-features = false, features = ["std"] }
 burn-ndarray = "=0.13.2"
 umst-cartridge-api = { path = "../../../umst-cartridge-api" }
+umst-math = { path = "../../umst-math" }
 
 [features]
 default = []
 ndarray = ["burn/ndarray"]
 
 [dev-dependencies]
-umst-math = { path = "../../umst-math" }
 
 [lints.rust]
 unsafe_code = "forbid"

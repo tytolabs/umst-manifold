@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Santhosh Shyamsundar and Santosh Prabhu Shenbagamoorthy
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Deterministic cross-realm `LiquidPpoPolicy` replay entry point for `umst-algebra-burn` (`P49`).
+
+use std::process::ExitCode;
+
+use umst_algebra_burn::{
+    CrossRealmEpisode, LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, RealmKind,
+    SecondLawCbfState, UcrsCausalTransition,
+};
+use umst_math::exact::Rational;
+
+fn run_replay() -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
+    let mut policy = LiquidPpoPolicy::new_deterministic(2, 4, 2);
+    let cbf = SecondLawCbfState::safe();
+    let one_f32 = f32::from(1u8);
+    let zero_f32 = f32::from(0u8);
+    let log_half = -(f32::from(2u8).ln());
+    let episode = CrossRealmEpisode {
+        transitions: vec![
+            UcrsCausalTransition {
+                realm: RealmKind::Matter,
+                prev_seq: 1,
+                next_seq: 2,
+                dt_us: 1_000,
+                coupled_dissipation_mj: Rational::int(10),
+                emi_gain: Rational::int(25),
+                state_features: vec![one_f32, zero_f32],
+                action_index: 0,
+                old_log_prob: log_half,
+                witness_digest: [0u8; 32],
+            },
+            UcrsCausalTransition {
+                realm: RealmKind::Information,
+                prev_seq: 2,
+                next_seq: 3,
+                dt_us: 10_000,
+                coupled_dissipation_mj: Rational::int(5),
+                emi_gain: Rational::int(40),
+                state_features: vec![zero_f32, one_f32],
+                action_index: 1,
+                old_log_prob: log_half,
+                witness_digest: [1u8; 32],
+            },
+        ],
+    };
+    policy.update_from_episode(&episode, &cbf)
+}
+
+fn main() -> ExitCode {
+    match run_replay() {
+        Ok(receipt) => {
+            println!(
+                "liquid_ppo_replay: transitions={} matter={} information={} utility={}/{}",
+                receipt.transitions_processed,
+                receipt.matter_count,
+                receipt.information_count,
+                receipt.mean_certified_utility_num,
+                receipt.mean_certified_utility_den,
+            );
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("liquid_ppo_replay refused: {refusal}");
+            ExitCode::FAILURE
+        }
+    }
+}

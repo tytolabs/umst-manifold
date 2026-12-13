@@ -1,0 +1,257 @@
+// SPDX-FileCopyrightText: 2026 Santhosh Shyamsundar and Santosh Prabhu Shenbagamoorthy
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Liquid PPO cross-realm tests:
+//! (a) Fail-closed refusals (non-monotone `ucrs_seq`, zero `dt_us`, unsafe `SecondLaw` CBF).
+//! (b) Multi-scale continuous-time stability (`50 us` -> `300_000_000 us`).
+//! (c) Measured cross-realm learning improvement across mixed Matter + Information episodes
+//!     with bit-deterministic replay from the same `UCRS` trace.
+//! (d) `1,024`-node graph Liquid forward-step latency benchmark on `DefaultBackend` (`NdArray`).
+
+use std::time::Instant;
+
+use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
+use umst_algebra_burn::{
+    CrossRealmEpisode, DefaultBackend, LiquidGraphCell, LiquidPpoPolicy, LiquidPpoRefusal,
+    RealmKind, SecondLawCbfState, UcrsCausalTransition,
+};
+use umst_math::exact::Rational;
+
+fn sample_mixed_episode() -> CrossRealmEpisode {
+    CrossRealmEpisode {
+        transitions: vec![
+            UcrsCausalTransition {
+                realm: RealmKind::Matter,
+                prev_seq: 100,
+                next_seq: 101,
+                dt_us: 50,
+                coupled_dissipation_mj: Rational::int(40),
+                emi_gain: Rational::int(120),
+                state_features: vec![1.0, 0.2, 0.5, 0.1],
+                action_index: 0,
+                old_log_prob: -1.0986,
+                witness_digest: [0x11; 32],
+            },
+            UcrsCausalTransition {
+                realm: RealmKind::Information,
+                prev_seq: 101,
+                next_seq: 105,
+                dt_us: 250_000,
+                coupled_dissipation_mj: Rational::int(10),
+                emi_gain: Rational::int(200),
+                state_features: vec![0.1, 1.0, 0.3, 0.8],
+                action_index: 1,
+                old_log_prob: -1.0986,
+                witness_digest: [0x22; 32],
+            },
+            UcrsCausalTransition {
+                realm: RealmKind::Bridge,
+                prev_seq: 105,
+                next_seq: 106,
+                dt_us: 300_000_000,
+                coupled_dissipation_mj: Rational::int(50),
+                emi_gain: Rational::int(150),
+                state_features: vec![0.6, 0.7, 0.9, 0.2],
+                action_index: 2,
+                old_log_prob: -1.0986,
+                witness_digest: [0x33; 32],
+            },
+        ],
+    }
+}
+
+#[test]
+fn liquid_ppo_refuses_non_monotone_ucrs_zero_dt_and_unsafe_cbf() {
+    let mut policy = LiquidPpoPolicy::new_deterministic(4, 6, 3);
+    let safe = SecondLawCbfState::safe();
+
+    // 1. Non-monotone UCRS sequence (next_seq <= prev_seq)
+    let mut bad_seq = sample_mixed_episode();
+    bad_seq.transitions[0].next_seq = 100;
+    assert!(matches!(
+        policy.update_from_episode(&bad_seq, &safe),
+        Err(LiquidPpoRefusal::NonMonotoneUcrsSeq { prev_seq: 100, next_seq: 100 })
+    ));
+
+    // 2. Zero causal delta-t (dt_us == 0)
+    let mut zero_dt = sample_mixed_episode();
+    zero_dt.transitions[1].dt_us = 0;
+    assert!(matches!(
+        policy.update_from_episode(&zero_dt, &safe),
+        Err(LiquidPpoRefusal::ZeroCausalDeltaT { seq: 105 })
+    ));
+
+    // 3. Unsafe Layer 1 SecondLaw CBF
+    let unsafe_cbf = SecondLawCbfState::unsafe_with(vec!["ThermalHold: 62C >= 60C".to_string()]);
+    assert!(matches!(
+        policy.update_from_episode(&sample_mixed_episode(), &unsafe_cbf),
+        Err(LiquidPpoRefusal::CbfUnsafe { ref violations }) if violations.len() == 1
+    ));
+
+    // 4. Negative SecondLaw dissipation (-1/2 mJ) MUST fail closed (never rewarded!)
+    let mut neg_diss = sample_mixed_episode();
+    neg_diss.transitions[0].coupled_dissipation_mj =
+        Rational::new(-1, 2).unwrap_or_else(|e| panic!("rat: {e:?}"));
+    assert!(
+        matches!(policy.update_from_episode(&neg_diss, &safe), Err(LiquidPpoRefusal::CbfUnsafe { .. })),
+        "negative coupled_dissipation_mj must fail closed as CbfUnsafe"
+    );
+
+    // 5. Backwards inter-transition UCRS causal ordering ([100->105, 50->51]) MUST fail closed
+    let mut backwards = sample_mixed_episode();
+    backwards.transitions[0].prev_seq = 100;
+    backwards.transitions[0].next_seq = 105;
+    backwards.transitions[1].prev_seq = 50;
+    backwards.transitions[1].next_seq = 51;
+    assert!(
+        matches!(
+            policy.update_from_episode(&backwards, &safe),
+            Err(LiquidPpoRefusal::NonMonotoneUcrsSeq { prev_seq: 105, next_seq: 50 })
+        ),
+        "backwards inter-transition UCRS time-travel must fail closed"
+    );
+}
+
+#[test]
+fn liquid_graph_cell_is_stable_across_microseconds_to_hundreds_of_seconds() {
+    let cell = LiquidGraphCell::new_deterministic(4, 6);
+    let device = <DefaultBackend as Backend>::Device::default();
+    let mut x: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![0.5; 4 * 6], Shape::new([4, 6])), &device);
+    let adj: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        Data::new(
+            vec![
+                0.5, 0.5, 0.0, 0.0, //
+                0.5, 0.0, 0.5, 0.0, //
+                0.0, 0.5, 0.0, 0.5, //
+                0.0, 0.0, 0.5, 0.5, //
+            ],
+            Shape::new([4, 4]),
+        ),
+        &device,
+    );
+    let u: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![1.0; 4 * 4], Shape::new([4, 4])), &device);
+
+    for &dt_us in &[50_u64, 5_000, 1_000_000, 60_000_000, 300_000_000] {
+        x = cell
+            .forward_step(&x, &adj, &u, dt_us)
+            .unwrap_or_else(|e| panic!("forward_step failed at dt_us={dt_us}: {e}"));
+        let vals = x.clone().into_data().value;
+        for v in vals {
+            assert!(v.is_finite() && v.abs() < 100.0, "unstable state at dt_us={dt_us}: {v}");
+        }
+    }
+
+    // Large-magnitude state (`raw_tau >> 88.7`) must stay finite under numerically stable softplus.
+    let large_x: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![500.0; 4 * 6], Shape::new([4, 6])), &device);
+    let out_large = cell
+        .forward_step(&large_x, &adj, &u, 10_000)
+        .unwrap_or_else(|e| panic!("stable softplus failed on large state: {e}"));
+    for v in out_large.into_data().value {
+        assert!(v.is_finite(), "stable softplus must not overflow to NaN/inf: {v}");
+    }
+}
+
+#[test]
+fn ppo_clipped_surrogate_has_zero_policy_drift_when_ratio_saturated() {
+    let safe = SecondLawCbfState::safe();
+    let mut policy = LiquidPpoPolicy::new_deterministic(4, 6, 3);
+    let mut ep = sample_mixed_episode();
+    // Set old_log_prob far below current log(1/3) = -1.0986 so ratio = exp(log_prob - old_log_prob) >> 1 + eps
+    // while advantage > 0 -> strictly in the saturated clipped region -> zero policy-weight gradient!
+    for t in &mut ep.transitions {
+        t.old_log_prob = -10.0;
+    }
+    let probs_before = policy
+        .action_probs(&ep.transitions[0].state_features, ep.transitions[0].dt_us)
+        .unwrap_or_else(|e| panic!("probs_before: {e}"));
+    let _ = policy
+        .update_from_episode(&ep, &safe)
+        .unwrap_or_else(|e| panic!("saturated update failed: {e}"));
+    let probs_after = policy
+        .action_probs(&ep.transitions[0].state_features, ep.transitions[0].dt_us)
+        .unwrap_or_else(|e| panic!("probs_after: {e}"));
+    assert_eq!(
+        probs_before, probs_after,
+        "saturated clipped PPO ratio must produce strictly zero policy-weight drift"
+    );
+}
+
+#[test]
+fn cross_realm_ppo_improves_certified_utility_and_replays_bit_deterministically() {
+    let ep = sample_mixed_episode();
+    let safe = SecondLawCbfState::safe();
+
+    let mut policy_a = LiquidPpoPolicy::new_deterministic(4, 6, 3);
+    let baseline = policy_a
+        .episode_certified_alignment_micro(&ep, &safe)
+        .unwrap_or_else(|e| panic!("baseline alignment failed: {e}"));
+
+    let mut receipt_a = None;
+    for _ in 0..8 {
+        receipt_a = Some(
+            policy_a
+                .update_from_episode(&ep, &safe)
+                .unwrap_or_else(|e| panic!("update_from_episode failed: {e}")),
+        );
+    }
+    let after = policy_a
+        .episode_certified_alignment_micro(&ep, &safe)
+        .unwrap_or_else(|e| panic!("post-update alignment failed: {e}"));
+    assert!(
+        after > baseline,
+        "cross-realm PPO must measurably improve certified alignment: baseline={baseline} after={after}"
+    );
+    let rec_a = receipt_a.unwrap_or_else(|| panic!("missing receipt"));
+    assert_eq!(rec_a.transitions_processed, 3);
+    assert_eq!(rec_a.matter_count, 1);
+    assert_eq!(rec_a.information_count, 1);
+    assert_eq!(rec_a.bridge_count, 1);
+
+    // Bit-deterministic replay from the exact same UCRS trace.
+    let mut policy_b = LiquidPpoPolicy::new_deterministic(4, 6, 3);
+    let mut receipt_b = None;
+    for _ in 0..8 {
+        receipt_b = Some(
+            policy_b
+                .update_from_episode(&ep, &safe)
+                .unwrap_or_else(|e| panic!("replay update failed: {e}")),
+        );
+    }
+    let rec_b = receipt_b.unwrap_or_else(|| panic!("missing replay receipt"));
+    assert_eq!(
+        rec_a, rec_b,
+        "replay from identical UCRS trace must produce bit-identical receipt & policy checksum"
+    );
+}
+
+#[test]
+fn liquid_graph_cell_1024_node_forward_step_benchmark() {
+    let n = 1024usize;
+    let d = 4usize;
+    let h = 8usize;
+    let cell = LiquidGraphCell::new_deterministic(d, h);
+    let device = <DefaultBackend as Backend>::Device::default();
+
+    let x: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![0.25; n * h], Shape::new([n, h])), &device);
+    let u: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![0.5; n * d], Shape::new([n, d])), &device);
+    // Ring graph adjacency [1024, 1024] with 2 neighbors per node (0.5 weight each).
+    let mut adj_data = vec![0.0_f32; n * n];
+    for i in 0..n {
+        adj_data[i * n + ((i + 1) % n)] = 0.5;
+        adj_data[i * n + ((i + n - 1) % n)] = 0.5;
+    }
+    let adj: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(adj_data, Shape::new([n, n])), &device);
+
+    let t0 = Instant::now();
+    let next = cell
+        .forward_step(&x, &adj, &u, 10_000)
+        .unwrap_or_else(|e| panic!("1024-node forward_step failed: {e}"));
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert_eq!(next.dims(), [n, h]);
+    eprintln!("P49 1024-node LiquidGraphCell NdArray forward_step latency: {elapsed_ms} ms");
+}
