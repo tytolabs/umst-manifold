@@ -56,6 +56,10 @@ name = "simd_kernel_tolerance"
 path = "src/bin/simd_kernel_tolerance.rs"
 required-features = ["simd"]
 
+[[bin]]
+name = "pq_job_envelope_check"
+path = "src/bin/pq_job_envelope_check.rs"
+
 [[test]]
 name = "s0_crypto_kem_kat"
 path = "tests/crypto_kem_kat.rs"

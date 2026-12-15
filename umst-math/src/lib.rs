@@ -58,6 +58,8 @@ pub mod landauer;
 /// P3 CODATA / Landauer compile-time registry (`math-constants` feature).
 #[cfg(feature = "math-constants")]
 pub mod landauer_registry;
+/// `P53`: Zero-new-crate PQ Level-5 (`ML-KEM-1024` + `BLAKE3` + `ML-DSA-65`) job & result envelopes.
+pub mod pq_job_bundle;
 pub mod lindblad;
 /// Stream fold stops at an RCC floor through the stream-D contraction.
 pub mod stream_fold;
