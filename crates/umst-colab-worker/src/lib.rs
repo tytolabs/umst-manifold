@@ -26,7 +26,12 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
-use umst_algebra_burn::{DefaultBackend, LiquidGraphCell, LiquidPpoRefusal, SecondLawCbfState};
+use umst_algebra_burn::{
+    evaluate_24d_pareto_trajectory_with_mode, DefaultBackend, LiquidGraphCell, LiquidPpoRefusal,
+    ParetoMetricRefusal, SecondLawCbfState, SimplexParetoWeightsQ20, UmstMultidimMetricVectorQ20,
+    METRIC_Q20_ONE, SCALARIZATION_LINEAR, UMST_METRIC_DIMS, UMST_METRIC_PILLARS,
+    UMST_PILLAR_CROSS_LEN,
+};
 use umst_math::pq_job_bundle::{
     pack_result_envelope, unpack_job_envelope, PqJobBundleError, PqJobEnvelope,
 };
@@ -78,6 +83,18 @@ pub struct WorkerJobPayload {
     /// Optional anonymized dimensionless trajectory quadruples `[dt_us, realm_id, utility_q20, cost_q20]`.
     #[serde(default)]
     pub trajectory_quads: Vec<[i64; 4]>,
+    /// Optional 24D `Q20` Pareto simplex weights summing to `2^20 = 1_048_576` (`P68`).
+    #[serde(default)]
+    pub metric_weights_q20: Option<[i64; UMST_METRIC_DIMS]>,
+    /// Optional initial 24D `Q20` baseline metric vector (`P68`).
+    #[serde(default)]
+    pub initial_metrics_q20: Option<[i64; UMST_METRIC_DIMS]>,
+    /// Optional 24D `Q20` trajectory deltas applied per epoch inside hard CBF barriers (`P68`).
+    #[serde(default)]
+    pub metric_trajectory_deltas_q20: Option<Vec<[i64; UMST_METRIC_DIMS]>>,
+    /// Optional scalarization mode (`0` or `None` = linear, `1` = augmented Chebyshev, `P68` v2).
+    #[serde(default)]
+    pub scalarization_mode: Option<u8>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -107,6 +124,24 @@ pub struct WorkerResultPayload {
     /// Whether every completed epoch satisfied Layer-1 `SecondLaw` CBF certification (`P56c`).
     #[serde(default)]
     pub cbf_safe: bool,
+    /// Optional final evolved 24D `Q20` metric vector (`P68`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_metrics_q20: Option<[i64; UMST_METRIC_DIMS]>,
+    /// Optional exact scalarized 24D `Q20` Pareto utility (`P68`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pareto_utility_q20: Option<i64>,
+    /// Optional 6-pillar mean `Q20` scores (`4` dims per pillar, `P68`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pillar_scores_q20: Option<[i64; UMST_METRIC_PILLARS]>,
+    /// Optional exact marginal acceleration `dU / dd_k` per dim in `Q20` (`P68`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity_grad_q20: Option<[i64; UMST_METRIC_DIMS]>,
+    /// Optional 24-bit dominance regression bitmask (`0` = non-regressing on all 24 dims, `P68`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pareto_dominated_flags: Option<u32>,
+    /// Optional upper-triangle `6x6` pairwise pillar synergy/trade-off covariance matrix (`21` `i64`s, `P68` v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pillar_cross_q20: Option<[i64; UMST_PILLAR_CROSS_LEN]>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -132,9 +167,17 @@ pub struct LiquidEpochRequest<'a> {
     pub lr_q20: u32,
     /// Optional anonymized dimensionless trajectory quadruples `[dt_us, realm_id, utility_q20, cost_q20]`.
     pub trajectory_quads: &'a [[i64; 4]],
+    /// Optional 24D `Q20` Pareto simplex weights (`P68`).
+    pub metric_weights_q20: Option<&'a [i64; UMST_METRIC_DIMS]>,
+    /// Optional initial 24D `Q20` metric baseline (`P68`).
+    pub initial_metrics_q20: Option<&'a [i64; UMST_METRIC_DIMS]>,
+    /// Optional 24D `Q20` trajectory deltas (`P68`).
+    pub metric_trajectory_deltas_q20: Option<&'a [[i64; UMST_METRIC_DIMS]]>,
+    /// Optional scalarization mode (`0` = linear, `1` = augmented Chebyshev, `P68` v2).
+    pub scalarization_mode: Option<u8>,
 }
 
-/// Summary output of multi-epoch certified `LiquidGraphCell` execution (`P56c`).
+/// Summary output of multi-epoch certified `LiquidGraphCell` execution (`P56c` + `P68`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiquidEpochOutcome {
     /// Final flattened `N x H` state after `epochs_completed` certified steps.
@@ -145,6 +188,18 @@ pub struct LiquidEpochOutcome {
     pub mean_certified_utility_q20: i64,
     /// `true` iff every step satisfied Layer-1 `SecondLaw` CBF invariants.
     pub cbf_safe: bool,
+    /// Optional final evolved 24D `Q20` metric vector (`P68`).
+    pub final_metrics_q20: Option<[i64; UMST_METRIC_DIMS]>,
+    /// Optional exact scalarized 24D `Q20` Pareto utility (`P68`).
+    pub pareto_utility_q20: Option<i64>,
+    /// Optional 6-pillar mean `Q20` scores (`P68`).
+    pub pillar_scores_q20: Option<[i64; UMST_METRIC_PILLARS]>,
+    /// Optional exact marginal acceleration `dU / dd_k` per dim in `Q20` (`P68`).
+    pub sensitivity_grad_q20: Option<[i64; UMST_METRIC_DIMS]>,
+    /// Optional 24-bit dominance regression bitmask (`P68`).
+    pub pareto_dominated_flags: Option<u32>,
+    /// Optional upper-triangle `6x6` pairwise pillar synergy/trade-off covariance matrix (`P68` v2).
+    pub pillar_cross_q20: Option<[i64; UMST_PILLAR_CROSS_LEN]>,
 }
 
 /// Summary returned by multi-shard batch or watch-loop execution (`P56b`).
@@ -165,6 +220,8 @@ pub enum WorkerError {
     Crypto(PqJobBundleError),
     /// Layer 1/2 `LiquidGraphCell` refusal (CBF unsafe, zero `dt_us`, non-finite, dimension).
     Liquid(LiquidPpoRefusal),
+    /// Layer 1 24D Pareto `SecondLaw` CBF hard-barrier or simplex weight refusal (`P68`).
+    ParetoMetric(ParetoMetricRefusal),
     /// Payload JSON serialization or deserialization failed.
     PayloadEncoding(String),
     /// Matrix, vector, or tensor dimensions were zero or inconsistent.
@@ -204,6 +261,7 @@ impl fmt::Display for WorkerError {
         match self {
             Self::Crypto(e) => write!(f, "crypto envelope error: {e}"),
             Self::Liquid(e) => write!(f, "liquid graph refusal: {e}"),
+            Self::ParetoMetric(e) => write!(f, "24D pareto metric refusal: {e}"),
             Self::PayloadEncoding(msg) => write!(f, "payload encoding error: {msg}"),
             Self::InvalidDimensions(msg) => write!(f, "invalid dimensions: {msg}"),
             Self::NonFiniteValue(msg) => write!(f, "non-finite numerical value: {msg}"),
@@ -241,6 +299,12 @@ impl From<PqJobBundleError> for WorkerError {
 impl From<LiquidPpoRefusal> for WorkerError {
     fn from(value: LiquidPpoRefusal) -> Self {
         Self::Liquid(value)
+    }
+}
+
+impl From<ParetoMetricRefusal> for WorkerError {
+    fn from(value: ParetoMetricRefusal) -> Self {
+        Self::ParetoMetric(value)
     }
 }
 
@@ -406,6 +470,10 @@ pub fn run_liquid_graph_step(
         epochs: 1,
         lr_q20: 0,
         trajectory_quads: &[],
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
     })?;
     Ok(outcome.final_state)
 }
@@ -522,11 +590,52 @@ pub fn run_liquid_graph_epochs(
     let mean_q20_i128 = total_util_q20 / i128::from(epochs);
     let mean_certified_utility_q20 = i64::try_from(mean_q20_i128).map_or(0, |v| v);
 
+    let pareto_eval = if req.metric_weights_q20.is_some()
+        || req.initial_metrics_q20.is_some()
+        || req.metric_trajectory_deltas_q20.is_some()
+        || req.scalarization_mode.is_some()
+    {
+        let weights = match req.metric_weights_q20 {
+            Some(raw_w) => SimplexParetoWeightsQ20::new(*raw_w)?,
+            None => SimplexParetoWeightsQ20::uniform(),
+        };
+        let initial_dims = match req.initial_metrics_q20 {
+            Some(init) => *init,
+            None => [METRIC_Q20_ONE; UMST_METRIC_DIMS],
+        };
+        let deltas = match req.metric_trajectory_deltas_q20 {
+            Some(d) => d,
+            None => &[][..],
+        };
+        let mode = match req.scalarization_mode {
+            Some(m) => m,
+            None => SCALARIZATION_LINEAR,
+        };
+        let initial_vec = UmstMultidimMetricVectorQ20::new(initial_dims);
+        Some(evaluate_24d_pareto_trajectory_with_mode(
+            &initial_vec,
+            &weights,
+            deltas,
+            epochs,
+            lr_q20,
+            mode,
+            &cbf,
+        )?)
+    } else {
+        None
+    };
+
     Ok(LiquidEpochOutcome {
         final_state,
         epochs_completed: epochs,
         mean_certified_utility_q20,
         cbf_safe: true,
+        final_metrics_q20: pareto_eval.map(|p| p.final_metrics_q20),
+        pareto_utility_q20: pareto_eval.map(|p| p.pareto_utility_q20),
+        pillar_scores_q20: pareto_eval.map(|p| p.pillar_scores_q20),
+        sensitivity_grad_q20: pareto_eval.map(|p| p.sensitivity_grad_q20),
+        pareto_dominated_flags: pareto_eval.map(|p| p.pareto_dominated_flags),
+        pillar_cross_q20: pareto_eval.map(|p| p.pillar_cross_q20),
     })
 }
 
@@ -595,6 +704,12 @@ pub fn execute_encrypted_job_bytes(
                 epochs_completed: 0,
                 mean_certified_utility_q20: 0,
                 cbf_safe: true,
+                final_metrics_q20: None,
+                pareto_utility_q20: None,
+                pillar_scores_q20: None,
+                sensitivity_grad_q20: None,
+                pareto_dominated_flags: None,
+                pillar_cross_q20: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -613,6 +728,10 @@ pub fn execute_encrypted_job_bytes(
                 epochs,
                 lr_q20: payload.lr_q20,
                 trajectory_quads: &payload.trajectory_quads,
+                metric_weights_q20: payload.metric_weights_q20.as_ref(),
+                initial_metrics_q20: payload.initial_metrics_q20.as_ref(),
+                metric_trajectory_deltas_q20: payload.metric_trajectory_deltas_q20.as_deref(),
+                scalarization_mode: payload.scalarization_mode,
             })?;
             let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
             WorkerResultPayload {
@@ -626,6 +745,12 @@ pub fn execute_encrypted_job_bytes(
                 epochs_completed: outcome.epochs_completed,
                 mean_certified_utility_q20: outcome.mean_certified_utility_q20,
                 cbf_safe: outcome.cbf_safe,
+                final_metrics_q20: outcome.final_metrics_q20,
+                pareto_utility_q20: outcome.pareto_utility_q20,
+                pillar_scores_q20: outcome.pillar_scores_q20,
+                sensitivity_grad_q20: outcome.sensitivity_grad_q20,
+                pareto_dominated_flags: outcome.pareto_dominated_flags,
+                pillar_cross_q20: outcome.pillar_cross_q20,
             }
         }
     };
@@ -698,14 +823,30 @@ pub fn execute_encrypted_batch_dir(
     for shard in shards {
         check_wall_budget(started, max_wall_secs)?;
         let out_file = output_path_for_shard(batch_out, &shard);
+        let stem = match shard.file_stem().and_then(|s| s.to_str()) {
+            Some(s) => s,
+            None => "shard",
+        };
+        let alt_pqb = batch_out.join(format!("{stem}.res.pqb"));
+        if out_file.is_file() || alt_pqb.is_file() {
+            continue;
+        }
+        let tmp_file = batch_out.join(format!("{stem}.result.json.tmp"));
         let t0 = Instant::now();
         execute_encrypted_job_files(
             &shard,
-            &out_file,
+            &tmp_file,
             worker_kem_sk_path,
             dispatcher_sign_pk_path,
             node0_kem_pk_path,
         )?;
+        fs::rename(&tmp_file, &out_file).map_err(|e| {
+            WorkerError::Io(format!(
+                "atomic rename {} -> {}: {e}",
+                tmp_file.display(),
+                out_file.display()
+            ))
+        })?;
         let shard_us = u64::try_from(t0.elapsed().as_micros()).map_or(u64::MAX, |v| v);
         total_solve_us = total_solve_us.saturating_add(shard_us);
         processed += 1;

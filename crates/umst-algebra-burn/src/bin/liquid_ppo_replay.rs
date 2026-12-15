@@ -6,9 +6,12 @@ use std::process::ExitCode;
 
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
 use umst_algebra_burn::{
-    active_backend_name, cross_realm_adjacency_3x3, CachedOdeTrajectory, CrossRealmEpisode,
-    DefaultBackend, LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, RealmKind,
-    SecondLawCbfState, UcrsCausalTransition,
+    active_backend_name, cross_realm_adjacency_3x3, evaluate_24d_pareto_trajectory,
+    extract_pareto_frontier_q20, CachedOdeTrajectory, CrossRealmEpisode, DefaultBackend,
+    LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, ParetoDominance,
+    ParetoEvalOutcomeQ20, ParetoFrontierReport, ParetoMetricRefusal, RealmKind, SecondLawCbfState,
+    SimplexParetoWeightsQ20, UcrsCausalTransition, UmstMultidimMetricVectorQ20, METRIC_Q20_ONE,
+    UMST_METRIC_DIMS,
 };
 use umst_math::exact::Rational;
 
@@ -63,6 +66,14 @@ fn run_replay() -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
     let _ = active_backend_name::<DefaultBackend>();
     let cached: CachedOdeTrajectory = policy.rollout_episode_trajectory(&episode, &cbf)?;
     let _ = policy.episode_certified_alignment_q20_from_cached(&cached, &cbf)?;
+    let metric = UmstMultidimMetricVectorQ20::new([METRIC_Q20_ONE; UMST_METRIC_DIMS]);
+    let weights = SimplexParetoWeightsQ20::uniform();
+    let eval: Result<ParetoEvalOutcomeQ20, ParetoMetricRefusal> =
+        evaluate_24d_pareto_trajectory(&metric, &weights, &[], 1, 0, &cbf);
+    let _ = eval.is_ok();
+    let _dom: ParetoDominance = metric.compare_dominance(&metric);
+    let _frontier: Result<ParetoFrontierReport, ParetoMetricRefusal> =
+        extract_pareto_frontier_q20(&[metric], &cbf);
     policy.update_from_cached_trajectory(&cached, &cbf)
 }
 

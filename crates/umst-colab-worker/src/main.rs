@@ -44,6 +44,10 @@ fn run_self_test() -> Result<(), String> {
         epochs: Some(1),
         lr_q20: 0,
         trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
     };
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| format!("encode: {e}"))?;
     let job_env = pack_job_envelope(

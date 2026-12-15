@@ -7,6 +7,7 @@
 
 pub mod golden_harness;
 pub mod liquid_ppo;
+pub mod pareto_metric_q20;
 pub mod parity_rank;
 pub mod rank0;
 pub mod rank1;
@@ -18,6 +19,14 @@ pub use liquid_ppo::{
     cross_realm_adjacency_3x3, CachedOdeTrajectory, CrossRealmEpisode, LiquidGraphCell,
     LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, RealmKind, SecondLawCbfState,
     UcrsCausalTransition, CROSS_REALM_NODE_COUNT,
+};
+pub use pareto_metric_q20::{
+    evaluate_24d_pareto_trajectory, evaluate_24d_pareto_trajectory_with_mode,
+    extract_pareto_frontier_q20, ParetoDominance, ParetoEvalOutcomeQ20, ParetoFrontierReport,
+    ParetoMetricRefusal, SimplexParetoWeightsQ20, UmstMultidimMetricVectorQ20,
+    HARD_CBF_DIM_INDICES, METRIC_Q20_ONE, SCALARIZATION_AUGMENTED_CHEBYSHEV, SCALARIZATION_LINEAR,
+    UMST_METRIC_DIMS, UMST_METRIC_DIM_NAMES, UMST_METRIC_PILLARS, UMST_PILLAR_CROSS_LEN,
+    UMST_PILLAR_NAMES,
 };
 
 pub use golden_harness::{

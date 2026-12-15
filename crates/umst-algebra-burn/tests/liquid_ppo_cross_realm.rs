@@ -457,3 +457,106 @@ fn cached_ode_trajectory_hits_cache_and_accelerates_multi_epoch_q20_updates() {
         Err(LiquidPpoRefusal::CbfUnsafe { .. })
     ));
 }
+
+#[test]
+fn multidim_24d_pareto_metric_q20_enforces_hard_cbf_barriers_and_frontier() {
+    use umst_algebra_burn::{
+        evaluate_24d_pareto_trajectory, extract_pareto_frontier_q20, ParetoDominance,
+        ParetoMetricRefusal, SimplexParetoWeightsQ20, UmstMultidimMetricVectorQ20,
+    };
+
+    let q20: i64 = 1_048_576;
+    let half: i64 = 524_288;
+    let three_quarters: i64 = 786_432;
+    let safe_cbf = SecondLawCbfState::safe();
+
+    // 1. Uniform & projected 24D simplex weights sum identically to 2^20 = 1_048_576
+    let uniform = SimplexParetoWeightsQ20::uniform();
+    let u_sum: i64 = uniform.as_array().iter().sum();
+    assert_eq!(u_sum, q20);
+    let mut raw = [1i64; 24];
+    raw[0] = 5;
+    raw[4] = 4;
+    raw[16] = 6;
+    let proj = SimplexParetoWeightsQ20::project_nonnegative(raw).expect("24D projection");
+    let p_sum: i64 = proj.as_array().iter().sum();
+    assert_eq!(p_sum, q20);
+
+    // 2. Clean 24D trajectory evolution computes exact pillar_scores, sensitivity_grad, and flags
+    let initial = UmstMultidimMetricVectorQ20::new([three_quarters; 24]);
+    let mut delta = [0i64; 24];
+    delta[0] = 65_536; // P1 speed gain
+    delta[5] = 65_536; // P2 zero-token close ratio gain
+    delta[16] = 16_384; // P5 second_law_dissipation_margin gain (non-regressing)
+    let outcome = evaluate_24d_pareto_trajectory(&initial, &proj, &[delta], 64, 131_072, &safe_cbf)
+        .expect("clean 24D eval");
+    assert_eq!(outcome.pareto_dominated_flags, 0);
+    assert!(outcome.pareto_utility_q20 > three_quarters);
+    assert!(outcome.pillar_scores_q20[0] > three_quarters);
+    assert!(outcome.pillar_scores_q20[1] > three_quarters);
+    assert_eq!(outcome.sensitivity_grad_q20[0], proj.as_array()[0]);
+
+    // 3. Hard Layer 1 SecondLaw CBF barriers on d09, d11, and d16 refuse any regression!
+    for barrier_idx in [9usize, 11, 16] {
+        let mut bad_delta = [0i64; 24];
+        bad_delta[0] = 131_072; // tries to trade barrier for speed
+        bad_delta[barrier_idx] = -16_384;
+        let refused =
+            evaluate_24d_pareto_trajectory(&initial, &uniform, &[bad_delta], 10, 0, &safe_cbf);
+        assert!(
+            matches!(refused, Err(ParetoMetricRefusal::HardCbfVeto { .. })),
+            "barrier d{barrier_idx:02} regression must fail closed: {refused:?}"
+        );
+    }
+
+    // 4. 24D Pareto frontier dominance & veto reporting
+    let mut speed_archetype = [three_quarters; 24];
+    speed_archetype[0] = q20;
+    let mut frugal_archetype = [three_quarters; 24];
+    frugal_archetype[5] = q20;
+    let dominated = [half; 24];
+    let mut zero_d16 = [three_quarters; 24];
+    zero_d16[16] = 0;
+
+    let c0 = UmstMultidimMetricVectorQ20::new(speed_archetype);
+    let c1 = UmstMultidimMetricVectorQ20::new(frugal_archetype);
+    let c2 = UmstMultidimMetricVectorQ20::new(dominated);
+    let c3 = UmstMultidimMetricVectorQ20::new(zero_d16);
+    assert_eq!(c0.compare_dominance(&c1), ParetoDominance::Incomparable);
+    assert_eq!(c0.compare_dominance(&c2), ParetoDominance::Dominates);
+
+    let report = extract_pareto_frontier_q20(&[c0, c1, c2, c3], &safe_cbf).expect("frontier");
+    assert_eq!(report.frontier_indices, vec![0, 1]);
+    assert_eq!(report.vetoed.len(), 1);
+    assert_eq!(report.vetoed[0].0, 3);
+
+    // 5. Augmented Chebyshev scalarization (mode 1) + 6x6 pillar synergy/trade-off covariance matrix
+    let mut d_pos = [0i64; 24];
+    d_pos[0] = 65_536; // P1 +
+    d_pos[4] = 65_536; // P2 + (synergy with P1)
+    let mut d_neg = [0i64; 24];
+    d_neg[0] = -32_768; // P1 -
+    d_neg[4] = -32_768; // P2 - (co-moves with P1 -> positive covariance)
+    d_neg[12] = 65_536; // P4 + (anti-correlated with P1 -> negative trade-off)
+    let cheb = umst_algebra_burn::evaluate_24d_pareto_trajectory_with_mode(
+        &initial,
+        &proj,
+        &[d_pos, d_neg],
+        16,
+        131_072,
+        1,
+        &safe_cbf,
+    )
+    .expect("chebyshev eval");
+    assert!(cheb.pareto_utility_q20 > 0);
+    // Upper-triangle index (0, 1) = P1 x P2 synergy > 0; (0, 3) = P1 x P4 trade-off < 0
+    assert!(cheb.pillar_cross_q20[1] > 0, "P1-P2 synergy must be > 0");
+    assert!(cheb.pillar_cross_q20[3] < 0, "P1-P4 trade-off must be < 0");
+    // Unknown scalarization mode fails closed
+    assert!(matches!(
+        umst_algebra_burn::evaluate_24d_pareto_trajectory_with_mode(
+            &initial, &proj, &[], 1, 0, 9, &safe_cbf
+        ),
+        Err(ParetoMetricRefusal::InvalidScalarizationMode { mode: 9 })
+    ));
+}

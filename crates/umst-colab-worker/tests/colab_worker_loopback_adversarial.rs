@@ -33,6 +33,10 @@ fn sample_linear_payload() -> WorkerJobPayload {
         epochs: Some(1),
         lr_q20: 0,
         trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
     }
 }
 
@@ -91,6 +95,10 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         epochs: Some(1),
         lr_q20: 0,
         trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
     };
     let liq_env = pack_job_envelope(
         11,
@@ -247,6 +255,10 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         epochs: Some(1),
         lr_q20: 0,
         trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
     };
     let sing_env = pack_job_envelope(
         23,
@@ -408,6 +420,10 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
             [5_000, 1, 943_718, 65_536],
             [25_000, 2, 1_048_576, 262_144],
         ],
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
     };
     let env = pack_job_envelope(
         40,
@@ -474,4 +490,139 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
             if epochs == bad_epochs && max_epochs == 2_000_000
         ));
     }
+}
+
+#[test]
+fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
+    let worker_kem = PqKemKeypair::generate();
+    let node0_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+
+    let weights = umst_algebra_burn::SimplexParetoWeightsQ20::uniform();
+    let initial = [786_432i64; 24];
+    let mut delta = [0i64; 24];
+    delta[0] = 65_536; // P1 speed gain
+    delta[5] = 65_536; // P2 zero_token_close_ratio gain
+    delta[16] = 16_384; // P5 second_law_dissipation_margin gain
+
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::LiquidGraphStep,
+        dim_n: 3,
+        matrix_row_major: vec![
+            0.5, 0.25, 0.25,
+            0.25, 0.5, 0.25,
+            0.25, 0.25, 0.5,
+        ],
+        rhs: Vec::new(),
+        state_rows: vec![0.1; 3 * 4],
+        input_rows: vec![0.25; 3 * 2],
+        input_dim: 2,
+        hidden_dim: 4,
+        dt_us: 1_000,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000,
+        epochs: Some(8),
+        lr_q20: 131_072,
+        trajectory_quads: vec![[1_000, 0, 1_048_576, 131_072]],
+        metric_weights_q20: Some(*weights.as_array()),
+        initial_metrics_q20: Some(initial),
+        metric_trajectory_deltas_q20: Some(vec![delta]),
+        scalarization_mode: Some(1),
+    };
+
+    let job_env = pack_job_envelope(
+        50,
+        "p68-24d-shard-001",
+        &serde_json::to_vec(&payload).expect("encode 24d"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack 24d");
+
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute 24d");
+
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("parse result");
+    let unpacked = verify_and_unpack_result(
+        &res_env,
+        &job_env.bundle_sha256(),
+        node0_kem.secret_key(),
+    )
+    .expect("verify 24d result");
+    let res: WorkerResultPayload =
+        serde_json::from_slice(&unpacked.plaintext).expect("decode 24d result");
+
+    assert_eq!(res.epochs_completed, 8);
+    assert!(res.cbf_safe);
+    assert_eq!(res.pareto_dominated_flags, Some(0));
+    let final_m = res.final_metrics_q20.expect("final_metrics_q20");
+    assert!(final_m[0] > initial[0]);
+    assert!(final_m[5] > initial[5]);
+    assert!(final_m[16] >= initial[16]);
+    let utility = res.pareto_utility_q20.expect("pareto_utility_q20");
+    assert!(utility > 0);
+    let cross = res.pillar_cross_q20.expect("pillar_cross_q20");
+    assert!(cross[1] > 0, "P1-P2 synergy must be positive in 21-entry upper triangle");
+    let pillars = res.pillar_scores_q20.expect("pillar_scores_q20");
+    assert!(pillars[0] > 786_432);
+    assert!(pillars[1] > 786_432);
+    let grad = res.sensitivity_grad_q20.expect("sensitivity_grad_q20");
+    assert_eq!(grad[0], weights.as_array()[0]);
+
+    // Hard-barrier CBF veto: shard attempting to regress d16 (second_law_dissipation_margin) fails closed!
+    let mut bad = payload;
+    let mut bad_delta = delta;
+    bad_delta[16] = -32_768;
+    bad.metric_trajectory_deltas_q20 = Some(vec![bad_delta]);
+    let bad_env = pack_job_envelope(
+        51,
+        "p68-24d-shard-veto",
+        &serde_json::to_vec(&bad).expect("encode bad 24d"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack bad 24d");
+    let err = execute_encrypted_job_bytes(
+        &bad_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect_err("hard-barrier d16 regression must fail closed");
+    assert!(matches!(err, WorkerError::ParetoMetric(_)));
+
+    // Preempt-resume idempotency: execute_encrypted_batch_dir writes atomically (.tmp -> .result.json)
+    // and skips already-completed shards on restart (shards_processed == 0).
+    let dir = std::env::temp_dir().join(format!("umst_p68_resume_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let in_dir = dir.join("in");
+    let out_dir = dir.join("out");
+    fs::create_dir_all(&in_dir).expect("in dir");
+    let sk_path = dir.join("worker.sk");
+    let pk_path = dir.join("disp.pk");
+    let n0_path = dir.join("node0.pk");
+    fs::write(&sk_path, worker_kem.secret_key()).expect("sk");
+    fs::write(&pk_path, dispatcher_sign.public_key()).expect("pk");
+    fs::write(&n0_path, node0_kem.public_key()).expect("n0");
+    fs::write(in_dir.join("shard_000.json"), job_env.to_json_bytes().expect("wire")).expect("shard");
+
+    let first = umst_colab_worker::execute_encrypted_batch_dir(
+        &in_dir, &out_dir, &sk_path, &pk_path, &n0_path, Some(60),
+    )
+    .expect("first batch run");
+    assert_eq!(first.shards_processed, 1);
+    assert!(out_dir.join("shard_000.result.json").is_file());
+    assert!(!out_dir.join("shard_000.result.json.tmp").exists());
+
+    let resumed = umst_colab_worker::execute_encrypted_batch_dir(
+        &in_dir, &out_dir, &sk_path, &pk_path, &n0_path, Some(60),
+    )
+    .expect("resumed batch run");
+    assert_eq!(resumed.shards_processed, 0, "already-completed shard must be skipped on resume");
+    let _ = fs::remove_dir_all(&dir);
 }
