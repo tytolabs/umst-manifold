@@ -560,3 +560,108 @@ fn multidim_24d_pareto_metric_q20_enforces_hard_cbf_barriers_and_frontier() {
         Err(ParetoMetricRefusal::InvalidScalarizationMode { mode: 9 })
     ));
 }
+
+#[test]
+fn tournament_eval_70_30_oos_invariants_16_falsification_shards_and_gol_l10() {
+    use umst_algebra_burn::{
+        evaluate_tournament_shard, generate_planted_noise_series_q20, TournamentEvalRefusal,
+        TournamentEvalSpec,
+    };
+
+    let safe_cbf = SecondLawCbfState::safe();
+    // Smooth predictable AR(1) relaxation series (70/30 split -> high out-of-sample R^2)
+    let mut smooth = Vec::with_capacity(40);
+    let mut cur = 900_000i64;
+    for _ in 0..40 {
+        smooth.push(cur);
+        cur = 400_000 + (((cur - 400_000) * 7) >> 3);
+    }
+
+    let edges = vec![[0, 1], [1, 2], [2, 3], [3, 0], [0, 2]];
+    let mut best_mdl = i64::MAX;
+    for fam in 0..7u8 {
+        for shp in 0..8u8 {
+            let spec = TournamentEvalSpec {
+                family_id: fam,
+                shape_id: shp,
+                is_planted_noise: false,
+                param_count: 2,
+                series_q20: smooth.clone(),
+                adjacency_n: 4,
+                adjacency_edges: edges.clone(),
+                dissipation_series_q20: vec![8_192; 10],
+                cbf_slack_series_q20: vec![65_536; 10],
+                visibility_q20: 600_000,
+                distinguishability_q20: 600_000, // (600k/1048k)^2 * 2 ~= 0.65 <= 1.0
+            };
+            let out = evaluate_tournament_shard(&spec, &safe_cbf).expect("valid tournament shard");
+            assert_eq!(out.train_samples, 28);
+            assert_eq!(out.test_samples, 12);
+            assert_eq!(out.dec_dd_zero_defect_q20, 0);
+            assert_eq!(out.second_law_defect_q20, 0);
+            assert!(out.cbf_clf_min_slack_q20 >= 0);
+            assert_eq!(out.admissible_manifold_vol_q20, 1_048_576);
+            assert_eq!(out.complementarity_defect_q20, 0);
+            assert!(out.certified_admissible);
+            assert!((0..=1_048_576).contains(&out.gol_l10_viability_q20));
+            if out.mdl_bic_score_q20 < best_mdl {
+                best_mdl = out.mdl_bic_score_q20;
+            }
+        }
+    }
+    assert!(best_mdl < i64::MAX);
+
+    // 16 planted-noise falsification shards: tournament must reject noise (oos_r2 <= 1/8)
+    let mut rejected_count = 0usize;
+    for seed_idx in 0..16u64 {
+        let noise = generate_planted_noise_series_q20(100 + seed_idx, 60);
+        let spec = TournamentEvalSpec {
+            family_id: (seed_idx % 7) as u8,
+            shape_id: (seed_idx % 8) as u8,
+            is_planted_noise: true,
+            param_count: 2,
+            series_q20: noise,
+            adjacency_n: 4,
+            adjacency_edges: edges.clone(),
+            dissipation_series_q20: vec![4_096; 10],
+            cbf_slack_series_q20: vec![32_768; 10],
+            visibility_q20: 500_000,
+            distinguishability_q20: 500_000,
+        };
+        let out = evaluate_tournament_shard(&spec, &safe_cbf).expect("noise shard");
+        if out.falsification_rejected {
+            rejected_count += 1;
+        }
+    }
+    assert!(
+        rejected_count >= 14,
+        "at least 14/16 planted-noise shards must be falsification-rejected, got {rejected_count}/16"
+    );
+
+    // Invariant violation detection: SecondLaw D_t < 0 + V^2 + D^2 > 1 -> certified_admissible == false
+    let bad_phys = TournamentEvalSpec {
+        family_id: 1,
+        shape_id: 0,
+        is_planted_noise: false,
+        param_count: 2,
+        series_q20: smooth.clone(),
+        adjacency_n: 4,
+        adjacency_edges: edges,
+        dissipation_series_q20: vec![4_096, -1_024],
+        cbf_slack_series_q20: vec![-512],
+        visibility_q20: 900_000,
+        distinguishability_q20: 900_000, // V^2 + D^2 > 1
+    };
+    let bad_out = evaluate_tournament_shard(&bad_phys, &safe_cbf).expect("bad phys eval");
+    assert!(!bad_out.certified_admissible);
+    assert!(bad_out.second_law_defect_q20 > 0);
+    assert!(bad_out.cbf_clf_min_slack_q20 < 0);
+    assert!(bad_out.complementarity_defect_q20 > 0);
+
+    // Unsafe CBF fails closed
+    let unsafe_cbf = SecondLawCbfState::unsafe_with(vec!["thermal".to_string()]);
+    assert!(matches!(
+        evaluate_tournament_shard(&bad_phys, &unsafe_cbf),
+        Err(TournamentEvalRefusal::CbfUnsafe { .. })
+    ));
+}

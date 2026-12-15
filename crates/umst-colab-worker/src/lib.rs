@@ -27,10 +27,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
 use umst_algebra_burn::{
-    evaluate_24d_pareto_trajectory_with_mode, DefaultBackend, LiquidGraphCell, LiquidPpoRefusal,
-    ParetoMetricRefusal, SecondLawCbfState, SimplexParetoWeightsQ20, UmstMultidimMetricVectorQ20,
-    METRIC_Q20_ONE, SCALARIZATION_LINEAR, UMST_METRIC_DIMS, UMST_METRIC_PILLARS,
-    UMST_PILLAR_CROSS_LEN,
+    evaluate_24d_pareto_trajectory_with_mode, evaluate_tournament_shard, DefaultBackend,
+    LiquidGraphCell, LiquidPpoRefusal, ParetoMetricRefusal, SecondLawCbfState,
+    SimplexParetoWeightsQ20, TournamentEvalOutcome, TournamentEvalRefusal, TournamentEvalSpec,
+    UmstMultidimMetricVectorQ20, METRIC_Q20_ONE, SCALARIZATION_LINEAR, UMST_METRIC_DIMS,
+    UMST_METRIC_PILLARS, UMST_PILLAR_CROSS_LEN,
 };
 use umst_math::pq_job_bundle::{
     pack_result_envelope, unpack_job_envelope, PqJobBundleError, PqJobEnvelope,
@@ -44,6 +45,118 @@ pub enum WorkerJobKind {
     BlindedDenseLinear,
     /// Execute one certified continuous-time `LiquidGraphCell` step on Burn backend.
     LiquidGraphStep,
+    /// Execute one objective `P69` math/calculus/DEC/CBF/GENERIC/`UMST-GoL` (`L10`) tournament shard in exact `Q20`.
+    TournamentEval,
+}
+
+/// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TournamentJobSpec {
+    /// Calculus family tag (`0..=6`).
+    pub family_id: u8,
+    /// Relationship shape tag (`0..=7`).
+    pub shape_id: u8,
+    /// `true` iff this shard is one of the `16` planted-noise falsification controls.
+    pub is_planted_noise: bool,
+    /// Free parameter count `k` for exact integer `MDL/BIC` complexity scoring.
+    pub param_count: u32,
+    /// Anonymized `Q20` time series (`len >= 10`) split `70/30` for out-of-sample evaluation.
+    pub series_q20: Vec<i64>,
+    /// Node count `N > 0` of the anonymized graph for DEC `d^2 = 0` and `UMST-GoL` (`L10`).
+    pub adjacency_n: u32,
+    /// Oriented/undirected edges `[u, v]` (`u < N, v < N`) of the anonymized graph.
+    pub adjacency_edges: Vec<[u32; 2]>,
+    /// Empirical `Q20` dissipation samples `D_t` for `SecondLaw` (`D_t >= 0`) and `TSL/TUR`.
+    pub dissipation_series_q20: Vec<i64>,
+    /// Empirical `Q20` barrier slack samples `h(x_t)` for `CBF+CLF` and `Admissible Manifold Volume`.
+    pub cbf_slack_series_q20: Vec<i64>,
+    /// Interference visibility `V` in `Q20` (`0..=METRIC_Q20_ONE`) for `V^2 + D^2 <= 1`.
+    pub visibility_q20: i64,
+    /// Path distinguishability `D` in `Q20` (`0..=METRIC_Q20_ONE`) for `V^2 + D^2 <= 1`.
+    pub distinguishability_q20: i64,
+}
+
+impl TournamentJobSpec {
+    /// Convert into the pure-integer [`TournamentEvalSpec`] consumed by `umst-algebra-burn`.
+    #[must_use]
+    pub fn to_eval_spec(&self) -> TournamentEvalSpec {
+        TournamentEvalSpec {
+            family_id: self.family_id,
+            shape_id: self.shape_id,
+            is_planted_noise: self.is_planted_noise,
+            param_count: self.param_count,
+            series_q20: self.series_q20.clone(),
+            adjacency_n: self.adjacency_n,
+            adjacency_edges: self.adjacency_edges.clone(),
+            dissipation_series_q20: self.dissipation_series_q20.clone(),
+            cbf_slack_series_q20: self.cbf_slack_series_q20.clone(),
+            visibility_q20: self.visibility_q20,
+            distinguishability_q20: self.distinguishability_q20,
+        }
+    }
+}
+
+/// Wire-serializable deterministic pure-`Q20` outcome for [`WorkerJobKind::TournamentEval`] (`P69`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TournamentJobOutcome {
+    /// Evaluated calculus family tag (`0..=6`).
+    pub family_id: u8,
+    /// Evaluated relationship shape tag (`0..=7`).
+    pub shape_id: u8,
+    /// Whether this shard was a planted-noise falsification control.
+    pub is_planted_noise: bool,
+    /// Number of training samples (`70%` prefix).
+    pub train_samples: u32,
+    /// Number of out-of-sample test samples (`30%` suffix).
+    pub test_samples: u32,
+    /// Out-of-sample mean absolute error in `Q20`.
+    pub oos_mae_q20: i64,
+    /// Out-of-sample `R^2` skill in `Q20`.
+    pub oos_r2_q20: i64,
+    /// Exact integer `MDL/BIC` complexity-penalized score in `Q20`.
+    pub mdl_bic_score_q20: i64,
+    /// Exact DEC coboundary `d^2 = 0` defect in `Q20`.
+    pub dec_dd_zero_defect_q20: i64,
+    /// Exact `SecondLaw` violation sum `sum max(0, -D_t)` in `Q20`.
+    pub second_law_defect_q20: i64,
+    /// Minimum `CBF+CLF` barrier slack `min_t h(x_t)` in `Q20`.
+    pub cbf_clf_min_slack_q20: i64,
+    /// Fraction of steps inside the admissible manifold (`h >= 0` and `D >= 0`) in `Q20`.
+    pub admissible_manifold_vol_q20: i64,
+    /// Thermodynamic Speed Limit / Uncertainty Relation (`TSL`/`TUR`) margin in `Q20`.
+    pub tsl_tur_margin_q20: i64,
+    /// Englert complementarity defect `max(0, (V^2 + D^2)/Q20 - Q20)`.
+    pub complementarity_defect_q20: i64,
+    /// Real-graph `UMST-GoL` (`L10`) viability order parameter in `0..=METRIC_Q20_ONE`.
+    pub gol_l10_viability_q20: i64,
+    /// `true` when `is_planted_noise` and out-of-sample skill is rejected.
+    pub falsification_rejected: bool,
+    /// `true` iff all 4 hard physical/math invariants hold.
+    pub certified_admissible: bool,
+}
+
+impl From<TournamentEvalOutcome> for TournamentJobOutcome {
+    fn from(o: TournamentEvalOutcome) -> Self {
+        Self {
+            family_id: o.family_id,
+            shape_id: o.shape_id,
+            is_planted_noise: o.is_planted_noise,
+            train_samples: o.train_samples,
+            test_samples: o.test_samples,
+            oos_mae_q20: o.oos_mae_q20,
+            oos_r2_q20: o.oos_r2_q20,
+            mdl_bic_score_q20: o.mdl_bic_score_q20,
+            dec_dd_zero_defect_q20: o.dec_dd_zero_defect_q20,
+            second_law_defect_q20: o.second_law_defect_q20,
+            cbf_clf_min_slack_q20: o.cbf_clf_min_slack_q20,
+            admissible_manifold_vol_q20: o.admissible_manifold_vol_q20,
+            tsl_tur_margin_q20: o.tsl_tur_margin_q20,
+            complementarity_defect_q20: o.complementarity_defect_q20,
+            gol_l10_viability_q20: o.gol_l10_viability_q20,
+            falsification_rejected: o.falsification_rejected,
+            certified_admissible: o.certified_admissible,
+        }
+    }
 }
 
 /// Safe upper bound on `LiquidGraphStep` epochs per encrypted shard (`P56c`).
@@ -95,6 +208,9 @@ pub struct WorkerJobPayload {
     /// Optional scalarization mode (`0` or `None` = linear, `1` = augmented Chebyshev, `P68` v2).
     #[serde(default)]
     pub scalarization_mode: Option<u8>,
+    /// Optional anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
+    #[serde(default)]
+    pub tournament_spec: Option<TournamentJobSpec>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -142,6 +258,9 @@ pub struct WorkerResultPayload {
     /// Optional upper-triangle `6x6` pairwise pillar synergy/trade-off covariance matrix (`21` `i64`s, `P68` v2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pillar_cross_q20: Option<[i64; UMST_PILLAR_CROSS_LEN]>,
+    /// Optional pure-`Q20` outcome for [`WorkerJobKind::TournamentEval`] (`P69`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tournament_outcome: Option<TournamentJobOutcome>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -222,6 +341,8 @@ pub enum WorkerError {
     Liquid(LiquidPpoRefusal),
     /// Layer 1 24D Pareto `SecondLaw` CBF hard-barrier or simplex weight refusal (`P68`).
     ParetoMetric(ParetoMetricRefusal),
+    /// Layer 1 `P69` tournament evaluation refusal (CBF unsafe, invalid family/shape/graph).
+    Tournament(TournamentEvalRefusal),
     /// Payload JSON serialization or deserialization failed.
     PayloadEncoding(String),
     /// Matrix, vector, or tensor dimensions were zero or inconsistent.
@@ -262,6 +383,7 @@ impl fmt::Display for WorkerError {
             Self::Crypto(e) => write!(f, "crypto envelope error: {e}"),
             Self::Liquid(e) => write!(f, "liquid graph refusal: {e}"),
             Self::ParetoMetric(e) => write!(f, "24D pareto metric refusal: {e}"),
+            Self::Tournament(e) => write!(f, "tournament eval refusal: {e}"),
             Self::PayloadEncoding(msg) => write!(f, "payload encoding error: {msg}"),
             Self::InvalidDimensions(msg) => write!(f, "invalid dimensions: {msg}"),
             Self::NonFiniteValue(msg) => write!(f, "non-finite numerical value: {msg}"),
@@ -305,6 +427,12 @@ impl From<LiquidPpoRefusal> for WorkerError {
 impl From<ParetoMetricRefusal> for WorkerError {
     fn from(value: ParetoMetricRefusal) -> Self {
         Self::ParetoMetric(value)
+    }
+}
+
+impl From<TournamentEvalRefusal> for WorkerError {
+    fn from(value: TournamentEvalRefusal) -> Self {
+        Self::Tournament(value)
     }
 }
 
@@ -710,6 +838,7 @@ pub fn execute_encrypted_job_bytes(
                 sensitivity_grad_q20: None,
                 pareto_dominated_flags: None,
                 pillar_cross_q20: None,
+                tournament_outcome: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -751,6 +880,39 @@ pub fn execute_encrypted_job_bytes(
                 sensitivity_grad_q20: outcome.sensitivity_grad_q20,
                 pareto_dominated_flags: outcome.pareto_dominated_flags,
                 pillar_cross_q20: outcome.pillar_cross_q20,
+                tournament_outcome: None,
+            }
+        }
+        WorkerJobKind::TournamentEval => {
+            let job_spec = match payload.tournament_spec.as_ref() {
+                Some(spec) => spec,
+                None => {
+                    return Err(WorkerError::InvalidDimensions(
+                        "tournament_spec is required for tournament_eval",
+                    ));
+                }
+            };
+            let eval_spec = job_spec.to_eval_spec();
+            let outcome = evaluate_tournament_shard(&eval_spec, &SecondLawCbfState::safe())?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            WorkerResultPayload {
+                kind: WorkerJobKind::TournamentEval,
+                dim_n: eval_spec.adjacency_n,
+                solution: Vec::new(),
+                next_state: Vec::new(),
+                residual_inf_micro: 0,
+                solve_us,
+                backend_tag,
+                epochs_completed: 1,
+                mean_certified_utility_q20: outcome.oos_r2_q20,
+                cbf_safe: outcome.certified_admissible,
+                final_metrics_q20: None,
+                pareto_utility_q20: None,
+                pillar_scores_q20: None,
+                sensitivity_grad_q20: None,
+                pareto_dominated_flags: None,
+                pillar_cross_q20: None,
+                tournament_outcome: Some(TournamentJobOutcome::from(outcome)),
             }
         }
     };

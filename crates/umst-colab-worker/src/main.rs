@@ -48,6 +48,7 @@ fn run_self_test() -> Result<(), String> {
         initial_metrics_q20: None,
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
+        tournament_spec: None,
     };
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| format!("encode: {e}"))?;
     let job_env = pack_job_envelope(

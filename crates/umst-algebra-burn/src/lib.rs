@@ -14,6 +14,7 @@ pub mod rank1;
 pub mod rank1_field_harness;
 pub mod surface_lift;
 pub mod tensor;
+pub mod tournament_eval;
 
 pub use liquid_ppo::{
     cross_realm_adjacency_3x3, CachedOdeTrajectory, CrossRealmEpisode, LiquidGraphCell,
@@ -27,6 +28,12 @@ pub use pareto_metric_q20::{
     HARD_CBF_DIM_INDICES, METRIC_Q20_ONE, SCALARIZATION_AUGMENTED_CHEBYSHEV, SCALARIZATION_LINEAR,
     UMST_METRIC_DIMS, UMST_METRIC_DIM_NAMES, UMST_METRIC_PILLARS, UMST_PILLAR_CROSS_LEN,
     UMST_PILLAR_NAMES,
+};
+pub use tournament_eval::{
+    evaluate_tournament_shard, generate_planted_noise_series_q20, CalculusFamily,
+    RelationshipShape, TournamentEvalOutcome, TournamentEvalRefusal, TournamentEvalSpec,
+    MIN_TOURNAMENT_SERIES_LEN, TOURNAMENT_FAMILY_COUNT, TOURNAMENT_FALSIFICATION_SHARDS,
+    TOURNAMENT_SHAPE_COUNT,
 };
 
 pub use golden_harness::{

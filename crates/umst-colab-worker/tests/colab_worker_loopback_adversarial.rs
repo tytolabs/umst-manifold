@@ -6,9 +6,11 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use umst_algebra_burn::{generate_planted_noise_series_q20, TournamentEvalRefusal};
 use umst_colab_worker::{
     execute_encrypted_batch_dir, execute_encrypted_job_bytes, execute_encrypted_job_files,
-    watch_encrypted_dir, WorkerError, WorkerJobKind, WorkerJobPayload, WorkerResultPayload,
+    watch_encrypted_dir, TournamentJobSpec, WorkerError, WorkerJobKind, WorkerJobPayload,
+    WorkerResultPayload,
 };
 use umst_math::pq_job_bundle::{
     pack_job_envelope, verify_and_unpack_result, PqJobBundleError, PqJobEnvelope, PqKemKeypair,
@@ -37,6 +39,7 @@ fn sample_linear_payload() -> WorkerJobPayload {
         initial_metrics_q20: None,
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
+        tournament_spec: None,
     }
 }
 
@@ -99,6 +102,7 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         initial_metrics_q20: None,
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
+        tournament_spec: None,
     };
     let liq_env = pack_job_envelope(
         11,
@@ -259,6 +263,7 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         initial_metrics_q20: None,
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
+        tournament_spec: None,
     };
     let sing_env = pack_job_envelope(
         23,
@@ -424,6 +429,7 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
         initial_metrics_q20: None,
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
+        tournament_spec: None,
     };
     let env = pack_job_envelope(
         40,
@@ -528,6 +534,7 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
         initial_metrics_q20: Some(initial),
         metric_trajectory_deltas_q20: Some(vec![delta]),
         scalarization_mode: Some(1),
+        tournament_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -625,4 +632,167 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
     .expect("resumed batch run");
     assert_eq!(resumed.shards_processed, 0, "already-completed shard must be skipped on resume");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
+    let worker_kem = PqKemKeypair::generate();
+    let node0_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+
+    // 1. Valid structured tournament shard (GENERIC J+M, Linear shape, 4-node cycle graph).
+    let series: Vec<i64> = (0..20i64).map(|i| 131_072 + i * 32_768).collect();
+    let valid_spec = TournamentJobSpec {
+        family_id: 1,
+        shape_id: 0,
+        is_planted_noise: false,
+        param_count: 2,
+        series_q20: series,
+        adjacency_n: 4,
+        adjacency_edges: vec![[0, 1], [1, 2], [2, 3], [3, 0], [0, 2]],
+        dissipation_series_q20: vec![16_384; 20],
+        cbf_slack_series_q20: vec![65_536; 20],
+        visibility_q20: 629_146,       // 0.60 in Q20
+        distinguishability_q20: 734_003, // 0.70 in Q20 -> 0.36 + 0.49 = 0.85 <= 1.0
+    };
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::TournamentEval,
+        dim_n: 4,
+        matrix_row_major: Vec::new(),
+        rhs: Vec::new(),
+        state_rows: Vec::new(),
+        input_rows: Vec::new(),
+        input_dim: 0,
+        hidden_dim: 0,
+        dt_us: 0,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: Some(valid_spec.clone()),
+    };
+
+    let job_env = pack_job_envelope(
+        60,
+        "p69-tournament-valid-001",
+        &serde_json::to_vec(&payload).expect("encode p69"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack p69");
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute p69");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("parse res");
+    let unpacked = verify_and_unpack_result(
+        &res_env,
+        &job_env.bundle_sha256(),
+        node0_kem.secret_key(),
+    )
+    .expect("verify p69");
+    let res: WorkerResultPayload =
+        serde_json::from_slice(&unpacked.plaintext).expect("decode p69");
+
+    assert_eq!(res.kind, WorkerJobKind::TournamentEval);
+    assert_eq!(res.dim_n, 4);
+    assert!(res.cbf_safe);
+    let outcome = res.tournament_outcome.expect("tournament_outcome");
+    assert_eq!(outcome.family_id, 1);
+    assert_eq!(outcome.shape_id, 0);
+    assert_eq!(outcome.train_samples, 14);
+    assert_eq!(outcome.test_samples, 6);
+    assert_eq!(outcome.dec_dd_zero_defect_q20, 0);
+    assert_eq!(outcome.second_law_defect_q20, 0);
+    assert_eq!(outcome.complementarity_defect_q20, 0);
+    assert!(outcome.certified_admissible);
+    assert!(outcome.oos_r2_q20 > 0);
+    assert!(outcome.gol_l10_viability_q20 > 0 && outcome.gol_l10_viability_q20 <= 1_048_576);
+
+    // 2. Planted-noise falsification shard round-trip must be flagged & rejected.
+    let mut noise_spec = valid_spec.clone();
+    noise_spec.is_planted_noise = true;
+    noise_spec.series_q20 = generate_planted_noise_series_q20(0x5069_0001, 40);
+    let mut noise_payload = payload.clone();
+    noise_payload.tournament_spec = Some(noise_spec);
+    let noise_env = pack_job_envelope(
+        61,
+        "p69-tournament-noise-001",
+        &serde_json::to_vec(&noise_payload).expect("encode noise"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack noise");
+    let noise_wire = execute_encrypted_job_bytes(
+        &noise_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute noise");
+    let noise_res_env = PqResultEnvelope::from_json_bytes(&noise_wire).expect("parse noise");
+    let noise_unpacked = verify_and_unpack_result(
+        &noise_res_env,
+        &noise_env.bundle_sha256(),
+        node0_kem.secret_key(),
+    )
+    .expect("verify noise");
+    let noise_res: WorkerResultPayload =
+        serde_json::from_slice(&noise_unpacked.plaintext).expect("decode noise");
+    let noise_out = noise_res.tournament_outcome.expect("noise outcome");
+    assert!(noise_out.is_planted_noise);
+    assert!(noise_out.falsification_rejected);
+
+    // 3. Invalid family_id = 99 must fail closed with WorkerError::Tournament(InvalidFamily).
+    let mut bad_family_spec = valid_spec;
+    bad_family_spec.family_id = 99;
+    let mut bad_family_payload = payload.clone();
+    bad_family_payload.tournament_spec = Some(bad_family_spec);
+    let bad_env = pack_job_envelope(
+        62,
+        "p69-tournament-bad-family",
+        &serde_json::to_vec(&bad_family_payload).expect("encode bad family"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack bad family");
+    let err_fam = execute_encrypted_job_bytes(
+        &bad_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect_err("invalid family_id must fail closed");
+    assert_eq!(
+        err_fam,
+        WorkerError::Tournament(TournamentEvalRefusal::InvalidFamily { family_id: 99 })
+    );
+
+    // 4. Missing tournament_spec must fail closed with WorkerError::InvalidDimensions.
+    let mut missing_payload = payload;
+    missing_payload.tournament_spec = None;
+    let missing_env = pack_job_envelope(
+        63,
+        "p69-tournament-missing-spec",
+        &serde_json::to_vec(&missing_payload).expect("encode missing"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack missing");
+    let err_missing = execute_encrypted_job_bytes(
+        &missing_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect_err("missing tournament_spec must fail closed");
+    assert!(matches!(err_missing, WorkerError::InvalidDimensions(_)));
 }
