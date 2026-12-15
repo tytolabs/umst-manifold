@@ -26,6 +26,8 @@ umst-math = { path = "../../umst-math" }
 [features]
 default = []
 ndarray = ["burn/ndarray"]
+wgpu = ["burn/wgpu", "burn/autotune"]
+gpu = ["wgpu"]
 
 [dev-dependencies]
 

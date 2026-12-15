@@ -12,6 +12,20 @@ pub type DefaultBackend = NdArray;
 /// Default backend alias for fleet receipts.
 pub const DEFAULT_BACKEND: &str = "NdArray";
 
+/// Optional GPU backend (`Wgpu` — Vulkan/Metal/WebGPU) enabled via `--features gpu` (`P55`).
+#[cfg(feature = "gpu")]
+pub type GpuBackend = burn::backend::Wgpu;
+
+/// Active GPU backend name under `--features gpu` (`P55`).
+#[cfg(feature = "gpu")]
+pub const GPU_BACKEND_NAME: &str = "Wgpu";
+
+/// Return the Rust type name of the active polymorphic Burn [`Backend`] `B` (`P55`).
+#[must_use]
+pub fn active_backend_name<B: Backend>() -> &'static str {
+    std::any::type_name::<B>()
+}
+
 /// Rank-1+ tensor path closed @ R13-2 harness (0D atom carrier within eps).
 pub const RANK1_PLUS_DEFERRED: bool = false;
 

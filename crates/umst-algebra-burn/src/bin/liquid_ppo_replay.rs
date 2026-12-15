@@ -4,9 +4,10 @@
 
 use std::process::ExitCode;
 
+use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
 use umst_algebra_burn::{
-    CrossRealmEpisode, LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, RealmKind,
-    SecondLawCbfState, UcrsCausalTransition,
+    active_backend_name, CrossRealmEpisode, DefaultBackend, LiquidPpoPolicy, LiquidPpoRefusal,
+    LiquidPpoUpdateReceipt, RealmKind, SecondLawCbfState, UcrsCausalTransition,
 };
 use umst_math::exact::Rational;
 
@@ -44,6 +45,19 @@ fn run_replay() -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
             },
         ],
     };
+    let device = <DefaultBackend as Backend>::Device::default();
+    let x: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![zero_f32; 4], Shape::new([1, 4])), &device);
+    let adj: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![one_f32], Shape::new([1, 1])), &device);
+    let u: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        Data::new(vec![one_f32, zero_f32], Shape::new([1, 2])),
+        &device,
+    );
+    let _ = policy
+        .cell
+        .forward_step_certified_on::<DefaultBackend>(&x, &adj, &u, 1_000, &cbf)?;
+    let _ = active_backend_name::<DefaultBackend>();
     policy.update_from_episode(&episode, &cbf)
 }
 

@@ -35,9 +35,11 @@ pub use surface_lift::{burn_scalar_lift_closes, burn_scalar_lift_verdict};
 pub use rank0::{BurnRank0Algebra, BurnRank0Field, RANK0_SLICE_ID};
 pub use rank1::{RANK1_PLUS_COMPARISON_EPS, RANK1_PLUS_IMPL_LANDED, RANK1_PLUS_RESIDUE_ID};
 pub use tensor::{
-    BurnAlgebra, BurnNdArrayAlgebra, BurnTensorField, DefaultBackend, DEFAULT_BACKEND,
-    RANK1_PLUS_DEFERRED,
+    active_backend_name, BurnAlgebra, BurnNdArrayAlgebra, BurnTensorField, DefaultBackend,
+    DEFAULT_BACKEND, RANK1_PLUS_DEFERRED,
 };
+#[cfg(feature = "gpu")]
+pub use tensor::{GpuBackend, GPU_BACKEND_NAME};
 
 /// Re-export `burn` crates for lattice consumers (R13-1 single-home routing).
 pub use burn;

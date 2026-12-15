@@ -337,3 +337,34 @@ fn coprime_128_transitions_never_overflow_rational_utility_sum() {
         "expected non-decreasing certified utility: before={before_utility} after={after_utility}"
     );
 }
+
+#[test]
+fn polymorphic_backend_step_matches_default_and_enforces_second_law_cbf() {
+    let cell = LiquidGraphCell::new_deterministic(4, 8);
+    let device = <DefaultBackend as Backend>::Device::default();
+    let x: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![0.25; 2 * 8], Shape::new([2, 8])), &device);
+    let adj: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        Data::new(vec![0.0, 1.0, 1.0, 0.0], Shape::new([2, 2])),
+        &device,
+    );
+    let u: Tensor<DefaultBackend, 2> =
+        Tensor::from_data(Data::new(vec![0.5; 2 * 4], Shape::new([2, 4])), &device);
+
+    let safe_cbf = SecondLawCbfState::safe();
+    let default_out = cell
+        .forward_step(&x, &adj, &u, 5_000)
+        .expect("default forward_step");
+    let poly_out = cell
+        .forward_step_certified_on::<DefaultBackend>(&x, &adj, &u, 5_000, &safe_cbf)
+        .expect("polymorphic forward_step_certified_on");
+    assert_eq!(default_out.into_data().value, poly_out.into_data().value);
+
+    // Unsafe Layer 1 SecondLaw CBF must fail closed before any tensor compute on backend B.
+    let unsafe_cbf = SecondLawCbfState::unsafe_with(vec!["disk6 > max".to_string()]);
+    let err = cell
+        .forward_step_certified_on::<DefaultBackend>(&x, &adj, &u, 5_000, &unsafe_cbf)
+        .expect_err("unsafe CBF must refuse polymorphic backend step");
+    assert!(matches!(err, LiquidPpoRefusal::CbfUnsafe { .. }));
+    assert!(umst_algebra_burn::active_backend_name::<DefaultBackend>().contains("NdArray"));
+}

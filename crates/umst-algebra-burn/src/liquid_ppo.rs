@@ -188,7 +188,8 @@ impl LiquidGraphCell {
     }
 
     /// Execute one unconditionally stable exponential-Euler continuous-time graph liquid step on
-    /// `x: [N, H]`, adjacency `adj: [N, N]`, input `u: [N, D]`, over causal `dt_us > 0`.
+    /// `x: [N, H]`, adjacency `adj: [N, N]`, input `u: [N, D]`, over causal `dt_us > 0` using
+    /// [`DefaultBackend`] (`NdArray`).
     ///
     /// # Errors
     /// Returns [`LiquidPpoRefusal::ZeroCausalDeltaT`], [`LiquidPpoRefusal::DimensionMismatch`],
@@ -200,6 +201,46 @@ impl LiquidGraphCell {
         u: &Tensor<DefaultBackend, 2>,
         dt_us: u64,
     ) -> Result<Tensor<DefaultBackend, 2>, LiquidPpoRefusal> {
+        self.forward_step_on::<DefaultBackend>(x, adj, u, dt_us)
+    }
+
+    /// Execute one Layer-1-certified continuous-time graph liquid step on any Burn [`Backend`] `B`
+    /// (`NdArray` locally or `GpuBackend` under `--features gpu`), enforcing `SecondLawCbfState`
+    /// fail-closed BEFORE any tensor compute executes on `B` (`P55`).
+    ///
+    /// # Errors
+    /// Returns [`LiquidPpoRefusal::CbfUnsafe`] if `cbf` is unsafe, or any step refusal from
+    /// [`Self::forward_step_on`].
+    pub fn forward_step_certified_on<B: Backend<FloatElem = f32>>(
+        &self,
+        x: &Tensor<B, 2>,
+        adj: &Tensor<B, 2>,
+        u: &Tensor<B, 2>,
+        dt_us: u64,
+        cbf: &SecondLawCbfState,
+    ) -> Result<Tensor<B, 2>, LiquidPpoRefusal> {
+        if !cbf.cbf_safe {
+            return Err(LiquidPpoRefusal::CbfUnsafe {
+                violations: cbf.violations.clone(),
+            });
+        }
+        self.forward_step_on::<B>(x, adj, u, dt_us)
+    }
+
+    /// Execute one unconditionally stable exponential-Euler continuous-time graph liquid step on
+    /// any Burn [`Backend`] `B` (`FloatElem = f32`), preserving identical semantics across CPU
+    /// (`NdArray`) and GPU (`Wgpu` / `--features gpu`) backends (`P55`).
+    ///
+    /// # Errors
+    /// Returns [`LiquidPpoRefusal::ZeroCausalDeltaT`], [`LiquidPpoRefusal::DimensionMismatch`],
+    /// or [`LiquidPpoRefusal::NonFiniteTensor`].
+    pub fn forward_step_on<B: Backend<FloatElem = f32>>(
+        &self,
+        x: &Tensor<B, 2>,
+        adj: &Tensor<B, 2>,
+        u: &Tensor<B, 2>,
+        dt_us: u64,
+    ) -> Result<Tensor<B, 2>, LiquidPpoRefusal> {
         if dt_us == 0 {
             return Err(LiquidPpoRefusal::ZeroCausalDeltaT { seq: 0 });
         }
@@ -225,24 +266,24 @@ impl LiquidGraphCell {
             });
         }
 
-        let device = <DefaultBackend as Backend>::Device::default();
-        let w_self: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        let device = x.device();
+        let w_self: Tensor<B, 2> = Tensor::from_data(
             Data::new(self.w_self.clone(), Shape::new([self.hidden_dim, self.hidden_dim])),
             &device,
         );
-        let w_msg: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        let w_msg: Tensor<B, 2> = Tensor::from_data(
             Data::new(self.w_msg.clone(), Shape::new([self.hidden_dim, self.hidden_dim])),
             &device,
         );
-        let w_in: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        let w_in: Tensor<B, 2> = Tensor::from_data(
             Data::new(self.w_in.clone(), Shape::new([self.input_dim, self.hidden_dim])),
             &device,
         );
-        let w_tau: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        let w_tau: Tensor<B, 2> = Tensor::from_data(
             Data::new(self.w_tau.clone(), Shape::new([self.hidden_dim, self.hidden_dim])),
             &device,
         );
-        let b_tau: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        let b_tau: Tensor<B, 2> = Tensor::from_data(
             Data::new(self.b_tau.clone(), Shape::new([1, self.hidden_dim])),
             &device,
         );
