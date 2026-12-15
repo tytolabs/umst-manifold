@@ -368,3 +368,92 @@ fn polymorphic_backend_step_matches_default_and_enforces_second_law_cbf() {
     assert!(matches!(err, LiquidPpoRefusal::CbfUnsafe { .. }));
     assert!(umst_algebra_burn::active_backend_name::<DefaultBackend>().contains("NdArray"));
 }
+
+#[test]
+fn cached_ode_trajectory_hits_cache_and_accelerates_multi_epoch_q20_updates() {
+    use std::time::Instant;
+    use umst_algebra_burn::cross_realm_adjacency_3x3;
+
+    let mut policy = LiquidPpoPolicy::new_deterministic(4, 8, 3);
+    let cbf = SecondLawCbfState::safe();
+
+    // Verify 3x3 Matter <-> Info <-> Bridge adjacency is symmetric & row-stochastic.
+    let device = <DefaultBackend as Backend>::Device::default();
+    let adj_vals = cross_realm_adjacency_3x3::<DefaultBackend>(&device)
+        .into_data()
+        .value;
+    assert_eq!(adj_vals.len(), 9);
+    for r in 0..3 {
+        let row_sum = adj_vals[r * 3] + adj_vals[r * 3 + 1] + adj_vals[r * 3 + 2];
+        assert!((row_sum - 1.0_f32).abs() < 1e-6);
+        for c in 0..3 {
+            assert_eq!(adj_vals[r * 3 + c], adj_vals[c * 3 + r]);
+        }
+    }
+
+    let mut transitions = Vec::with_capacity(64);
+    for idx in 0..64usize {
+        let action = idx % 3;
+        let state_features = match action {
+            0 => vec![0.9, 0.1, 0.1, 0.2],
+            1 => vec![0.1, 0.9, 0.1, 0.5],
+            _ => vec![0.1, 0.1, 0.9, 0.8],
+        };
+        transitions.push(UcrsCausalTransition {
+            realm: match action {
+                0 => RealmKind::Matter,
+                1 => RealmKind::Information,
+                _ => RealmKind::Bridge,
+            },
+            prev_seq: (idx as u64) + 1,
+            next_seq: (idx as u64) + 2,
+            dt_us: 1_000 + (idx as u64) * 250,
+            coupled_dissipation_mj: Rational::int(4 + (idx % 3) as i128),
+            emi_gain: Rational::int(12 + (idx % 4) as i128),
+            state_features,
+            action_index: action,
+            old_log_prob: -(3.0_f32).ln(),
+            witness_digest: [idx as u8; 32],
+        });
+    }
+    let episode = CrossRealmEpisode { transitions };
+
+    let before_q20 = policy
+        .episode_certified_alignment_q20(&episode, &cbf)
+        .expect("before q20");
+    assert!((0..=1_048_576).contains(&before_q20));
+
+    // Epoch 1: cold ODE rollout
+    let t_cold = Instant::now();
+    let _r0 = policy.update_from_episode(&episode, &cbf).expect("epoch 0");
+    let cold_us = t_cold.elapsed().as_micros();
+    assert_eq!(policy.ode_cache_hits(), 0);
+
+    // Epochs 2..5: cached ODE trajectory hits (zero ODE recomputation)
+    let t_warm = Instant::now();
+    for _ in 0..4 {
+        let _r = policy.update_from_episode(&episode, &cbf).expect("cached epoch");
+    }
+    let warm_per_epoch_us = t_warm.elapsed().as_micros() / 4;
+    assert_eq!(policy.ode_cache_hits(), 4);
+    eprintln!("P60 ODE cache: cold={cold_us}us warm_per_epoch={warm_per_epoch_us}us");
+    assert!(
+        warm_per_epoch_us * 4 <= cold_us,
+        "expected >= 4x speedup from ODE trajectory caching: cold={cold_us}us warm={warm_per_epoch_us}us"
+    );
+
+    let after_q20 = policy
+        .episode_certified_alignment_q20(&episode, &cbf)
+        .expect("after q20");
+    assert!(
+        after_q20 >= before_q20,
+        "Q20 certified alignment must be non-decreasing: before={before_q20} after={after_q20}"
+    );
+
+    // Unsafe SecondLaw CBF must fail closed on Q20 readout even on cached trajectory.
+    let unsafe_cbf = SecondLawCbfState::unsafe_with(vec!["thermal_cbf".to_string()]);
+    assert!(matches!(
+        policy.episode_certified_alignment_q20(&episode, &unsafe_cbf),
+        Err(LiquidPpoRefusal::CbfUnsafe { .. })
+    ));
+}

@@ -115,6 +115,74 @@ pub struct CrossRealmEpisode {
     pub transitions: Vec<UcrsCausalTransition>,
 }
 
+/// Canonical number of realm nodes (`Matter = 0`, `Information = 1`, `Bridge = 2`) in the
+/// `3x3` cross-realm coupling graph (`P60`).
+pub const CROSS_REALM_NODE_COUNT: usize = 3;
+
+/// Construct the canonical symmetric, row-stochastic `3x3` cross-realm adjacency matrix
+/// (`Matter <-> Information <-> Bridge`) on any Burn [`Backend`] `B` (`FloatElem = f32`) using
+/// exact binary power-of-2 weights (`1/2` self-retention, `1/4` cross-realm coupling) (`P60`).
+#[must_use]
+pub fn cross_realm_adjacency_3x3<B: Backend<FloatElem = f32>>(device: &B::Device) -> Tensor<B, 2> {
+    let half = f32::from(1u8) / f32::from(2u8);
+    let quarter = f32::from(1u8) / f32::from(4u8);
+    Tensor::from_data(
+        Data::new(
+            vec![
+                half, quarter, quarter,
+                quarter, half, quarter,
+                quarter, quarter, half,
+            ],
+            Shape::new([CROSS_REALM_NODE_COUNT, CROSS_REALM_NODE_COUNT]),
+        ),
+        device,
+    )
+}
+
+const fn realm_node_index(realm: RealmKind) -> usize {
+    match realm {
+        RealmKind::Matter => 0,
+        RealmKind::Information => 1,
+        RealmKind::Bridge => 2,
+    }
+}
+
+/// Deterministic Layer-1-certified cached ODE trajectory over a [`CrossRealmEpisode`] (`P60`).
+///
+/// Reused across multi-epoch PPO readout updates and `Q20` alignment evaluations without
+/// re-integrating the continuous-time `LiquidGraphCell` ODE when cell weights and episode
+/// causal inputs are unchanged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedOdeTrajectory {
+    fingerprint: [u8; 32],
+    matter_count: usize,
+    information_count: usize,
+    bridge_count: usize,
+    utility_sum_q20: i128,
+    /// Per-transition `(hidden_vec, action_index, old_log_prob, utility_q20)` in causal order.
+    steps: Vec<(Vec<f32>, usize, f32, i128)>,
+}
+
+impl CachedOdeTrajectory {
+    /// Number of causal transitions stored in this cached ODE trajectory.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Whether the cached trajectory contains zero transitions.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// Deterministic 256-bit causal fingerprint of the `(cell, episode)` pair that produced this cache.
+    #[must_use]
+    pub const fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+}
+
 /// Deterministic Layer-1-certified receipt emitted after a [`LiquidPpoPolicy::update_from_episode`] step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiquidPpoUpdateReceipt {
@@ -267,44 +335,76 @@ impl LiquidGraphCell {
         }
 
         let device = x.device();
-        let w_self: Tensor<B, 2> = Tensor::from_data(
-            Data::new(self.w_self.clone(), Shape::new([self.hidden_dim, self.hidden_dim])),
-            &device,
-        );
-        let w_msg: Tensor<B, 2> = Tensor::from_data(
-            Data::new(self.w_msg.clone(), Shape::new([self.hidden_dim, self.hidden_dim])),
-            &device,
-        );
+        let h_dim = self.hidden_dim;
         let w_in: Tensor<B, 2> = Tensor::from_data(
-            Data::new(self.w_in.clone(), Shape::new([self.input_dim, self.hidden_dim])),
-            &device,
-        );
-        let w_tau: Tensor<B, 2> = Tensor::from_data(
-            Data::new(self.w_tau.clone(), Shape::new([self.hidden_dim, self.hidden_dim])),
+            Data::new(self.w_in.clone(), Shape::new([self.input_dim, h_dim])),
             &device,
         );
         let b_tau: Tensor<B, 2> = Tensor::from_data(
-            Data::new(self.b_tau.clone(), Shape::new([1, self.hidden_dim])),
+            Data::new(self.b_tau.clone(), Shape::new([1, h_dim])),
             &device,
         );
 
-        // Graph message passing: M = A * X
-        let msg = adj.clone().matmul(x.clone());
+        // P60 (#8): Fuse `[W_self | W_tau]` (and for 1x1 `N == 1`, also fuse `adj_00 * W_msg` into
+        // `W_self`) into ONE `[H, 2*H]` Burn matmul while preserving full `B: Backend<FloatElem = f32>`
+        // polymorphism across `NdArray` and `Wgpu` (`--features gpu`).
+        let (drive_base, raw_tau_x) = if n == 1 {
+            let adj_vals = adj.clone().into_data().value;
+            let adj_scalar = adj_vals[0];
+            if !adj_scalar.is_finite() {
+                return Err(LiquidPpoRefusal::NonFiniteTensor {
+                    detail: "1x1 adjacency scalar is non-finite".to_string(),
+                });
+            }
+            let mut w_fused = Vec::with_capacity(h_dim * (2 * h_dim));
+            for r in 0..h_dim {
+                let row_off = r * h_dim;
+                for c in 0..h_dim {
+                    w_fused.push(self.w_self[row_off + c] + adj_scalar * self.w_msg[row_off + c]);
+                }
+                for c in 0..h_dim {
+                    w_fused.push(self.w_tau[row_off + c]);
+                }
+            }
+            let w_fused_t: Tensor<B, 2> =
+                Tensor::from_data(Data::new(w_fused, Shape::new([h_dim, 2 * h_dim])), &device);
+            let fused_out = x.clone().matmul(w_fused_t);
+            let drive_x = fused_out.clone().slice([0..1, 0..h_dim]);
+            let tau_x = fused_out.slice([0..1, h_dim..(2 * h_dim)]);
+            (drive_x, tau_x)
+        } else {
+            let mut w_fused = Vec::with_capacity(h_dim * (2 * h_dim));
+            for r in 0..h_dim {
+                let row_off = r * h_dim;
+                for c in 0..h_dim {
+                    w_fused.push(self.w_self[row_off + c]);
+                }
+                for c in 0..h_dim {
+                    w_fused.push(self.w_tau[row_off + c]);
+                }
+            }
+            let w_fused_t: Tensor<B, 2> =
+                Tensor::from_data(Data::new(w_fused, Shape::new([h_dim, 2 * h_dim])), &device);
+            let w_msg: Tensor<B, 2> = Tensor::from_data(
+                Data::new(self.w_msg.clone(), Shape::new([h_dim, h_dim])),
+                &device,
+            );
+            let fused_out = x.clone().matmul(w_fused_t);
+            let self_x = fused_out.clone().slice([0..n, 0..h_dim]);
+            let tau_x = fused_out.slice([0..n, h_dim..(2 * h_dim)]);
+            let msg = adj.clone().matmul(x.clone()).matmul(w_msg);
+            (self_x.add(msg), tau_x)
+        };
 
-        // Non-linear driving term f(x, u) = tanh(X W_self + M W_msg + U W_in)
-        let drive = x
-            .clone()
-            .matmul(w_self)
-            .add(msg.matmul(w_msg))
-            .add(u.clone().matmul(w_in))
-            .tanh();
+        // Non-linear driving term f(x, u) = tanh(X W_self + (A X) W_msg + U W_in)
+        let drive = drive_base.add(u.clone().matmul(w_in)).tanh();
 
         // Strictly positive time constant via numerically stable softplus (zero exp overflow for any finite f32):
         // softplus(z) = (z + |z|) / 2 + ln(1 + exp(-|z|)); tau(x) = tau_min + softplus(X W_tau + b_tau)
         let one_f32 = f32::from(1u8);
         let half_f32 = f32::from(1u8) / f32::from(2u8);
         let tau_min = f32::from(1u8) / f32::from(100u8);
-        let raw_tau = x.clone().matmul(w_tau).add(b_tau);
+        let raw_tau = raw_tau_x.add(b_tau);
         let abs_tau = raw_tau.clone().abs();
         let relu_part = raw_tau.add(abs_tau.clone()).mul_scalar(half_f32);
         let log_part = abs_tau.neg().exp().add_scalar(one_f32).log();
@@ -331,7 +431,7 @@ impl LiquidGraphCell {
 }
 
 /// Cross-realm Clipped-Surrogate PPO policy over [`LiquidGraphCell`] certified by Layer 1
-/// exact-rational `SecondLaw` CBF invariants (`P49`).
+/// exact-rational `SecondLaw` CBF invariants (`P49` + `P60`).
 #[derive(Debug, Clone)]
 pub struct LiquidPpoPolicy {
     pub cell: LiquidGraphCell,
@@ -340,6 +440,8 @@ pub struct LiquidPpoPolicy {
     value_w: Vec<f32>,
     clip_eps: f32,
     learning_rate: f32,
+    cached_trajectory: Option<CachedOdeTrajectory>,
+    ode_cache_hits: u64,
 }
 
 fn softmax_slice(logits: &[f32]) -> Result<Vec<f32>, LiquidPpoRefusal> {
@@ -443,6 +545,94 @@ fn certified_transition_utility(t: &UcrsCausalTransition) -> Result<Rational, Li
         })
 }
 
+fn quantize_unit_prob_q20(prob: f32) -> Result<i128, LiquidPpoRefusal> {
+    if !prob.is_finite() || prob < f32::from(0u8) || prob > f32::from(1u8) {
+        return Err(LiquidPpoRefusal::NonFiniteTensor {
+            detail: format!("action probability {prob} outside [0, 1]"),
+        });
+    }
+    let scaled = (f64::from(prob) * (UTILITY_LATTICE_Q20 as f64)).round();
+    let q = scaled as i128;
+    if q < 0 {
+        Ok(0)
+    } else if q > UTILITY_LATTICE_Q20 {
+        Ok(UTILITY_LATTICE_Q20)
+    } else {
+        Ok(q)
+    }
+}
+
+fn episode_ode_fingerprint(cell: &LiquidGraphCell, episode: &CrossRealmEpisode) -> [u8; 32] {
+    let mut state: [u64; 4] = [
+        0x243f_6a88_85a3_08d3,
+        0x1319_8a2e_0370_7344,
+        0xa409_3822_299f_31d0,
+        0x082e_fa98_ec4e_6c89,
+    ];
+    let mut mix = |word: u64, idx: usize| {
+        let lane = idx % 4;
+        state[lane] = state[lane]
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(word ^ (idx as u64));
+        state[(lane + 1) % 4] ^= state[lane].rotate_left(19);
+    };
+    let mut step = 0usize;
+    mix(cell.input_dim as u64, step);
+    step += 1;
+    mix(cell.hidden_dim as u64, step);
+    step += 1;
+    for &v in cell
+        .w_self
+        .iter()
+        .chain(cell.w_msg.iter())
+        .chain(cell.w_in.iter())
+        .chain(cell.w_tau.iter())
+        .chain(cell.b_tau.iter())
+    {
+        mix(u64::from(v.to_bits()), step);
+        step += 1;
+    }
+    mix(episode.transitions.len() as u64, step);
+    step += 1;
+    for t in &episode.transitions {
+        mix(realm_node_index(t.realm) as u64, step);
+        step += 1;
+        mix(t.prev_seq, step);
+        step += 1;
+        mix(t.next_seq, step);
+        step += 1;
+        mix(t.dt_us, step);
+        step += 1;
+        mix(t.action_index as u64, step);
+        step += 1;
+        mix(u64::from(t.old_log_prob.to_bits()), step);
+        step += 1;
+        mix(t.coupled_dissipation_mj.num() as u64, step);
+        step += 1;
+        mix(t.coupled_dissipation_mj.den() as u64, step);
+        step += 1;
+        mix(t.emi_gain.num() as u64, step);
+        step += 1;
+        mix(t.emi_gain.den() as u64, step);
+        step += 1;
+        for &f in &t.state_features {
+            mix(u64::from(f.to_bits()), step);
+            step += 1;
+        }
+        for chunk in t.witness_digest.chunks_exact(8) {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(chunk);
+            mix(u64::from_le_bytes(b), step);
+            step += 1;
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in state.iter().enumerate() {
+        out[i * 8..(i + 1) * 8].copy_from_slice(&word.to_le_bytes());
+    }
+    out
+}
+
 fn deterministic_param_checksum(policy_w: &[f32], value_w: &[f32]) -> [u8; 32] {
     // Pure deterministic 256-bit mixing over IEEE-754 parameter bit patterns (zero external deps).
     let mut state: [u64; 4] = [
@@ -481,7 +671,15 @@ impl LiquidPpoPolicy {
             value_w,
             clip_eps: f32::from(2u8) / f32::from(10u8),
             learning_rate: f32::from(25u8) / f32::from(100u8),
+            cached_trajectory: None,
+            ode_cache_hits: 0,
         }
+    }
+
+    /// Number of ODE trajectory cache hits served without re-integrating [`LiquidGraphCell`] (`P60`).
+    #[must_use]
+    pub const fn ode_cache_hits(&self) -> u64 {
+        self.ode_cache_hits
     }
 
     fn hidden_vec_for_step(
@@ -518,111 +716,59 @@ impl LiquidPpoPolicy {
         Ok(next.into_data().value)
     }
 
-    fn logits_and_value(&self, h: &[f32]) -> (Vec<f32>, f32) {
-        let mut logits = Vec::with_capacity(self.num_actions);
-        for a in 0..self.num_actions {
-            let mut acc = f32::from(0u8);
-            for (j, &hj) in h.iter().enumerate() {
-                acc += self.policy_w[a * self.cell.hidden_dim + j] * hj;
-            }
-            logits.push(acc);
-        }
-        let mut val = f32::from(0u8);
-        for (j, &hj) in h.iter().enumerate() {
-            val += self.value_w[j] * hj;
-        }
-        (logits, val)
-    }
-
-    /// Evaluate the policy's action probability distribution for a single state feature vector.
-    ///
-    /// # Errors
-    /// Returns [`LiquidPpoRefusal`] on dimension mismatch or non-finite inputs.
-    pub fn action_probs(&self, features: &[f32], dt_us: u64) -> Result<Vec<f32>, LiquidPpoRefusal> {
-        let zero_h = vec![f32::from(0u8); self.cell.hidden_dim];
-        let h = self.hidden_vec_for_step(&zero_h, features, dt_us)?;
-        let (logits, _) = self.logits_and_value(&h);
-        softmax_slice(&logits)
-    }
-
-    /// Measure the policy's expected action-selection probability on the episode's certified
-    /// transitions (higher = better alignment with high-EMI, low-dissipation actions).
-    ///
-    /// # Errors
-    /// Returns [`LiquidPpoRefusal`] if `cbf` is unsafe, episode is empty, or any transition is invalid.
-    pub fn episode_certified_alignment_micro(
+    fn hidden_state_3x3_for_step(
         &self,
-        episode: &CrossRealmEpisode,
-        cbf: &SecondLawCbfState,
-    ) -> Result<u64, LiquidPpoRefusal> {
-        if !cbf.cbf_safe || !cbf.violations.is_empty() {
-            let violations = if cbf.violations.is_empty() {
-                vec!["cbf_safe=false".to_string()]
-            } else {
-                cbf.violations.clone()
-            };
-            return Err(LiquidPpoRefusal::CbfUnsafe { violations });
+        prev_state_3xh: &[f32],
+        adj_3x3: &Tensor<DefaultBackend, 2>,
+        realm: RealmKind,
+        features: &[f32],
+        dt_us: u64,
+        device: &<DefaultBackend as Backend>::Device,
+    ) -> Result<(Vec<f32>, Vec<f32>), LiquidPpoRefusal> {
+        if features.len() != self.cell.input_dim {
+            return Err(LiquidPpoRefusal::DimensionMismatch {
+                expected: self.cell.input_dim,
+                actual: features.len(),
+            });
         }
-        if episode.transitions.is_empty() {
-            return Err(LiquidPpoRefusal::EmptyEpisode);
+        if features.iter().any(|v| !v.is_finite()) {
+            return Err(LiquidPpoRefusal::NonFiniteTensor {
+                detail: "state_features contains non-finite value".to_string(),
+            });
         }
-        let mut h = vec![f32::from(0u8); self.cell.hidden_dim];
-        let mut weighted_sum = f32::from(0u8);
-        let mut weight_total = f32::from(0u8);
-        let mut prev_end_seq: Option<u64> = None;
-        for t in &episode.transitions {
-            if let Some(prev_end) = prev_end_seq {
-                if t.prev_seq < prev_end {
-                    return Err(LiquidPpoRefusal::NonMonotoneUcrsSeq {
-                        prev_seq: prev_end,
-                        next_seq: t.prev_seq,
-                    });
-                }
-            }
-            if t.next_seq <= t.prev_seq {
-                return Err(LiquidPpoRefusal::NonMonotoneUcrsSeq {
-                    prev_seq: t.prev_seq,
-                    next_seq: t.next_seq,
-                });
-            }
-            prev_end_seq = Some(t.next_seq);
-            if t.dt_us == 0 {
-                return Err(LiquidPpoRefusal::ZeroCausalDeltaT { seq: t.next_seq });
-            }
-            if t.action_index >= self.num_actions {
-                return Err(LiquidPpoRefusal::DimensionMismatch {
-                    expected: self.num_actions,
-                    actual: t.action_index + 1,
-                });
-            }
-            let util = certified_transition_utility(t)?;
-            let util_f32 = (util.num() as f32) / (util.den() as f32);
-            h = self.hidden_vec_for_step(&h, &t.state_features, t.dt_us)?;
-            let (logits, _) = self.logits_and_value(&h);
-            let probs = softmax_slice(&logits)?;
-            weighted_sum += probs[t.action_index] * util_f32;
-            weight_total += util_f32;
-        }
-        let micro_scale = f32::from(1000u16) * f32::from(1000u16);
-        let score = if weight_total > f32::from(0u8) {
-            (weighted_sum / weight_total) * micro_scale
-        } else {
-            f32::from(0u8)
-        };
-        Ok(score as u64)
+        let h_dim = self.cell.hidden_dim;
+        let in_dim = self.cell.input_dim;
+        let node_idx = realm_node_index(realm);
+        let mut u_buf = vec![f32::from(0u8); CROSS_REALM_NODE_COUNT * in_dim];
+        u_buf[node_idx * in_dim..(node_idx + 1) * in_dim].copy_from_slice(features);
+
+        let x: Tensor<DefaultBackend, 2> = Tensor::from_data(
+            Data::new(
+                prev_state_3xh.to_vec(),
+                Shape::new([CROSS_REALM_NODE_COUNT, h_dim]),
+            ),
+            device,
+        );
+        let u: Tensor<DefaultBackend, 2> = Tensor::from_data(
+            Data::new(u_buf, Shape::new([CROSS_REALM_NODE_COUNT, in_dim])),
+            device,
+        );
+        let next_all = self.cell.forward_step(&x, adj_3x3, &u, dt_us)?.into_data().value;
+        let active_h = next_all[node_idx * h_dim..(node_idx + 1) * h_dim].to_vec();
+        Ok((next_all, active_h))
     }
 
-    /// Perform one deterministic clipped-surrogate PPO update over a cross-realm `UCRS` episode,
-    /// strictly certified inside Layer 1's `SecondLaw` CBF.
+    /// Roll out the `3x3` cross-realm (`Matter <-> Information <-> Bridge`) continuous-time ODE
+    /// trajectory for `episode` once, strictly certified inside Layer 1's `SecondLaw` CBF (`P60`).
     ///
     /// # Errors
     /// Fails closed on unsafe CBF, empty episode, non-monotone `ucrs_seq`, `dt_us == 0`,
     /// dimension mismatch, or non-finite tensor input.
-    pub fn update_from_episode(
-        &mut self,
+    pub fn rollout_episode_trajectory(
+        &self,
         episode: &CrossRealmEpisode,
         cbf: &SecondLawCbfState,
-    ) -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
+    ) -> Result<CachedOdeTrajectory, LiquidPpoRefusal> {
         if !cbf.cbf_safe || !cbf.violations.is_empty() {
             let violations = if cbf.violations.is_empty() {
                 vec!["cbf_safe=false".to_string()]
@@ -634,15 +780,18 @@ impl LiquidPpoPolicy {
         if episode.transitions.is_empty() {
             return Err(LiquidPpoRefusal::EmptyEpisode);
         }
+        let fingerprint = episode_ode_fingerprint(&self.cell, episode);
+        let device = <DefaultBackend as Backend>::Device::default();
+        let adj_3x3 = cross_realm_adjacency_3x3::<DefaultBackend>(&device);
+        let mut state_3xh = vec![f32::from(0u8); CROSS_REALM_NODE_COUNT * self.cell.hidden_dim];
 
         let mut matter_count = 0usize;
         let mut information_count = 0usize;
         let mut bridge_count = 0usize;
         let mut utility_sum_q20: i128 = 0;
-        let mut trajectory: Vec<(Vec<f32>, usize, f32, f32)> =
+        let mut steps: Vec<(Vec<f32>, usize, f32, i128)> =
             Vec::with_capacity(episode.transitions.len());
 
-        let mut h = vec![f32::from(0u8); self.cell.hidden_dim];
         let mut prev_end_seq: Option<u64> = None;
         for t in &episode.transitions {
             if let Some(prev_end) = prev_end_seq {
@@ -686,20 +835,179 @@ impl LiquidPpoPolicy {
                     detail: "utility sum overflow".to_string(),
                 }
             })?;
-            let reward_f32 = (util.num() as f32) / (util.den() as f32);
-            h = self.hidden_vec_for_step(&h, &t.state_features, t.dt_us)?;
-            trajectory.push((h.clone(), t.action_index, t.old_log_prob, reward_f32));
+            let (next_state, active_h) = self.hidden_state_3x3_for_step(
+                &state_3xh,
+                &adj_3x3,
+                t.realm,
+                &t.state_features,
+                t.dt_us,
+                &device,
+            )?;
+            state_3xh = next_state;
+            steps.push((active_h, t.action_index, t.old_log_prob, util_q20));
+        }
+
+        Ok(CachedOdeTrajectory {
+            fingerprint,
+            matter_count,
+            information_count,
+            bridge_count,
+            utility_sum_q20,
+            steps,
+        })
+    }
+
+    fn logits_and_value(&self, h: &[f32]) -> (Vec<f32>, f32) {
+        let mut logits = Vec::with_capacity(self.num_actions);
+        for a in 0..self.num_actions {
+            let mut acc = f32::from(0u8);
+            for (j, &hj) in h.iter().enumerate() {
+                acc += self.policy_w[a * self.cell.hidden_dim + j] * hj;
+            }
+            logits.push(acc);
+        }
+        let mut val = f32::from(0u8);
+        for (j, &hj) in h.iter().enumerate() {
+            val += self.value_w[j] * hj;
+        }
+        (logits, val)
+    }
+
+    /// Evaluate the policy's action probability distribution for a single state feature vector.
+    ///
+    /// # Errors
+    /// Returns [`LiquidPpoRefusal`] on dimension mismatch or non-finite inputs.
+    pub fn action_probs(&self, features: &[f32], dt_us: u64) -> Result<Vec<f32>, LiquidPpoRefusal> {
+        let zero_h = vec![f32::from(0u8); self.cell.hidden_dim];
+        let h = self.hidden_vec_for_step(&zero_h, features, dt_us)?;
+        let (logits, _) = self.logits_and_value(&h);
+        softmax_slice(&logits)
+    }
+
+    /// Measure exact `Q20` (`2^20 = 1_048_576`) `i128` expected action-selection alignment over
+    /// a cached ODE trajectory strictly inside Layer 1's `SecondLaw` CBF (`P60`).
+    ///
+    /// # Errors
+    /// Returns [`LiquidPpoRefusal`] if `cbf` is unsafe, trajectory is empty, or arithmetic overflows.
+    pub fn episode_certified_alignment_q20_from_cached(
+        &self,
+        cached: &CachedOdeTrajectory,
+        cbf: &SecondLawCbfState,
+    ) -> Result<i128, LiquidPpoRefusal> {
+        if !cbf.cbf_safe || !cbf.violations.is_empty() {
+            let violations = if cbf.violations.is_empty() {
+                vec!["cbf_safe=false".to_string()]
+            } else {
+                cbf.violations.clone()
+            };
+            return Err(LiquidPpoRefusal::CbfUnsafe { violations });
+        }
+        if cached.steps.is_empty() {
+            return Err(LiquidPpoRefusal::EmptyEpisode);
+        }
+        let mut weighted_num: i128 = 0;
+        let mut weight_den: i128 = 0;
+        for (h_vec, action_idx, _old_log_prob, util_q20) in &cached.steps {
+            let (logits, _) = self.logits_and_value(h_vec);
+            let probs = softmax_slice(&logits)?;
+            let prob_q20 = quantize_unit_prob_q20(probs[*action_idx])?;
+            let term = prob_q20.checked_mul(*util_q20).ok_or_else(|| {
+                LiquidPpoRefusal::NonFiniteTensor {
+                    detail: "Q20 alignment numerator product overflow".to_string(),
+                }
+            })?;
+            weighted_num = weighted_num.checked_add(term).ok_or_else(|| {
+                LiquidPpoRefusal::NonFiniteTensor {
+                    detail: "Q20 alignment numerator sum overflow".to_string(),
+                }
+            })?;
+            weight_den = weight_den.checked_add(*util_q20).ok_or_else(|| {
+                LiquidPpoRefusal::NonFiniteTensor {
+                    detail: "Q20 alignment denominator overflow".to_string(),
+                }
+            })?;
+        }
+        if weight_den > 0 {
+            Ok(weighted_num / weight_den)
+        } else {
+            Ok(0)
+        }
+    }
+
+    /// Measure exact `Q20` (`2^20 = 1_048_576`) `i128` expected action-selection alignment over
+    /// `episode` strictly inside Layer 1's `SecondLaw` CBF, reusing the cached ODE trajectory
+    /// when `episode` matches the last rollout (`P60`).
+    ///
+    /// # Errors
+    /// Returns [`LiquidPpoRefusal`] if `cbf` is unsafe, episode is empty, or any transition is invalid.
+    pub fn episode_certified_alignment_q20(
+        &self,
+        episode: &CrossRealmEpisode,
+        cbf: &SecondLawCbfState,
+    ) -> Result<i128, LiquidPpoRefusal> {
+        let fp = episode_ode_fingerprint(&self.cell, episode);
+        if let Some(cached) = &self.cached_trajectory {
+            if cached.fingerprint == fp {
+                return self.episode_certified_alignment_q20_from_cached(cached, cbf);
+            }
+        }
+        let rolled = self.rollout_episode_trajectory(episode, cbf)?;
+        self.episode_certified_alignment_q20_from_cached(&rolled, cbf)
+    }
+
+    /// Measure the policy's expected action-selection probability on the episode's certified
+    /// transitions in micro-units (`0..=1_000_000`), derived directly from the exact `Q20` `i128`
+    /// readout [`Self::episode_certified_alignment_q20`].
+    ///
+    /// # Errors
+    /// Returns [`LiquidPpoRefusal`] if `cbf` is unsafe, episode is empty, or any transition is invalid.
+    pub fn episode_certified_alignment_micro(
+        &self,
+        episode: &CrossRealmEpisode,
+        cbf: &SecondLawCbfState,
+    ) -> Result<u64, LiquidPpoRefusal> {
+        let q20 = self.episode_certified_alignment_q20(episode, cbf)?;
+        if q20 <= 0 {
+            return Ok(0);
+        }
+        let micro = q20.saturating_mul(1_000_000) / UTILITY_LATTICE_Q20;
+        u64::try_from(micro).map_err(|_| LiquidPpoRefusal::NonFiniteTensor {
+            detail: "micro alignment conversion overflow".to_string(),
+        })
+    }
+
+    /// Perform one deterministic clipped-surrogate PPO update from a pre-rolled
+    /// [`CachedOdeTrajectory`] strictly inside Layer 1's `SecondLaw` CBF (`P60`).
+    ///
+    /// # Errors
+    /// Fails closed on unsafe CBF, empty trajectory, or non-finite logits/parameters.
+    pub fn update_from_cached_trajectory(
+        &mut self,
+        cached: &CachedOdeTrajectory,
+        cbf: &SecondLawCbfState,
+    ) -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
+        if !cbf.cbf_safe || !cbf.violations.is_empty() {
+            let violations = if cbf.violations.is_empty() {
+                vec!["cbf_safe=false".to_string()]
+            } else {
+                cbf.violations.clone()
+            };
+            return Err(LiquidPpoRefusal::CbfUnsafe { violations });
+        }
+        if cached.steps.is_empty() {
+            return Err(LiquidPpoRefusal::EmptyEpisode);
         }
 
         // Clipped-surrogate PPO policy + value gradient step (deterministic replay).
         let one_f32 = f32::from(1u8);
         let lo = one_f32 - self.clip_eps;
         let hi = one_f32 + self.clip_eps;
-        let inv_n = one_f32 / (trajectory.len() as f32);
+        let inv_n = one_f32 / (cached.steps.len() as f32);
         let mut grad_policy = vec![f32::from(0u8); self.policy_w.len()];
         let mut grad_value = vec![f32::from(0u8); self.value_w.len()];
 
-        for (h_vec, action_idx, old_log_prob, reward) in &trajectory {
+        for (h_vec, action_idx, old_log_prob, util_q20) in &cached.steps {
+            let reward = (*util_q20 as f32) / (UTILITY_LATTICE_Q20 as f32);
             let (logits, value_pred) = self.logits_and_value(h_vec);
             let probs = softmax_slice(&logits)?;
             let prob_a = probs[*action_idx];
@@ -707,11 +1015,7 @@ impl LiquidPpoPolicy {
             let safe_prob = if prob_a > eps_floor { prob_a } else { eps_floor };
             let log_prob = safe_prob.ln();
             let ratio = (log_prob - *old_log_prob).exp();
-            let advantage = *reward - value_pred;
-            // Clipped-surrogate PPO trust-region gradient:
-            // d/dtheta [min(r * A, clip(r, 1-eps, 1+eps) * A)] is `r * A * grad(log pi)` inside
-            // the unclipped region and strictly `0` when saturated (A >= 0 && r >= 1+eps, or
-            // A < 0 && r <= 1-eps).
+            let advantage = reward - value_pred;
             let saturated = (advantage >= f32::from(0u8) && ratio >= hi)
                 || (advantage < f32::from(0u8) && ratio <= lo);
             let eff_scale = if saturated {
@@ -740,7 +1044,7 @@ impl LiquidPpoPolicy {
             *w += self.learning_rate * *g;
         }
 
-        let count_i128 = i128::try_from(trajectory.len()).map_err(|_| {
+        let count_i128 = i128::try_from(cached.steps.len()).map_err(|_| {
             LiquidPpoRefusal::NonFiniteTensor {
                 detail: "episode length overflow".to_string(),
             }
@@ -750,20 +1054,49 @@ impl LiquidPpoPolicy {
                 detail: "mean utility denominator overflow".to_string(),
             }
         })?;
-        let mean_util = Rational::new(utility_sum_q20, mean_den).map_err(|_| {
+        let mean_util = Rational::new(cached.utility_sum_q20, mean_den).map_err(|_| {
             LiquidPpoRefusal::NonFiniteTensor {
                 detail: "mean utility rational construction failed".to_string(),
             }
         })?;
 
         Ok(LiquidPpoUpdateReceipt {
-            transitions_processed: trajectory.len(),
-            matter_count,
-            information_count,
-            bridge_count,
+            transitions_processed: cached.steps.len(),
+            matter_count: cached.matter_count,
+            information_count: cached.information_count,
+            bridge_count: cached.bridge_count,
             mean_certified_utility_num: mean_util.num(),
             mean_certified_utility_den: mean_util.den(),
             policy_checksum: deterministic_param_checksum(&self.policy_w, &self.value_w),
         })
+    }
+
+    /// Perform one deterministic clipped-surrogate PPO update over a cross-realm `UCRS` episode,
+    /// strictly certified inside Layer 1's `SecondLaw` CBF, reusing the cached `3x3` ODE
+    /// trajectory on repeated epochs over the same episode (`P49` + `P60`).
+    ///
+    /// # Errors
+    /// Fails closed on unsafe CBF, empty episode, non-monotone `ucrs_seq`, `dt_us == 0`,
+    /// dimension mismatch, or non-finite tensor input.
+    pub fn update_from_episode(
+        &mut self,
+        episode: &CrossRealmEpisode,
+        cbf: &SecondLawCbfState,
+    ) -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
+        let fp = episode_ode_fingerprint(&self.cell, episode);
+        let cache_hit = match &self.cached_trajectory {
+            Some(c) => c.fingerprint == fp,
+            None => false,
+        };
+        if cache_hit {
+            self.ode_cache_hits = self.ode_cache_hits.saturating_add(1);
+            if let Some(cached) = self.cached_trajectory.clone() {
+                return self.update_from_cached_trajectory(&cached, cbf);
+            }
+        }
+        let rolled = self.rollout_episode_trajectory(episode, cbf)?;
+        let receipt = self.update_from_cached_trajectory(&rolled, cbf)?;
+        self.cached_trajectory = Some(rolled);
+        Ok(receipt)
     }
 }

@@ -15,8 +15,9 @@ pub mod surface_lift;
 pub mod tensor;
 
 pub use liquid_ppo::{
-    CrossRealmEpisode, LiquidGraphCell, LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt,
-    RealmKind, SecondLawCbfState, UcrsCausalTransition,
+    cross_realm_adjacency_3x3, CachedOdeTrajectory, CrossRealmEpisode, LiquidGraphCell,
+    LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, RealmKind, SecondLawCbfState,
+    UcrsCausalTransition, CROSS_REALM_NODE_COUNT,
 };
 
 pub use golden_harness::{

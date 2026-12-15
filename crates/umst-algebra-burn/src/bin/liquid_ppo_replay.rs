@@ -6,8 +6,9 @@ use std::process::ExitCode;
 
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
 use umst_algebra_burn::{
-    active_backend_name, CrossRealmEpisode, DefaultBackend, LiquidPpoPolicy, LiquidPpoRefusal,
-    LiquidPpoUpdateReceipt, RealmKind, SecondLawCbfState, UcrsCausalTransition,
+    active_backend_name, cross_realm_adjacency_3x3, CachedOdeTrajectory, CrossRealmEpisode,
+    DefaultBackend, LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, RealmKind,
+    SecondLawCbfState, UcrsCausalTransition,
 };
 use umst_math::exact::Rational;
 
@@ -54,11 +55,15 @@ fn run_replay() -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
         Data::new(vec![one_f32, zero_f32], Shape::new([1, 2])),
         &device,
     );
+    let adj_3x3 = cross_realm_adjacency_3x3::<DefaultBackend>(&device);
+    let _ = adj_3x3.dims();
     let _ = policy
         .cell
         .forward_step_certified_on::<DefaultBackend>(&x, &adj, &u, 1_000, &cbf)?;
     let _ = active_backend_name::<DefaultBackend>();
-    policy.update_from_episode(&episode, &cbf)
+    let cached: CachedOdeTrajectory = policy.rollout_episode_trajectory(&episode, &cbf)?;
+    let _ = policy.episode_certified_alignment_q20_from_cached(&cached, &cbf)?;
+    policy.update_from_cached_trajectory(&cached, &cbf)
 }
 
 fn main() -> ExitCode {
