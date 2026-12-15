@@ -408,6 +408,18 @@ impl<R: PackagePowerReader> MeasuredPackageMeter<R> {
     }
 }
 
+/// Convert a non-zero wall-clock interval and power reading into joules.
+///
+/// When `elapsed.is_zero()`, the monotonic clock did not resolve the step; refusing with
+/// [`CombinatorRefuse::Unmeasured`] avoids misreporting clock-quantum underflow as a Landauer
+/// violation ([`CombinatorRefuse::MeasuredBelowFloor`]).
+fn elapsed_joules(watts: f64, elapsed: std::time::Duration) -> Result<f64, CombinatorRefuse> {
+    if elapsed.is_zero() {
+        return Err(CombinatorRefuse::Unmeasured);
+    }
+    Ok(watts * elapsed.as_secs_f64())
+}
+
 impl<R: PackagePowerReader> StepEnergyMeter for MeasuredPackageMeter<R> {
     fn measure<F, T>(&self, step: F) -> Result<(T, EnergySpent), CombinatorRefuse>
     where
@@ -416,7 +428,7 @@ impl<R: PackagePowerReader> StepEnergyMeter for MeasuredPackageMeter<R> {
         let watts = self.reader.package_power_watts()?;
         let t0 = std::time::Instant::now();
         let value = step()?;
-        let joules = watts.into_inner() * t0.elapsed().as_secs_f64();
+        let joules = elapsed_joules(watts.into_inner(), t0.elapsed())?;
         Ok((value, EnergySpent::from_finite_non_negative(joules)?))
     }
 }
@@ -446,7 +458,7 @@ impl StepEnergyMeter for BoundedPackageMeter {
     {
         let t0 = std::time::Instant::now();
         let value = step()?;
-        let joules = self.ceiling_watts.into_inner() * t0.elapsed().as_secs_f64();
+        let joules = elapsed_joules(self.ceiling_watts.into_inner(), t0.elapsed())?;
         Ok((
             value,
             EnergySpent::from_bounded_finite_non_negative(joules)?,
@@ -1149,8 +1161,21 @@ mod tests {
     #[test]
     fn bounded_package_meter_labels_spend_bounded_above() {
         let meter = BoundedPackageMeter::from_operator_ceiling_watts(42.0).expect("ceiling");
-        let (_v, spent) = meter.measure(|| Ok(1_i32)).expect("bounded measure");
+        let (_v, spent) = meter
+            .measure(|| {
+                std::thread::sleep(std::time::Duration::from_micros(10));
+                Ok(1_i32)
+            })
+            .expect("bounded measure");
         assert_eq!(spent.provenance(), EnergySpendProvenance::BoundedAbove);
+    }
+
+    #[test]
+    fn sub_tick_elapsed_returns_unmeasured_not_below_floor() {
+        assert_eq!(
+            elapsed_joules(42.0, std::time::Duration::ZERO),
+            Err(CombinatorRefuse::Unmeasured)
+        );
     }
 
     struct CountingMeter<'a> {
