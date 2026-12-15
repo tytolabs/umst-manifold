@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "umst-colab-worker"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Stateless PQ Level-5 ephemeral compute worker (ML-KEM-1024 + BLAKE3 + ML-DSA-65, zero network/SSH)"
+
+[[bin]]
+name = "umst-colab-worker"
+path = "src/main.rs"
+
+[lib]
+name = "umst_colab_worker"
+path = "src/lib.rs"
+
+[features]
+default = ["ndarray"]
+ndarray = ["umst-algebra-burn/ndarray"]
+gpu = ["umst-algebra-burn/gpu"]
+
+[dependencies]
+serde = { version = "1.0.217", features = ["derive"] }
+serde_json = "1.0.149"
+umst-algebra-burn = { path = "../umst-algebra-burn", features = ["ndarray"] }
+umst-math = { path = "../../umst-math" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

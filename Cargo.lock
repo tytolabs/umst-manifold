@@ -2713,6 +2713,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "umst-colab-worker"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "umst-algebra-burn",
+ "umst-math",
+]
+
+[[package]]
 name = "umst-constants"
 version = "0.1.0"
 

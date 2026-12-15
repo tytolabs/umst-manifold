@@ -1,13 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 # SPDX-License-Identifier: MIT
 [workspace]
-members = [".", "crates/umst-runtime", "crates/umst-algebra-burn", "umst-math", "umst-runtime-arena"]
+members = [".", "crates/umst-runtime", "crates/umst-algebra-burn", "crates/umst-colab-worker", "umst-math", "umst-runtime-arena"]
 # `crates/umst-manifold` facade template is NOT a member (duplicate package name until GitHub rename).
 resolver = "2"
 
 # Striatus dev loop: keep test code debuggable; compile Burn/ndarray deps at full speed.
 [profile.dev.package."*"]
 opt-level = 3
+
+# Release profile: fat LTO + single codegen unit + symbol stripping eliminate unreferenced
+# crate strings/symbols (P56 zero-leak sovereign worker binary hygiene).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
 
 [package]
 name = "umst-manifold"
