@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use umst_colab_worker::{
-    execute_encrypted_job_bytes, execute_encrypted_job_files, WorkerJobKind, WorkerJobPayload,
-    WorkerResultPayload,
+    execute_encrypted_batch_dir, execute_encrypted_job_bytes, execute_encrypted_job_files,
+    watch_encrypted_dir, WorkerJobKind, WorkerJobPayload, WorkerResultPayload,
 };
 use umst_math::pq_job_bundle::{
     pack_job_envelope, verify_and_unpack_result, PqKemKeypair, PqResultEnvelope, PqSignKeypair,
@@ -68,8 +68,11 @@ fn run_self_test() -> Result<(), String> {
     let res_payload: WorkerResultPayload =
         serde_json::from_slice(&unpacked.plaintext).map_err(|e| format!("decode: {e}"))?;
     println!(
-        "WORKER-OK\tdim={}\tresidual_micro={}\tbackend={}",
-        res_payload.dim_n, res_payload.residual_inf_micro, res_payload.backend_tag
+        "WORKER-OK\tdim={}\tresidual_micro={}\tsolve_us={}\tbackend={}",
+        res_payload.dim_n,
+        res_payload.residual_inf_micro,
+        res_payload.solve_us,
+        res_payload.backend_tag
     );
     Ok(())
 }
@@ -88,9 +91,16 @@ fn main() -> ExitCode {
 
     let mut in_path: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
+    let mut batch_in: Option<PathBuf> = None;
+    let mut batch_out: Option<PathBuf> = None;
+    let mut watch_in: Option<PathBuf> = None;
+    let mut watch_out: Option<PathBuf> = None;
     let mut worker_sk_path: Option<PathBuf> = None;
     let mut dispatcher_pk_path: Option<PathBuf> = None;
     let mut node0_pk_path: Option<PathBuf> = None;
+    let mut max_wall_secs: Option<u64> = None;
+    let mut poll_ms: u64 = 100;
+    let mut max_shards: Option<usize> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -101,6 +111,22 @@ fn main() -> ExitCode {
             }
             "--out" if i + 1 < args.len() => {
                 out_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--batch-in" if i + 1 < args.len() => {
+                batch_in = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--batch-out" if i + 1 < args.len() => {
+                batch_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--watch-in-dir" if i + 1 < args.len() => {
+                watch_in = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--watch-out-dir" if i + 1 < args.len() => {
+                watch_out = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--worker-kem-sk" if i + 1 < args.len() => {
@@ -115,6 +141,36 @@ fn main() -> ExitCode {
                 node0_pk_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--max-wall-secs" if i + 1 < args.len() => {
+                match args[i + 1].parse::<u64>() {
+                    Ok(v) => max_wall_secs = Some(v),
+                    Err(_) => {
+                        eprintln!("invalid --max-wall-secs value");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                i += 2;
+            }
+            "--poll-ms" if i + 1 < args.len() => {
+                match args[i + 1].parse::<u64>() {
+                    Ok(v) => poll_ms = v,
+                    Err(_) => {
+                        eprintln!("invalid --poll-ms value");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                i += 2;
+            }
+            "--max-shards" if i + 1 < args.len() => {
+                match args[i + 1].parse::<usize>() {
+                    Ok(v) => max_shards = Some(v),
+                    Err(_) => {
+                        eprintln!("invalid --max-shards value");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                i += 2;
+            }
             other => {
                 eprintln!("unknown argument: {other}");
                 return ExitCode::FAILURE;
@@ -122,18 +178,67 @@ fn main() -> ExitCode {
         }
     }
 
-    let (Some(in_p), Some(out_p), Some(w_sk), Some(d_pk), Some(n0_pk)) = (
-        in_path,
-        out_path,
-        worker_sk_path,
-        dispatcher_pk_path,
-        node0_pk_path,
-    ) else {
+    let (Some(w_sk), Some(d_pk), Some(n0_pk)) = (worker_sk_path, dispatcher_pk_path, node0_pk_path)
+    else {
         eprintln!(
-            "usage: umst-colab-worker --in <job.json> --out <result.json> --worker-kem-sk <sk> --dispatcher-sign-pk <pk> --node0-kem-pk <pk> | --self-test"
+            "usage: umst-colab-worker (--in <job> --out <res> | --batch-in <dir> --batch-out <dir> | --watch-in-dir <dir> --watch-out-dir <dir>) --worker-kem-sk <sk> --dispatcher-sign-pk <pk> --node0-kem-pk <pk> [--max-wall-secs <N>] | --self-test"
         );
         return ExitCode::FAILURE;
     };
+
+    if let (Some(b_in), Some(b_out)) = (batch_in, batch_out) {
+        return match execute_encrypted_batch_dir(&b_in, &b_out, &w_sk, &d_pk, &n0_pk, max_wall_secs)
+        {
+            Ok(s) => {
+                println!(
+                    "BATCH-OK\tshards={}\tsolve_us={}\telapsed_ms={}",
+                    s.shards_processed, s.total_solve_us, s.elapsed_ms
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("worker batch refused: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if let (Some(w_in), Some(w_out)) = (watch_in, watch_out) {
+        return match watch_encrypted_dir(
+            &w_in,
+            &w_out,
+            &w_sk,
+            &d_pk,
+            &n0_pk,
+            max_wall_secs,
+            poll_ms,
+            max_shards,
+        ) {
+            Ok(s) => {
+                println!(
+                    "WATCH-OK\tshards={}\tsolve_us={}\telapsed_ms={}",
+                    s.shards_processed, s.total_solve_us, s.elapsed_ms
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("worker watch refused: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let (Some(in_p), Some(out_p)) = (in_path, out_path) else {
+        eprintln!("missing --in/--out, --batch-in/--batch-out, or --watch-in-dir/--watch-out-dir");
+        return ExitCode::FAILURE;
+    };
+
+    if let Some(limit) = max_wall_secs {
+        if limit == 0 {
+            eprintln!("worker refused job: wall-clock CU budget exceeded (0s >= 0s)");
+            return ExitCode::FAILURE;
+        }
+    }
 
     match execute_encrypted_job_files(&in_p, &out_p, &w_sk, &d_pk, &n0_pk) {
         Ok(()) => ExitCode::SUCCESS,

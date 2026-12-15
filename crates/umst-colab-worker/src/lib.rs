@@ -15,11 +15,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::hint::black_box;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{compiler_fence, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
@@ -78,8 +81,22 @@ pub struct WorkerResultPayload {
     pub next_state: Vec<f32>,
     /// Measured relative infinity-norm residual scaled by `1_000_000`.
     pub residual_inf_micro: u64,
+    /// Opaque numeric solve wall time in microseconds (`P56b` HAL `DeviceProbe`).
+    #[serde(default)]
+    pub solve_us: u64,
     /// Backend tag (`0 = NdArray`, `1 = Wgpu`).
     pub backend_tag: u8,
+}
+
+/// Summary returned by multi-shard batch or watch-loop execution (`P56b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchExecutionSummary {
+    /// Number of encrypted shards successfully processed.
+    pub shards_processed: usize,
+    /// Cumulative kernel solve time across processed shards in microseconds.
+    pub total_solve_us: u64,
+    /// Wall-clock duration of the batch/watch run in milliseconds.
+    pub elapsed_ms: u64,
 }
 
 /// Typed fail-closed error for [`execute_encrypted_job_bytes`] and numerical kernels.
@@ -105,6 +122,13 @@ pub enum WorkerError {
         /// Relative infinity-norm residual scaled by `1_000_000`.
         residual_micro: u64,
     },
+    /// Hard CU wall-clock cap exceeded (`--max-wall-secs`, `P56b`).
+    WallClockBudgetExceeded {
+        /// Elapsed wall-clock seconds when the cap tripped.
+        elapsed_secs: u64,
+        /// Configured maximum wall-clock seconds.
+        max_wall_secs: u64,
+    },
     /// File I/O or key file decoding error.
     Io(String),
 }
@@ -121,6 +145,13 @@ impl fmt::Display for WorkerError {
             Self::ResidualExceeded { residual_micro } => {
                 write!(f, "relative residual exceeded tolerance ({residual_micro}e-6)")
             }
+            Self::WallClockBudgetExceeded {
+                elapsed_secs,
+                max_wall_secs,
+            } => write!(
+                f,
+                "wall-clock CU budget exceeded ({elapsed_secs}s >= {max_wall_secs}s)"
+            ),
             Self::Io(msg) => write!(f, "worker I/O error: {msg}"),
         }
     }
@@ -335,8 +366,32 @@ pub fn run_liquid_graph_step(
     Ok(next.into_data().value)
 }
 
+fn active_backend_tag() -> u8 {
+    #[cfg(feature = "gpu")]
+    {
+        1
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
+        0
+    }
+}
+
+fn check_wall_budget(started: Instant, max_wall_secs: Option<u64>) -> Result<(), WorkerError> {
+    if let Some(limit) = max_wall_secs {
+        let elapsed_secs = started.elapsed().as_secs();
+        if limit == 0 || elapsed_secs >= limit {
+            return Err(WorkerError::WallClockBudgetExceeded {
+                elapsed_secs,
+                max_wall_secs: limit,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Execute an end-to-end encrypted PQ Level-5 job wire buffer in RAM and return the signed,
-/// encrypted PQ Level-5 result wire buffer.
+/// encrypted PQ Level-5 result wire buffer with opaque HAL `DeviceProbe` timing (`solve_us`).
 ///
 /// # Errors
 ///
@@ -353,6 +408,8 @@ pub fn execute_encrypted_job_bytes(
         .map_err(|e| WorkerError::PayloadEncoding(format!("parse job payload: {e}")))?;
 
     let n = payload.dim_n as usize;
+    let backend_tag = active_backend_tag();
+    let solve_start = Instant::now();
     let result_payload = match payload.kind {
         WorkerJobKind::BlindedDenseLinear => {
             let (solution, residual_inf_micro) = solve_blinded_dense_linear(
@@ -362,13 +419,15 @@ pub fn execute_encrypted_job_bytes(
                 payload.max_residual_tol_num,
                 payload.max_residual_tol_den,
             )?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
             WorkerResultPayload {
                 kind: WorkerJobKind::BlindedDenseLinear,
                 dim_n: payload.dim_n,
                 solution,
                 next_state: Vec::new(),
                 residual_inf_micro,
-                backend_tag: 0,
+                solve_us,
+                backend_tag,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -381,13 +440,15 @@ pub fn execute_encrypted_job_bytes(
                 &payload.input_rows,
                 payload.dt_us,
             )?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
             WorkerResultPayload {
                 kind: WorkerJobKind::LiquidGraphStep,
                 dim_n: payload.dim_n,
                 solution: Vec::new(),
                 next_state,
                 residual_inf_micro: 0,
-                backend_tag: 0,
+                solve_us,
+                backend_tag,
             }
         }
     };
@@ -402,6 +463,170 @@ pub fn execute_encrypted_job_bytes(
         node0_kem_pk,
     )?;
     Ok(result_env.to_json_bytes()?)
+}
+
+fn is_shard_filename(path: &Path) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("json") | Some("pqb") => true,
+        _ => false,
+    }
+}
+
+fn sorted_shard_files(dir: &Path) -> Result<Vec<PathBuf>, WorkerError> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| WorkerError::Io(format!("read shard dir {}: {e}", dir.display())))?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| WorkerError::Io(format!("dir entry: {e}")))?;
+        let p = entry.path();
+        if p.is_file() && is_shard_filename(&p) {
+            files.push(p);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn output_path_for_shard(out_dir: &Path, shard_path: &Path) -> PathBuf {
+    let stem = match shard_path.file_stem().and_then(|s| s.to_str()) {
+        Some(s) => s,
+        None => "shard",
+    };
+    out_dir.join(format!("{stem}.result.json"))
+}
+
+/// Process a directory of sequential encrypted `PQJobBundle` shards (`--batch-in` / `--batch-out`)
+/// with per-shard RAM key scrubbing and fail-closed hard wall-clock budget enforcement (`P56b`).
+///
+/// # Errors
+///
+/// Fails closed if `max_wall_secs` is exceeded or any shard fails crypto/numerical checks.
+pub fn execute_encrypted_batch_dir(
+    batch_in: &Path,
+    batch_out: &Path,
+    worker_kem_sk_path: &Path,
+    dispatcher_sign_pk_path: &Path,
+    node0_kem_pk_path: &Path,
+    max_wall_secs: Option<u64>,
+) -> Result<BatchExecutionSummary, WorkerError> {
+    let started = Instant::now();
+    check_wall_budget(started, max_wall_secs)?;
+    fs::create_dir_all(batch_out)
+        .map_err(|e| WorkerError::Io(format!("create batch_out {}: {e}", batch_out.display())))?;
+
+    let shards = sorted_shard_files(batch_in)?;
+    let mut processed = 0usize;
+    let mut total_solve_us = 0u64;
+
+    for shard in shards {
+        check_wall_budget(started, max_wall_secs)?;
+        let out_file = output_path_for_shard(batch_out, &shard);
+        let t0 = Instant::now();
+        execute_encrypted_job_files(
+            &shard,
+            &out_file,
+            worker_kem_sk_path,
+            dispatcher_sign_pk_path,
+            node0_kem_pk_path,
+        )?;
+        let shard_us = u64::try_from(t0.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+        total_solve_us = total_solve_us.saturating_add(shard_us);
+        processed += 1;
+        check_wall_budget(started, max_wall_secs)?;
+    }
+
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).map_or(u64::MAX, |v| v);
+    Ok(BatchExecutionSummary {
+        shards_processed: processed,
+        total_solve_us,
+        elapsed_ms,
+    })
+}
+
+/// Watch a ciphertext input directory (`--watch-in-dir` / `--watch-out-dir`) and execute incoming
+/// encrypted `PQJobBundle` shards with per-shard RAM key scrubbing and fail-closed wall-clock cap (`P56b`).
+///
+/// Exits cleanly once `max_shards` (if specified) have been processed, or fails closed with
+/// [`WorkerError::WallClockBudgetExceeded`] when `max_wall_secs` elapses.
+///
+/// # Errors
+///
+/// Fails closed on wall-clock overrun, I/O error, or shard cryptographic/numerical refusal.
+pub fn watch_encrypted_dir(
+    watch_in: &Path,
+    watch_out: &Path,
+    worker_kem_sk_path: &Path,
+    dispatcher_sign_pk_path: &Path,
+    node0_kem_pk_path: &Path,
+    max_wall_secs: Option<u64>,
+    poll_ms: u64,
+    max_shards: Option<usize>,
+) -> Result<BatchExecutionSummary, WorkerError> {
+    let started = Instant::now();
+    check_wall_budget(started, max_wall_secs)?;
+    fs::create_dir_all(watch_out)
+        .map_err(|e| WorkerError::Io(format!("create watch_out {}: {e}", watch_out.display())))?;
+
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut processed = 0usize;
+    let mut total_solve_us = 0u64;
+    let sleep_dur = Duration::from_millis(if poll_ms == 0 { 50 } else { poll_ms });
+
+    loop {
+        if let Some(limit) = max_shards {
+            if processed >= limit {
+                break;
+            }
+        }
+        check_wall_budget(started, max_wall_secs)?;
+
+        let mut did_work = false;
+        for shard in sorted_shard_files(watch_in)? {
+            if seen.contains(&shard) {
+                continue;
+            }
+            let out_file = output_path_for_shard(watch_out, &shard);
+            if out_file.exists() {
+                seen.insert(shard);
+                continue;
+            }
+            check_wall_budget(started, max_wall_secs)?;
+            let t0 = Instant::now();
+            execute_encrypted_job_files(
+                &shard,
+                &out_file,
+                worker_kem_sk_path,
+                dispatcher_sign_pk_path,
+                node0_kem_pk_path,
+            )?;
+            let shard_us = u64::try_from(t0.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            total_solve_us = total_solve_us.saturating_add(shard_us);
+            seen.insert(shard);
+            processed += 1;
+            did_work = true;
+            if let Some(limit) = max_shards {
+                if processed >= limit {
+                    break;
+                }
+            }
+        }
+
+        if let Some(limit) = max_shards {
+            if processed >= limit {
+                break;
+            }
+        }
+        if !did_work {
+            thread::sleep(sleep_dur);
+        }
+    }
+
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).map_or(u64::MAX, |v| v);
+    Ok(BatchExecutionSummary {
+        shards_processed: processed,
+        total_solve_us,
+        elapsed_ms,
+    })
 }
 
 /// Read an encrypted job envelope and key files (e.g. from `/dev/shm`), execute the blinded
