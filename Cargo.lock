@@ -2798,7 +2798,6 @@ dependencies = [
  "subtle",
  "thiserror 1.0.69",
  "umst-constants",
- "umst-layout-codegen",
 ]
 
 [[package]]

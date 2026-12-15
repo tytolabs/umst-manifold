@@ -4,10 +4,10 @@
 
 use quickcheck::quickcheck;
 use serde_json::Value;
-use umst_layout_codegen::parse_scalar_layout_lock;
 use umst_math::catalog_functor::{
     composed_digest_guard_holds, composed_digest_guard_idempotent, expected_scalar_channel_count,
-    is_preview_fiber_role, runtime_scalar_channel_count, MANIFOLD_RUNTIME_FIBER_ID,
+    is_preview_fiber_role, parse_scalar_layout_lock, runtime_scalar_channel_count,
+    MANIFOLD_RUNTIME_FIBER_ID,
 };
 
 fn workspace_root() -> std::path::PathBuf {

@@ -3,8 +3,9 @@
 //! Root re-export witness — delegates to `umst-math::catalog_functor` + fixture locks.
 
 use serde_json::Value;
-use umst_layout_codegen::parse_scalar_layout_lock;
-use umst_math::catalog_functor::{composed_digest_guard_holds, expected_scalar_channel_count};
+use umst_math::catalog_functor::{
+    composed_digest_guard_holds, expected_scalar_channel_count, parse_scalar_layout_lock,
+};
 
 #[test]
 fn catalog_functor_fixture_lock_passes_composed_digest_guard() {
