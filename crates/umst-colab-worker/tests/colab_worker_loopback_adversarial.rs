@@ -30,6 +30,9 @@ fn sample_linear_payload() -> WorkerJobPayload {
         dt_us: 0,
         max_residual_tol_num: 1,
         max_residual_tol_den: 1_000_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
     }
 }
 
@@ -85,6 +88,9 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         dt_us: 10_000,
         max_residual_tol_num: 1,
         max_residual_tol_den: 1_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
     };
     let liq_env = pack_job_envelope(
         11,
@@ -131,8 +137,9 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
     execute_encrypted_job_files(&in_p, &out_p, &w_sk, &d_pk, &n0_pk).expect("file exec");
     let out_wire = fs::read(&out_p).expect("read out");
     let out_env = PqResultEnvelope::from_json_bytes(&out_wire).expect("parse out");
-    let out_unpacked = verify_and_unpack_result(&out_env, &expected_bundle_sha, node0_kem.secret_key())
-        .expect("verify out");
+    let out_unpacked =
+        verify_and_unpack_result(&out_env, &expected_bundle_sha, node0_kem.secret_key())
+            .expect("verify out");
     let out_res: WorkerResultPayload =
         serde_json::from_slice(&out_unpacked.plaintext).expect("decode out res");
     assert_eq!(out_res.kind, res.kind);
@@ -237,6 +244,9 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         dt_us: 0,
         max_residual_tol_num: 1,
         max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
     };
     let sing_env = pack_job_envelope(
         23,
@@ -332,7 +342,10 @@ fn p56b_hal_probe_batch_dir_wall_cap_and_watch_dir_streaming() {
     .expect_err("0s wall-clock cap must fail closed");
     assert!(matches!(
         err_cap,
-        WorkerError::WallClockBudgetExceeded { max_wall_secs: 0, .. }
+        WorkerError::WallClockBudgetExceeded {
+            max_wall_secs: 0,
+            ..
+        }
     ));
 
     // 3. Ciphertext-only watch loop processes 2 streaming shards and exits at max_shards = Some(2).
@@ -367,4 +380,98 @@ fn p56b_hal_probe_batch_dir_wall_cap_and_watch_dir_streaming() {
     assert!(watch_out.join("stream_2.result.json").exists());
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
+    let node0_kem = PqKemKeypair::generate();
+    let worker_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+
+    // 1. Multi-epoch 3x3 Matter <-> Info <-> Bridge rollout over anonymized dimensionless quads.
+    let ppo_payload = WorkerJobPayload {
+        kind: WorkerJobKind::LiquidGraphStep,
+        dim_n: 3,
+        matrix_row_major: vec![0.0, 0.25, 0.25, 0.25, 0.0, 0.25, 0.25, 0.25, 0.0],
+        rhs: Vec::new(),
+        state_rows: vec![0.25; 3 * 8],
+        input_rows: vec![0.5; 3 * 4],
+        input_dim: 4,
+        hidden_dim: 8,
+        dt_us: 10_000,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000,
+        epochs: Some(12),
+        lr_q20: 104_858,
+        trajectory_quads: vec![
+            [1_000, 0, 1_048_576, 131_072],
+            [5_000, 1, 943_718, 65_536],
+            [25_000, 2, 1_048_576, 262_144],
+        ],
+    };
+    let env = pack_job_envelope(
+        40,
+        "p56c-deep-ppo-01",
+        &serde_json::to_vec(&ppo_payload).expect("encode p56c"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack p56c");
+    let expected_sha = env.bundle_sha256();
+    let res_wire = execute_encrypted_job_bytes(
+        &env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("exec p56c");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("parse res");
+    let unpacked = verify_and_unpack_result(&res_env, &expected_sha, node0_kem.secret_key())
+        .expect("verify p56c");
+    let res: WorkerResultPayload =
+        serde_json::from_slice(&unpacked.plaintext).expect("decode p56c");
+    assert_eq!(res.epochs_completed, 12);
+    assert!(res.cbf_safe);
+    assert_eq!(res.next_state.len(), 24);
+    assert!(res.next_state.iter().all(|v| v.is_finite()));
+    // Exact mean of (1048576-131072, 943718-65536, 1048576-262144) = (917504+878182+786432)/3 = 860706
+    assert_eq!(res.mean_certified_utility_q20, 860_706);
+
+    // 2. Backwards-compatible legacy JSON (omitting epochs/lr_q20/trajectory_quads) defaults to None (-> 1).
+    let legacy_json = r#"{
+        "kind":"liquid_graph_step","dim_n":2,"matrix_row_major":[0.0,1.0,1.0,0.0],
+        "rhs":[],"state_rows":[0.1,0.1,0.1,0.1],"input_rows":[0.2,0.2],
+        "input_dim":1,"hidden_dim":2,"dt_us":1000,
+        "max_residual_tol_num":1,"max_residual_tol_den":1000
+    }"#;
+    let legacy: WorkerJobPayload = serde_json::from_str(legacy_json).expect("legacy json");
+    assert_eq!(legacy.epochs, None);
+    assert_eq!(legacy.lr_q20, 0);
+    assert!(legacy.trajectory_quads.is_empty());
+
+    // 3. epochs == Some(0) and epochs > Some(2_000_000) must fail closed.
+    for bad_epochs in [0u32, 2_000_001] {
+        let mut bad = ppo_payload.clone();
+        bad.epochs = Some(bad_epochs);
+        let bad_env = pack_job_envelope(
+            41,
+            "p56c-bad-epochs",
+            &serde_json::to_vec(&bad).expect("encode bad"),
+            worker_kem.public_key(),
+            dispatcher_sign.secret_key(),
+        )
+        .expect("pack bad");
+        let err = execute_encrypted_job_bytes(
+            &bad_env.to_json_bytes().expect("wire"),
+            worker_kem.secret_key(),
+            dispatcher_sign.public_key(),
+            node0_kem.public_key(),
+        )
+        .expect_err("invalid epochs must fail closed");
+        assert!(matches!(
+            err,
+            WorkerError::InvalidEpochCount { epochs, max_epochs }
+            if epochs == bad_epochs && max_epochs == 2_000_000
+        ));
+    }
 }

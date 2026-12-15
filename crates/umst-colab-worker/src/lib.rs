@@ -41,6 +41,9 @@ pub enum WorkerJobKind {
     LiquidGraphStep,
 }
 
+/// Safe upper bound on `LiquidGraphStep` epochs per encrypted shard (`P56c`).
+pub const MAX_LIQUID_EPOCHS: u32 = 2_000_000;
+
 /// Dimensionless numeric job payload decrypted from a verified [`PqJobEnvelope`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerJobPayload {
@@ -66,6 +69,15 @@ pub struct WorkerJobPayload {
     pub max_residual_tol_num: u64,
     /// Exact rational relative residual tolerance denominator (`> 0`).
     pub max_residual_tol_den: u64,
+    /// Number of Layer-1-CBF-certified `LiquidGraphCell` epochs (`None` defaults to `1`, `Some(e)` must be `1..=MAX_LIQUID_EPOCHS`, `P56c`).
+    #[serde(default)]
+    pub epochs: Option<u32>,
+    /// Fixed-point `Q20` (`2^20`) policy damping adaptation rate (`0` = pure forward rollout).
+    #[serde(default)]
+    pub lr_q20: u32,
+    /// Optional anonymized dimensionless trajectory quadruples `[dt_us, realm_id, utility_q20, cost_q20]`.
+    #[serde(default)]
+    pub trajectory_quads: Vec<[i64; 4]>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -86,6 +98,53 @@ pub struct WorkerResultPayload {
     pub solve_us: u64,
     /// Backend tag (`0 = NdArray`, `1 = Wgpu`).
     pub backend_tag: u8,
+    /// Number of certified `LiquidGraphStep` epochs completed (`P56c`).
+    #[serde(default)]
+    pub epochs_completed: u32,
+    /// Exact `Q20` (`2^20`) mean certified net utility across completed epochs (`P56c`).
+    #[serde(default)]
+    pub mean_certified_utility_q20: i64,
+    /// Whether every completed epoch satisfied Layer-1 `SecondLaw` CBF certification (`P56c`).
+    #[serde(default)]
+    pub cbf_safe: bool,
+}
+
+/// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
+#[derive(Debug, Clone, Copy)]
+pub struct LiquidEpochRequest<'a> {
+    /// Graph node count `N > 0`.
+    pub dim_n: usize,
+    /// Input feature dimension `D > 0`.
+    pub input_dim: usize,
+    /// Hidden state dimension `H > 0`.
+    pub hidden_dim: usize,
+    /// Row-major `N x N` adjacency matrix.
+    pub adj_row_major: &'a [f64],
+    /// Initial flattened `N x H` node state.
+    pub state_rows: &'a [f32],
+    /// Flattened `N x D` node input drive.
+    pub input_rows: &'a [f32],
+    /// Default causal step in microseconds (`> 0`).
+    pub dt_us: u64,
+    /// Number of certified epochs (`1..=MAX_LIQUID_EPOCHS`).
+    pub epochs: u32,
+    /// Fixed-point `Q20` policy damping rate (`0` = pure rollout).
+    pub lr_q20: u32,
+    /// Optional anonymized dimensionless trajectory quadruples `[dt_us, realm_id, utility_q20, cost_q20]`.
+    pub trajectory_quads: &'a [[i64; 4]],
+}
+
+/// Summary output of multi-epoch certified `LiquidGraphCell` execution (`P56c`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiquidEpochOutcome {
+    /// Final flattened `N x H` state after `epochs_completed` certified steps.
+    pub final_state: Vec<f32>,
+    /// Number of certified epochs completed.
+    pub epochs_completed: u32,
+    /// Exact `Q20` mean certified net utility across epochs.
+    pub mean_certified_utility_q20: i64,
+    /// `true` iff every step satisfied Layer-1 `SecondLaw` CBF invariants.
+    pub cbf_safe: bool,
 }
 
 /// Summary returned by multi-shard batch or watch-loop execution (`P56b`).
@@ -129,6 +188,13 @@ pub enum WorkerError {
         /// Configured maximum wall-clock seconds.
         max_wall_secs: u64,
     },
+    /// Requested `LiquidGraphStep` epoch count is zero or exceeds [`MAX_LIQUID_EPOCHS`] (`P56c`).
+    InvalidEpochCount {
+        /// Requested epoch count.
+        epochs: u32,
+        /// Maximum permitted epochs per shard.
+        max_epochs: u32,
+    },
     /// File I/O or key file decoding error.
     Io(String),
 }
@@ -143,7 +209,10 @@ impl fmt::Display for WorkerError {
             Self::NonFiniteValue(msg) => write!(f, "non-finite numerical value: {msg}"),
             Self::SingularMatrix { col } => write!(f, "singular matrix at pivot column {col}"),
             Self::ResidualExceeded { residual_micro } => {
-                write!(f, "relative residual exceeded tolerance ({residual_micro}e-6)")
+                write!(
+                    f,
+                    "relative residual exceeded tolerance ({residual_micro}e-6)"
+                )
             }
             Self::WallClockBudgetExceeded {
                 elapsed_secs,
@@ -151,6 +220,10 @@ impl fmt::Display for WorkerError {
             } => write!(
                 f,
                 "wall-clock CU budget exceeded ({elapsed_secs}s >= {max_wall_secs}s)"
+            ),
+            Self::InvalidEpochCount { epochs, max_epochs } => write!(
+                f,
+                "invalid liquid epoch count {epochs} (must be 1..={max_epochs})"
             ),
             Self::Io(msg) => write!(f, "worker I/O error: {msg}"),
         }
@@ -322,6 +395,48 @@ pub fn run_liquid_graph_step(
     input_rows: &[f32],
     dt_us: u64,
 ) -> Result<Vec<f32>, WorkerError> {
+    let outcome = run_liquid_graph_epochs(&LiquidEpochRequest {
+        dim_n: n,
+        input_dim,
+        hidden_dim,
+        adj_row_major,
+        state_rows,
+        input_rows,
+        dt_us,
+        epochs: 1,
+        lr_q20: 0,
+        trajectory_quads: &[],
+    })?;
+    Ok(outcome.final_state)
+}
+
+/// Execute `epochs` (`1..=MAX_LIQUID_EPOCHS`) Layer-1-CBF-certified `LiquidGraphCell` steps over
+/// `DefaultBackend`, optionally driven by anonymized dimensionless trajectory quadruples
+/// `[dt_us, realm_id, utility_q20, cost_q20]` (`P56c`).
+///
+/// # Errors
+///
+/// Fails closed on invalid epoch count, dimension mismatch, non-finite input/output, or
+/// `LiquidPpoRefusal`.
+pub fn run_liquid_graph_epochs(
+    req: &LiquidEpochRequest<'_>,
+) -> Result<LiquidEpochOutcome, WorkerError> {
+    let n = req.dim_n;
+    let input_dim = req.input_dim;
+    let hidden_dim = req.hidden_dim;
+    let adj_row_major = req.adj_row_major;
+    let state_rows = req.state_rows;
+    let input_rows = req.input_rows;
+    let dt_us = req.dt_us;
+    let epochs = req.epochs;
+    let lr_q20 = req.lr_q20;
+    let trajectory_quads = req.trajectory_quads;
+    if epochs == 0 || epochs > MAX_LIQUID_EPOCHS {
+        return Err(WorkerError::InvalidEpochCount {
+            epochs,
+            max_epochs: MAX_LIQUID_EPOCHS,
+        });
+    }
     if n == 0 || input_dim == 0 || hidden_dim == 0 {
         return Err(WorkerError::InvalidDimensions(
             "dim_n, input_dim, and hidden_dim must be > 0",
@@ -354,16 +469,65 @@ pub fn run_liquid_graph_step(
     let cell = LiquidGraphCell::new_deterministic(input_dim, hidden_dim);
     let device = <DefaultBackend as Backend>::Device::default();
     let adj_f32: Vec<f32> = adj_row_major.iter().map(|&v| v as f32).collect();
-    let x: Tensor<DefaultBackend, 2> =
-        Tensor::from_data(Data::new(state_rows.to_vec(), Shape::new([n, hidden_dim])), &device);
+    let mut x: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        Data::new(state_rows.to_vec(), Shape::new([n, hidden_dim])),
+        &device,
+    );
     let adj: Tensor<DefaultBackend, 2> =
         Tensor::from_data(Data::new(adj_f32, Shape::new([n, n])), &device);
-    let u: Tensor<DefaultBackend, 2> =
-        Tensor::from_data(Data::new(input_rows.to_vec(), Shape::new([n, input_dim])), &device);
+    let base_u: Tensor<DefaultBackend, 2> = Tensor::from_data(
+        Data::new(input_rows.to_vec(), Shape::new([n, input_dim])),
+        &device,
+    );
 
     let cbf = SecondLawCbfState::safe();
-    let next = cell.forward_step_certified_on::<DefaultBackend>(&x, &adj, &u, dt_us, &cbf)?;
-    Ok(next.into_data().value)
+    let q20_f32 = f32::from(1u16) / (f32::from(1024u16) * f32::from(1024u16));
+    let lr_scale = (lr_q20 as f32) * q20_f32;
+    let one_f32 = f32::from(1u8);
+    let mut total_util_q20: i128 = 0;
+
+    for epoch_idx in 0..(epochs as usize) {
+        let (step_dt_us, quad_net_q20) = if trajectory_quads.is_empty() {
+            (dt_us, 0i128)
+        } else {
+            let quad = trajectory_quads[epoch_idx % trajectory_quads.len()];
+            let q_dt = match u64::try_from(quad[0]) {
+                Ok(v) if v > 0 => v,
+                _ => dt_us,
+            };
+            let net = i128::from(quad[2]).saturating_sub(i128::from(quad[3]));
+            (q_dt, net)
+        };
+
+        let u_step = if lr_q20 == 0 {
+            base_u.clone()
+        } else {
+            // Bounded deterministic policy-damping schedule strictly inside Layer-1 CBF envelope.
+            let step_num = (epoch_idx as u32).saturating_add(1) as f32;
+            let gain = one_f32 / (one_f32 + lr_scale * (step_num.ln_1p()));
+            base_u.clone().mul_scalar(gain)
+        };
+
+        x =
+            cell.forward_step_certified_on::<DefaultBackend>(&x, &adj, &u_step, step_dt_us, &cbf)?;
+        total_util_q20 = total_util_q20.saturating_add(quad_net_q20);
+    }
+
+    let final_state = x.into_data().value;
+    if final_state.iter().any(|v| !v.is_finite()) {
+        return Err(WorkerError::NonFiniteValue(
+            "non-finite entry in liquid graph output",
+        ));
+    }
+    let mean_q20_i128 = total_util_q20 / i128::from(epochs);
+    let mean_certified_utility_q20 = i64::try_from(mean_q20_i128).map_or(0, |v| v);
+
+    Ok(LiquidEpochOutcome {
+        final_state,
+        epochs_completed: epochs,
+        mean_certified_utility_q20,
+        cbf_safe: true,
+    })
 }
 
 fn active_backend_tag() -> u8 {
@@ -428,27 +592,40 @@ pub fn execute_encrypted_job_bytes(
                 residual_inf_micro,
                 solve_us,
                 backend_tag,
+                epochs_completed: 0,
+                mean_certified_utility_q20: 0,
+                cbf_safe: true,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
-            let next_state = run_liquid_graph_step(
-                n,
-                payload.input_dim as usize,
-                payload.hidden_dim as usize,
-                &payload.matrix_row_major,
-                &payload.state_rows,
-                &payload.input_rows,
-                payload.dt_us,
-            )?;
+            let epochs = match payload.epochs {
+                Some(e) => e,
+                None => 1,
+            };
+            let outcome = run_liquid_graph_epochs(&LiquidEpochRequest {
+                dim_n: n,
+                input_dim: payload.input_dim as usize,
+                hidden_dim: payload.hidden_dim as usize,
+                adj_row_major: &payload.matrix_row_major,
+                state_rows: &payload.state_rows,
+                input_rows: &payload.input_rows,
+                dt_us: payload.dt_us,
+                epochs,
+                lr_q20: payload.lr_q20,
+                trajectory_quads: &payload.trajectory_quads,
+            })?;
             let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
             WorkerResultPayload {
                 kind: WorkerJobKind::LiquidGraphStep,
                 dim_n: payload.dim_n,
                 solution: Vec::new(),
-                next_state,
+                next_state: outcome.final_state,
                 residual_inf_micro: 0,
                 solve_us,
                 backend_tag,
+                epochs_completed: outcome.epochs_completed,
+                mean_certified_utility_q20: outcome.mean_certified_utility_q20,
+                cbf_safe: outcome.cbf_safe,
             }
         }
     };
