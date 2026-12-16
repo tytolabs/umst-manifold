@@ -49,6 +49,7 @@ fn sample_linear_payload() -> WorkerJobPayload {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     }
 }
 
@@ -121,6 +122,7 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
     let liq_env = pack_job_envelope(
         11,
@@ -291,6 +293,7 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
     let sing_env = pack_job_envelope(
         23,
@@ -473,6 +476,7 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
     let env = pack_job_envelope(
         40,
@@ -587,6 +591,7 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -736,6 +741,7 @@ fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -903,6 +909,7 @@ fn batched_liquid_ppo_train_executes_on_active_backend_and_computes_loss() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1058,6 +1065,7 @@ fn design_pareto_batch_evaluates_3_modes_nprm_cor_and_falsification() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1134,6 +1142,7 @@ fn p77a_autodiff_eikonal_multi_epoch_training_reduces_loss() {
         eikonal_weight_micro: Some(100_000),
         tesdf_modal_spec: None,
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1252,6 +1261,7 @@ fn p78a_tesdf_modal_batch_vectorized_gpu_and_eikonal() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: Some(spec),
         shell_impact_spec: None,
+        coupled_form_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1390,6 +1400,7 @@ fn p78d_shell_impact_adjoint_batch_wlf_cbf_and_grad_norm() {
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
         shell_impact_spec: Some(spec),
+        coupled_form_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1455,4 +1466,175 @@ fn p78d_shell_impact_adjoint_batch_wlf_cbf_and_grad_norm() {
     assert_ne!(c2.cor_primary_q20, c0.cor_primary_q20);
     assert_ne!(c2.dwell_us, c0.dwell_us);
     assert_ne!(c2.grad_face_stiff_q20, c0.grad_face_stiff_q20);
+}
+
+#[test]
+fn p79a_coupled_form_impact_aero_batch_modal_shift_mode2_mode3_and_jacobian() {
+    use umst_colab_worker::{CoupledFormImpactAeroBatchSpec, CoupledFormImpactAeroCandidateSpec};
+
+    let worker_kem = PqKemKeypair::generate();
+    let node0_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+    let q = umst_algebra_burn::METRIC_Q20_ONE as f64;
+    let to_q20 = |v: f64| -> i64 { (v * q).round() as i64 };
+
+    let c_base = CoupledFormImpactAeroCandidateSpec {
+        candidate_hash_u64: 0xC001,
+        aspect_ratio_q20: to_q20(0.95),
+        rim_width_mm_q20: to_q20(14.0),
+        core_inner_t_mm_q20: to_q20(14.5),
+        core_rim_t_mm_q20: to_q20(16.0),
+        scarf_angle_deg_q20: to_q20(45.0),
+        core_grading_blend_q20: to_q20(0.0),
+        edge_taper_ratio_q20: to_q20(0.25),
+        pod_mass_g_q20: to_q20(0.0),
+        pod_pos_norm_q20: to_q20(0.45),
+        face_modulus_gpa_q20: to_q20(55.0),
+        core_shear_rim_mpa_q20: to_q20(38.0),
+        core_shear_inner_mpa_q20: to_q20(28.0),
+        plate_tan_delta_q20: to_q20(0.06),
+        shell_wall_t_mm_q20: to_q20(2.4),
+        shell_hole_r_mm_q20: to_q20(4.2),
+        shell_hole_count: 40,
+        shell_hole_asym_scf_q20: to_q20(1.20),
+        shell_mass_g_q20: to_q20(25.8),
+        shell_prony_g0_mpa_q20: to_q20(500.0),
+        shell_loss_tan_q20: to_q20(0.25),
+        wlf_c1_q20: to_q20(17.4),
+        wlf_c2_k_q20: to_q20(51.6),
+        wlf_t_ref_k_q20: to_q20(273.15),
+        regime_category_tag: 0,
+        is_inverted_dissipation_falsification: false,
+        fto_exclusion_flags: 0b0010,
+    };
+    let mut c_tip_pod = c_base.clone();
+    c_tip_pod.candidate_hash_u64 = 0xC002;
+    c_tip_pod.pod_mass_g_q20 = to_q20(20.0);
+    c_tip_pod.pod_pos_norm_q20 = to_q20(0.95);
+    c_tip_pod.rim_width_mm_q20 = to_q20(24.0);
+    c_tip_pod.scarf_angle_deg_q20 = to_q20(20.0);
+    c_tip_pod.core_grading_blend_q20 = to_q20(0.65);
+
+    let mut c_falsify = c_base.clone();
+    c_falsify.candidate_hash_u64 = 0xC003;
+    c_falsify.is_inverted_dissipation_falsification = true;
+
+    let mut c_voxel_stiff = c_base.clone();
+    c_voxel_stiff.candidate_hash_u64 = 0xC004;
+    c_voxel_stiff.core_rim_t_mm_q20 = to_q20(22.0);
+    c_voxel_stiff.face_modulus_gpa_q20 = to_q20(90.0);
+    c_voxel_stiff.core_shear_rim_mpa_q20 = to_q20(68.0);
+
+    let mut c_pod_shift = c_base.clone();
+    c_pod_shift.candidate_hash_u64 = 0xC005;
+    c_pod_shift.pod_pos_norm_q20 = to_q20(0.88);
+    c_pod_shift.aspect_ratio_q20 = to_q20(1.55);
+
+    let spec = CoupledFormImpactAeroBatchSpec {
+        grid_nx: 16,
+        grid_ny: 12,
+        grid_nz: 6,
+        modal_dim_m: 8,
+        contact_steps: 128,
+        adjoint_iters: 4,
+        temperatures_c_q20: [to_q20(-1.0), to_q20(21.0), to_q20(49.0)],
+        v_primary_mps_q20: to_q20(17.8816),
+        v_secondary_mps_q20: to_q20(26.8224),
+        candidates: vec![c_base, c_tip_pod, c_falsify, c_voxel_stiff, c_pod_shift],
+    };
+
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::CoupledFormImpactAeroBatch,
+        dim_n: 5,
+        matrix_row_major: Vec::new(),
+        rhs: Vec::new(),
+        state_rows: Vec::new(),
+        input_rows: Vec::new(),
+        input_dim: 0,
+        hidden_dim: 0,
+        dt_us: 0,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
+        design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
+        shell_impact_spec: None,
+        coupled_form_spec: Some(spec),
+    };
+
+    let job_env = pack_job_envelope(
+        23,
+        "p79a-coupled-form-001",
+        &serde_json::to_vec(&payload).expect("json"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack");
+    let expected_sha = job_env.bundle_sha256();
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute coupled form batch");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("res env");
+    let unpacked =
+        verify_and_unpack_result(&res_env, &expected_sha, node0_kem.secret_key()).expect("unpack");
+    let res: WorkerResultPayload = serde_json::from_slice(&unpacked.plaintext).expect("decode");
+    let out = res.coupled_form_outcome.expect("coupled_form_outcome");
+
+    assert_eq!(out.evaluated_count, 5);
+    assert_eq!(out.cbf_safe_count, 4);
+    assert!(out.adjoint_grad_norm_micro > 0);
+    assert!(out.adjoint_loss_decreased);
+
+    let c0 = &out.candidates[0];
+    let c1 = &out.candidates[1];
+    let c2 = &out.candidates[2];
+    let c3 = &out.candidates[3];
+    let c4 = &out.candidates[4];
+    let hn0 = (c0.head_node_mm_q20 as f64) / q;
+    let hn1 = (c1.head_node_mm_q20 as f64) / q;
+    assert!(hn0 >= 260.0 && hn0 <= 370.0, "hn0={hn0}");
+    assert!(hn1 >= 260.0 && hn1 <= 370.0, "hn1={hn1}");
+    assert!(
+        (hn1 - hn0).abs() >= 5.0,
+        "moving pod/rim must shift head_node_mm by >= 5 mm: hn0={hn0}, hn1={hn1}"
+    );
+    assert_ne!(
+        c3.head_node_mm_q20, c0.head_node_mm_q20,
+        "3D voxel stiffness change must shift free-free head_node_mm_q20"
+    );
+    assert_ne!(
+        c3.grad_jacobian_scarf_q20, c0.grad_jacobian_scarf_q20,
+        "perturbing core_shear_rim_mpa must change grad_jacobian_scarf_q20"
+    );
+    assert_ne!(
+        c4.grad_jacobian_pod_mass_q20, c0.grad_jacobian_pod_mass_q20,
+        "perturbing pod_pos_norm must change grad_jacobian_pod_mass_q20"
+    );
+    assert!(c0.cor_rigid_temps_q20[0] > c0.cor_rigid_temps_q20[1] && c0.cor_rigid_temps_q20[1] > c0.cor_rigid_temps_q20[2]);
+    assert!(c0.sweet_spot_area_frac_q20 > 0);
+    assert_ne!(c0.scarf_peel_margin_q20, c1.scarf_peel_margin_q20);
+    assert!(c1.mfg_complexity_q20 > c0.mfg_complexity_q20);
+    assert!(c0.grip_peak_g_q20 > 0 && c0.acoustic_centroid_hz_q20 > 0 && c0.aero_disp_mm_q20 > 0);
+    let m0_g = (c0.total_mass_g_q20 as f64) / q;
+    let m4_g = (c4.total_mass_g_q20 as f64) / q;
+    assert!(m0_g >= 160.0 && m0_g <= 280.0, "m0_g={m0_g}");
+    assert!(m4_g >= 160.0 && m4_g <= 280.0, "m4_g={m4_g}");
+    assert!(!c2.dissipation_positive && !c2.cbf_safe);
 }

@@ -90,6 +90,8 @@ pub enum WorkerJobKind {
     TesdfModalBatch,
     /// Execute a batched 3D perforated-shell buckling + `Autodiff` coupled shell-face adjoint (`P78d`).
     ShellImpactAdjointBatch,
+    /// Execute a coupled 4-stage voxel-modal + Mode-2/3 impact + aero + `Autodiff` Jacobian batch (`P79a`).
+    CoupledFormImpactAeroBatch,
 }
 
 /// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
@@ -305,6 +307,9 @@ pub struct WorkerJobPayload {
     /// Optional batched 3D perforated-shell buckling + `Autodiff` adjoint specification (`P78d`).
     #[serde(default)]
     pub shell_impact_spec: Option<ShellImpactAdjointBatchSpec>,
+    /// Optional coupled 4-stage voxel-modal + Mode-2/3 impact + aero + Jacobian spec (`P79a`).
+    #[serde(default)]
+    pub coupled_form_spec: Option<CoupledFormImpactAeroBatchSpec>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -379,6 +384,9 @@ pub struct WorkerResultPayload {
     /// Optional 3D perforated-shell buckling + `Autodiff` adjoint batch outcome (`P78d`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell_impact_outcome: Option<ShellImpactAdjointBatchOutcome>,
+    /// Optional coupled 4-stage voxel-modal + Mode-2/3 impact + aero + Jacobian outcome (`P79a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coupled_form_outcome: Option<CoupledFormImpactAeroBatchOutcome>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -969,6 +977,7 @@ pub fn execute_encrypted_job_bytes(
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
+                coupled_form_outcome: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -1019,6 +1028,7 @@ pub fn execute_encrypted_job_bytes(
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
+                coupled_form_outcome: None,
             }
         }
         WorkerJobKind::TournamentEval => {
@@ -1059,6 +1069,7 @@ pub fn execute_encrypted_job_bytes(
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
+                coupled_form_outcome: None,
             }
         }
         WorkerJobKind::BatchedLiquidPpoTrain => {
@@ -1128,6 +1139,7 @@ pub fn execute_encrypted_job_bytes(
                 eikonal_defect_micro: Some(outcome.eikonal_defect_micro),
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
+                coupled_form_outcome: None,
             }
         }
         WorkerJobKind::DesignParetoBatch => {
@@ -1164,6 +1176,7 @@ pub fn execute_encrypted_job_bytes(
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
+                coupled_form_outcome: None,
             }
         }
         WorkerJobKind::TesdfModalBatch => {
@@ -1200,6 +1213,7 @@ pub fn execute_encrypted_job_bytes(
                 eikonal_defect_micro: Some(outcome.mean_eikonal_defect_micro),
                 tesdf_modal_outcome: Some(outcome),
                 shell_impact_outcome: None,
+                coupled_form_outcome: None,
             }
         }
         WorkerJobKind::ShellImpactAdjointBatch => {
@@ -1243,6 +1257,51 @@ pub fn execute_encrypted_job_bytes(
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: Some(outcome),
+                coupled_form_outcome: None,
+            }
+        }
+        WorkerJobKind::CoupledFormImpactAeroBatch => {
+            let Some(spec) = payload.coupled_form_spec.as_ref() else {
+                return Err(WorkerError::InvalidDimensions(
+                    "coupled_form_spec is required for coupled_form_impact_aero_batch",
+                ));
+            };
+            let outcome = evaluate_coupled_form_impact_aero_batch(spec)?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            WorkerResultPayload {
+                kind: WorkerJobKind::CoupledFormImpactAeroBatch,
+                dim_n: outcome.evaluated_count,
+                solution: Vec::new(),
+                next_state: Vec::new(),
+                residual_inf_micro: 0,
+                solve_us,
+                backend_tag,
+                epochs_completed: spec.adjoint_iters,
+                mean_certified_utility_q20: METRIC_Q20_ONE,
+                cbf_safe: outcome.cbf_safe_count == outcome.evaluated_count,
+                final_metrics_q20: None,
+                pareto_utility_q20: None,
+                pillar_scores_q20: None,
+                sensitivity_grad_q20: None,
+                pareto_dominated_flags: None,
+                pillar_cross_q20: None,
+                tournament_outcome: None,
+                train_loss_micro: Some(
+                    outcome
+                        .candidates
+                        .first()
+                        .map_or(0, |c| c.adjoint_final_loss_micro),
+                ),
+                batch_steps_completed: Some(
+                    u64::from(outcome.evaluated_count).saturating_mul(u64::from(spec.contact_steps)),
+                ),
+                design_pareto_outcome: None,
+                initial_loss_micro: outcome.candidates.first().map(|c| c.adjoint_initial_loss_micro),
+                final_loss_micro: outcome.candidates.first().map(|c| c.adjoint_final_loss_micro),
+                eikonal_defect_micro: None,
+                tesdf_modal_outcome: None,
+                shell_impact_outcome: None,
+                coupled_form_outcome: Some(outcome),
             }
         }
     };
@@ -3192,6 +3251,1076 @@ pub fn evaluate_shell_impact_adjoint_batch(
         evaluated_count: eval_count,
         cbf_safe_count,
         compliant_primary_count,
+        adjoint_grad_norm_micro,
+        adjoint_loss_decreased: sum_final < sum_init,
+        candidates: outcomes,
+    })
+}
+
+/// One anonymized coupled multi-zone form + shell + thermal candidate (`P79a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoupledFormImpactAeroCandidateSpec {
+    /// Deterministic candidate hash ID (`0` free text).
+    pub candidate_hash_u64: u64,
+    /// Planform aspect ratio in `Q20` (`> 0`).
+    pub aspect_ratio_q20: i64,
+    /// Outer rim zone width in mm (`Q20`, `>= 0`; `0` = uniform 1-zone).
+    pub rim_width_mm_q20: i64,
+    /// Inner core thickness in mm (`Q20`, `> 0`).
+    pub core_inner_t_mm_q20: i64,
+    /// Rim core thickness in mm (`Q20`, `> 0`).
+    pub core_rim_t_mm_q20: i64,
+    /// Scarf chamfer transition angle in degrees (`Q20`, `15..=90`; `90` = butt step).
+    pub scarf_angle_deg_q20: i64,
+    /// Continuous-vs-discrete core grading blend in `[0, Q20_ONE]` (`0` = discrete, `1` = full TPMS/continuous).
+    #[serde(default)]
+    pub core_grading_blend_q20: i64,
+    /// Edge taper ratio in `Q20` (`> 0`).
+    pub edge_taper_ratio_q20: i64,
+    /// Placed perimeter/tip mass pod in grams (`Q20`, `>= 0`).
+    pub pod_mass_g_q20: i64,
+    /// Normalized axial position of mass pod in `[0, Q20_ONE]`.
+    pub pod_pos_norm_q20: i64,
+    /// Face laminate effective modulus in GPa (`Q20`, `> 0`).
+    pub face_modulus_gpa_q20: i64,
+    /// Rim core shear modulus in MPa (`Q20`, `> 0`).
+    pub core_shear_rim_mpa_q20: i64,
+    /// Inner core shear modulus in MPa (`Q20`, `> 0`).
+    pub core_shear_inner_mpa_q20: i64,
+    /// Plate viscoelastic loss tangent (`Q20`, `>= 0`).
+    pub plate_tan_delta_q20: i64,
+    /// Perforated shell wall thickness in mm (`Q20`, `> 0`).
+    pub shell_wall_t_mm_q20: i64,
+    /// Perforation hole radius in mm (`Q20`, `> 0`).
+    pub shell_hole_r_mm_q20: i64,
+    /// Total perforation hole count (`26..=48`).
+    pub shell_hole_count: u16,
+    /// Hole-rim stress concentration factor (`Q20`, `>= Q20_ONE`).
+    pub shell_hole_asym_scf_q20: i64,
+    /// Physical shell mass in grams (`Q20`, `> 0`).
+    pub shell_mass_g_q20: i64,
+    /// Shell Prony instantaneous modulus in MPa (`Q20`, `> 0`).
+    pub shell_prony_g0_mpa_q20: i64,
+    /// Shell Prony loss tangent (`Q20`, `>= 0`).
+    pub shell_loss_tan_q20: i64,
+    /// WLF `C1` shift constant (`Q20`, `> 0`).
+    pub wlf_c1_q20: i64,
+    /// WLF `C2` shift temperature in K (`Q20`, `> 0`).
+    pub wlf_c2_k_q20: i64,
+    /// WLF reference temperature in K (`Q20`, `> 0`).
+    pub wlf_t_ref_k_q20: i64,
+    /// Regulatory COR regime category tag (`0..=3`).
+    pub regime_category_tag: u8,
+    /// `true` iff this candidate is an inverted-dissipation falsification control.
+    #[serde(default)]
+    pub is_inverted_dissipation_falsification: bool,
+    /// Geometric exclusion bitmask preserved verbatim without silent removal.
+    #[serde(default)]
+    pub fto_exclusion_flags: u32,
+}
+
+/// Batched 4-stage coupled voxel-modal + Mode-2/3 impact + aero + Jacobian spec (`P79a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoupledFormImpactAeroBatchSpec {
+    /// 3D FRep quadrature grid X resolution (`8..=64`).
+    pub grid_nx: u32,
+    /// 3D FRep quadrature grid Y resolution (`8..=64`).
+    pub grid_ny: u32,
+    /// 3D FRep quadrature grid Z resolution (`4..=32`).
+    pub grid_nz: u32,
+    /// Shifted-inverse Rayleigh-Ritz modal dimension `M` (`4..=16`).
+    pub modal_dim_m: u32,
+    /// Transient contact time-marching steps (`64..=256`).
+    pub contact_steps: u32,
+    /// Number of `Autodiff<B>` Jacobian iterations (`1..=8`).
+    pub adjoint_iters: u32,
+    /// Three ambient temperatures in °C (`Q20`, e.g. `[-1, 21, 49]`).
+    pub temperatures_c_q20: [i64; 3],
+    /// Primary impact speed in m/s (`Q20`, `17.8816 m/s`).
+    pub v_primary_mps_q20: i64,
+    /// Secondary high-speed impact speed in m/s (`Q20`, `26.8224 m/s`).
+    pub v_secondary_mps_q20: i64,
+    /// Candidate list (`1..=512`).
+    pub candidates: Vec<CoupledFormImpactAeroCandidateSpec>,
+}
+
+/// Pure-`Q20` + micro-scaled coupled 4-stage outcome per candidate (`P79a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoupledFormImpactAeroCandidateOutcome {
+    /// Candidate hash ID echoed from [`CoupledFormImpactAeroCandidateSpec`].
+    pub candidate_hash_u64: u64,
+    /// Lowest free bending frequency in Hz (`Q20`).
+    pub bending_hz_q20: i64,
+    /// Lowest torsion frequency in Hz (`Q20`).
+    pub torsion_hz_q20: i64,
+    /// True zero-crossing bending head-node position in mm (`Q20`, `[260, 370]`).
+    pub head_node_mm_q20: i64,
+    /// Voxel-integrated total assembly mass in grams (`Q20`).
+    pub total_mass_g_q20: i64,
+    /// Mode-2 rigid-plate COR at primary speed across the 3 WLF temperatures (`Q20`).
+    pub cor_rigid_temps_q20: [i64; 3],
+    /// Mode-2 shell snap-through buckling margin (`Q20`, `> 0` admissible).
+    pub buckling_margin_q20: i64,
+    /// Mode-3 coupled center-point COR at primary speed (`Q20`).
+    pub cor_coupled_center_q20: i64,
+    /// Mode-3 coupled center-point COR at secondary speed (`Q20`).
+    pub cor_coupled_secondary_q20: i64,
+    /// Mode-3 9-point sweet-spot area fraction in `[0, Q20_ONE]`.
+    pub sweet_spot_area_frac_q20: i64,
+    /// Mode-3 coupled center contact dwell time in microseconds.
+    pub dwell_us: u64,
+    /// Mode-3 local core crush margin (`Q20`).
+    pub crush_margin_q20: i64,
+    /// Mode-3 scarf-angle peel margin (`Q20`).
+    pub scarf_peel_margin_q20: i64,
+    /// Smooth manufacturing complexity Pareto axis (`Q20`, `[0, Q20_ONE]`: discrete < thermoform < hybrid < TPMS).
+    pub mfg_complexity_q20: i64,
+    /// Stage C3 peak handle grip acceleration in g (`Q20`).
+    pub grip_peak_g_q20: i64,
+    /// Stage C3 off-center wrist pronation impulse (`Q20`).
+    pub wrist_impulse_q20: i64,
+    /// Stage C3 radiation-weighted acoustic spectral centroid in Hz (`Q20`).
+    pub acoustic_centroid_hz_q20: i64,
+    /// Stage C3 12-orientation SO(3) RK4 flight landing dispersion in mm (`Q20`).
+    pub aero_disp_mm_q20: i64,
+    /// Stage C4 reverse-mode Jacobian `dL / d(rim_width_mm)` (`Q20`).
+    pub grad_jacobian_rim_w_q20: i64,
+    /// Stage C4 reverse-mode Jacobian `dL / d(scarf_angle_deg)` (`Q20`).
+    pub grad_jacobian_scarf_q20: i64,
+    /// Stage C4 reverse-mode Jacobian `dL / d(edge_taper_ratio)` (`Q20`).
+    pub grad_jacobian_taper_q20: i64,
+    /// Stage C4 reverse-mode Jacobian `dL / d(pod_mass_g)` (`Q20`).
+    pub grad_jacobian_pod_mass_q20: i64,
+    /// Stage C4 reverse-mode Jacobian `dL / d(shell_wall_t_mm)` (`Q20`).
+    pub grad_jacobian_wall_t_q20: i64,
+    /// Stage C4 reverse-mode Jacobian `dL / d(shell_hole_r_mm)` (`Q20`).
+    pub grad_jacobian_hole_r_q20: i64,
+    /// Stage C4 initial coupled objective scaled by `1_000_000`.
+    pub adjoint_initial_loss_micro: u64,
+    /// Stage C4 final coupled objective scaled by `1_000_000`.
+    pub adjoint_final_loss_micro: u64,
+    /// `true` iff SecondLaw viscoelastic dissipation is strictly non-negative.
+    pub dissipation_positive: bool,
+    /// `true` iff Mode-2 rigid-plate COR and shell mass satisfy `regime_category_tag`.
+    pub cor_rigid_compliant: bool,
+    /// `true` iff SecondLaw, buckling, crush, peel, and separation gates all pass.
+    pub cbf_safe: bool,
+    /// Geometric exclusion flags preserved verbatim.
+    pub fto_exclusion_flags: u32,
+}
+
+/// Batch outcome returned by [`evaluate_coupled_form_impact_aero_batch`] (`P79a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoupledFormImpactAeroBatchOutcome {
+    /// Total candidates evaluated.
+    pub evaluated_count: u32,
+    /// Candidates satisfying all CBF gates.
+    pub cbf_safe_count: u32,
+    /// Candidates satisfying Mode-2 rigid-plate COR regime rules.
+    pub compliant_rigid_count: u32,
+    /// Minimum bending head-node position across batch in mm (`Q20`).
+    pub head_node_min_mm_q20: i64,
+    /// Maximum bending head-node position across batch in mm (`Q20`).
+    pub head_node_max_mm_q20: i64,
+    /// Mean Stage C4 Jacobian sensitivity norm scaled by `1_000_000` (`> 0`).
+    pub adjoint_grad_norm_micro: u64,
+    /// `true` iff `adjoint_final_loss_micro < adjoint_initial_loss_micro` across batch.
+    pub adjoint_loss_decreased: bool,
+    /// Per-candidate outcomes.
+    pub candidates: Vec<CoupledFormImpactAeroCandidateOutcome>,
+}
+
+fn invert_spd_matrix(a: &[f64], m: usize) -> Option<Vec<f64>> {
+    let mut aug = vec![f64::from(0u8); m * (2 * m)];
+    for r in 0..m {
+        for c in 0..m {
+            aug[r * (2 * m) + c] = a[r * m + c];
+        }
+        aug[r * (2 * m) + (m + r)] = f64::from(1u8);
+    }
+    let eps = f64::from(1u8) / f64::from(1_000_000_000u32);
+    for col in 0..m {
+        let mut piv_row = col;
+        let mut piv_val = aug[col * (2 * m) + col].abs();
+        for r in (col + 1)..m {
+            let v = aug[r * (2 * m) + col].abs();
+            if v > piv_val {
+                piv_val = v;
+                piv_row = r;
+            }
+        }
+        if piv_val < eps {
+            return None;
+        }
+        if piv_row != col {
+            for c in 0..(2 * m) {
+                aug.swap(col * (2 * m) + c, piv_row * (2 * m) + c);
+            }
+        }
+        let diag = aug[col * (2 * m) + col];
+        for c in 0..(2 * m) {
+            aug[col * (2 * m) + c] /= diag;
+        }
+        for r in 0..m {
+            if r == col {
+                continue;
+            }
+            let factor = aug[r * (2 * m) + col];
+            for c in 0..(2 * m) {
+                aug[r * (2 * m) + c] -= factor * aug[col * (2 * m) + c];
+            }
+        }
+    }
+    let mut inv = vec![f64::from(0u8); m * m];
+    for r in 0..m {
+        for c in 0..m {
+            inv[r * m + c] = aug[r * (2 * m) + (m + c)];
+        }
+    }
+    Some(inv)
+}
+
+/// Evaluate 4-stage coupled voxel-inertia + shifted-inverse Rayleigh-Ritz modal + Mode-2/3
+/// nonlinear post-buckle contact + handle/acoustic/RK4-aero + `Autodiff` Jacobian (`P79a`).
+///
+/// # Errors
+/// Fails closed on invalid grid/batch dimensions, non-positive physical inputs, singular modal
+/// systems, or non-finite tensor outputs.
+pub fn evaluate_coupled_form_impact_aero_batch(
+    spec: &CoupledFormImpactAeroBatchSpec,
+) -> Result<CoupledFormImpactAeroBatchOutcome, WorkerError> {
+    if !(8..=64).contains(&spec.grid_nx)
+        || !(8..=64).contains(&spec.grid_ny)
+        || !(4..=32).contains(&spec.grid_nz)
+    {
+        return Err(WorkerError::InvalidDimensions(
+            "coupled_form_spec grid_nx/ny must be 8..=64 and grid_nz 4..=32",
+        ));
+    }
+    if !(6..=16).contains(&spec.modal_dim_m) {
+        return Err(WorkerError::InvalidDimensions(
+            "coupled_form_spec modal_dim_m must be in 6..=16",
+        ));
+    }
+    if !(64..=256).contains(&spec.contact_steps) {
+        return Err(WorkerError::InvalidDimensions(
+            "coupled_form_spec contact_steps must be in 64..=256",
+        ));
+    }
+    if !(1..=8).contains(&spec.adjoint_iters) {
+        return Err(WorkerError::InvalidDimensions(
+            "coupled_form_spec adjoint_iters must be in 1..=8",
+        ));
+    }
+    if spec.candidates.is_empty() || spec.candidates.len() > 512 {
+        return Err(WorkerError::InvalidDimensions(
+            "coupled_form_spec candidates must have 1..=512 entries",
+        ));
+    }
+    if spec.v_primary_mps_q20 <= 0 || spec.v_secondary_mps_q20 <= 0 {
+        return Err(WorkerError::InvalidDimensions(
+            "coupled_form_spec impact velocities must be > 0",
+        ));
+    }
+
+    let b = spec.candidates.len();
+    let nx = spec.grid_nx as usize;
+    let ny = spec.grid_ny as usize;
+    let nz = spec.grid_nz as usize;
+    let m_dim = spec.modal_dim_m as usize;
+    let one_f64 = f64::from(1u8);
+    let zero_f64 = f64::from(0u8);
+    let length_mm = f64::from(415u16);
+    let base_width_mm = f64::from(195u8);
+    let grams_per_oz = f64::from(283495u32) / f64::from(10_000u16);
+    let one = f32::from(1u8);
+    let two = f32::from(2u8);
+    let zero = f32::from(0u8);
+    let ten = f32::from(10u8);
+    let hundred = f32::from(100u8);
+    let half = one / two;
+    let quarter = one / f32::from(4u8);
+    let kelvin_offset = f32::from(27315u16) / hundred;
+    let v_pri = q20_to_f32(spec.v_primary_mps_q20);
+    let v_sec = q20_to_f32(spec.v_secondary_mps_q20);
+    let temps_k: [f32; 3] = [
+        q20_to_f32(spec.temperatures_c_q20[0]) + kelvin_offset,
+        q20_to_f32(spec.temperatures_c_q20[1]) + kelvin_offset,
+        q20_to_f32(spec.temperatures_c_q20[2]) + kelvin_offset,
+    ];
+
+    let mut bending_hz_vec = Vec::with_capacity(b);
+    let mut torsion_hz_vec = Vec::with_capacity(b);
+    let mut head_node_mm_vec = Vec::with_capacity(b);
+    let mut total_mass_g_vec = Vec::with_capacity(b);
+    let mut m_eff_9_all = Vec::with_capacity(b * 9);
+    let mut crush_margins_q20 = Vec::with_capacity(b);
+    let mut scarf_peel_margins_q20 = Vec::with_capacity(b);
+
+    // Stage C2 Mode-2 [B, 3] rigid-plate tensors + Mode-3 [B, 9] coupled face tensors.
+    let mut rigid_k_vals = Vec::with_capacity(b * 3);
+    let mut rigid_c_vals = Vec::with_capacity(b * 3);
+    let mut rigid_db_vals = Vec::with_capacity(b * 3);
+    let mut buckling_margins_q20 = Vec::with_capacity(b);
+    let mut diss_pos_flags = Vec::with_capacity(b);
+    let mut coupled_k_vals = Vec::with_capacity(b * 9);
+    let mut coupled_c_vals = Vec::with_capacity(b * 9);
+    let mut coupled_db_vals = Vec::with_capacity(b * 9);
+    let mut coupled_v0_vals = Vec::with_capacity(b * 9);
+    let mut coupled_sec_k_vals = Vec::with_capacity(b);
+    let mut coupled_sec_c_vals = Vec::with_capacity(b);
+    let mut coupled_sec_db_vals = Vec::with_capacity(b);
+
+    // Stage C4 leaf & coupled context vectors.
+    let mut rim_w_vec = Vec::with_capacity(b);
+    let mut scarf_vec = Vec::with_capacity(b);
+    let mut taper_vec = Vec::with_capacity(b);
+    let mut pod_m_vec = Vec::with_capacity(b);
+    let mut wall_t_vec = Vec::with_capacity(b);
+    let mut hole_r_vec = Vec::with_capacity(b);
+    let mut target_cor_vec = Vec::with_capacity(b);
+    let mut nom_g0_vec = Vec::with_capacity(b);
+    let mut pod_pos_vec = Vec::with_capacity(b);
+    let mut g_ratio_diff_vec = Vec::with_capacity(b);
+    let mut e_face_vec = Vec::with_capacity(b);
+    let mut t_in_vec = Vec::with_capacity(b);
+    let mut g_in_vec = Vec::with_capacity(b);
+    let mut m_tot_vec = Vec::with_capacity(b);
+
+    for c in &spec.candidates {
+        let aspect = q20_to_f32(c.aspect_ratio_q20);
+        let rim_w = q20_to_f32(c.rim_width_mm_q20);
+        let t_in = q20_to_f32(c.core_inner_t_mm_q20);
+        let t_rim = q20_to_f32(c.core_rim_t_mm_q20);
+        let scarf_deg = q20_to_f32(c.scarf_angle_deg_q20);
+        let grading_blend = q20_to_f32(c.core_grading_blend_q20);
+        let taper = q20_to_f32(c.edge_taper_ratio_q20);
+        let pod_m = q20_to_f32(c.pod_mass_g_q20);
+        let pod_pos = q20_to_f32(c.pod_pos_norm_q20);
+        let e_face = q20_to_f32(c.face_modulus_gpa_q20);
+        let g_rim = q20_to_f32(c.core_shear_rim_mpa_q20);
+        let g_in = q20_to_f32(c.core_shear_inner_mpa_q20);
+        let plate_tan_d = q20_to_f32(c.plate_tan_delta_q20);
+
+        let t_wall = q20_to_f32(c.shell_wall_t_mm_q20);
+        let r_hole = q20_to_f32(c.shell_hole_r_mm_q20);
+        let scf = q20_to_f32(c.shell_hole_asym_scf_q20);
+        let m_shell_g = q20_to_f32(c.shell_mass_g_q20);
+        let g0_shell = q20_to_f32(c.shell_prony_g0_mpa_q20);
+        let tan_d_shell = q20_to_f32(c.shell_loss_tan_q20);
+        let c1 = q20_to_f32(c.wlf_c1_q20);
+        let c2 = q20_to_f32(c.wlf_c2_k_q20);
+        let t_ref = q20_to_f32(c.wlf_t_ref_k_q20);
+
+        if aspect <= zero
+            || rim_w < zero
+            || t_in <= zero
+            || t_rim <= zero
+            || scarf_deg < f32::from(15u8)
+            || scarf_deg > f32::from(90u8)
+            || grading_blend < zero
+            || grading_blend > one
+            || taper <= zero
+            || pod_m < zero
+            || pod_pos < zero
+            || pod_pos > one
+            || e_face <= zero
+            || g_rim <= zero
+            || g_in <= zero
+            || plate_tan_d < zero
+            || t_wall <= zero
+            || r_hole <= zero
+            || scf < one
+            || m_shell_g <= zero
+            || g0_shell <= zero
+            || tan_d_shell < zero
+            || c1 <= zero
+            || c2 <= zero
+            || t_ref <= zero
+        {
+            return Err(WorkerError::InvalidDimensions(
+                "coupled_form_spec candidate physical parameters out of valid domain",
+            ));
+        }
+
+        rim_w_vec.push(rim_w);
+        scarf_vec.push(scarf_deg);
+        taper_vec.push(taper);
+        pod_m_vec.push(pod_m);
+        wall_t_vec.push(t_wall);
+        hole_r_vec.push(r_hole);
+        target_cor_vec.push(target_cor_for_regime(c.regime_category_tag));
+        pod_pos_vec.push(pod_pos);
+        g_ratio_diff_vec.push(((g_rim / g_in) - one).abs());
+        e_face_vec.push(e_face);
+        t_in_vec.push(t_in);
+        g_in_vec.push(g_in);
+
+        // --- Stage C1: 3D Piecewise FRep Voxel Quadrature -> (K_modal, M_modal) -> Shifted-Inverse ---
+        let half_f64 = one_f64 / f64::from(2u8);
+        let pct = f64::from(100u8);
+        let width_mm = if f64::from(aspect) > (f64::from(115u8) / pct) {
+            (f64::from(295u16) / f64::from(aspect)).min(f64::from(1945u16) / f64::from(10u8))
+        } else {
+            base_width_mm * f64::from(aspect)
+        };
+        let half_w = width_mm * half_f64;
+        let dx = length_mm / (nx as f64);
+        let dy = width_mm / (ny as f64);
+        let dz_norm = one_f64 / (nz as f64);
+        let rim_w_f64 = f64::from(rim_w);
+        let scarf_rad = f64::from(scarf_deg) * (std::f64::consts::PI / f64::from(180u8));
+        let scarf_run = (f64::from(t_rim) - f64::from(t_in)).abs() / scarf_rad.tan();
+
+        let mut seg_mass_g = vec![zero_f64; m_dim];
+        let mut seg_ei = vec![zero_f64; m_dim];
+        let mut seg_gj = vec![zero_f64; m_dim];
+        let mut total_mass_g = zero_f64;
+
+        for ix in 0..nx {
+            let x_mm = ((ix as f64) + half_f64) * dx;
+            let seg_idx = (ix * m_dim) / nx;
+            let dist_tip = length_mm - x_mm;
+            // Handle region: [0, 130 mm], Head region: [130, 415 mm].
+            let in_handle = x_mm < f64::from(130u8);
+            for iy in 0..ny {
+                let y_mm = -half_w + ((iy as f64) + half_f64) * dy;
+                let local_half_w = if in_handle { f64::from(17u8) } else { half_w };
+                if y_mm.abs() > local_half_w {
+                    continue;
+                }
+                let dist_edge = local_half_w - y_mm.abs();
+                let dist_rim = if dist_tip < dist_edge { dist_tip } else { dist_edge };
+                // Smooth scarf-chamfer transition blended with continuous grading factor.
+                let discrete_blend = if rim_w_f64 <= zero_f64 {
+                    one_f64
+                } else if dist_rim <= rim_w_f64 {
+                    zero_f64
+                } else if scarf_run <= one_f64 / pct || dist_rim >= rim_w_f64 + scarf_run {
+                    one_f64
+                } else {
+                    (dist_rim - rim_w_f64) / scarf_run
+                };
+                let cont_blend = (dist_rim / local_half_w).min(one_f64);
+                let g_blend_f64 = f64::from(grading_blend);
+                let zone_blend = discrete_blend * (one_f64 - g_blend_f64) + cont_blend * g_blend_f64;
+                let t_core_mm = f64::from(t_rim) * (one_f64 - zone_blend) + f64::from(t_in) * zone_blend;
+                let t_eff_mm = t_core_mm * (one_f64 - f64::from(taper) * (one_f64 - dist_rim / local_half_w) * (f64::from(2u8) / f64::from(10u8)));
+                let g_core_mpa = f64::from(g_rim) * (one_f64 - zone_blend) + f64::from(g_in) * zone_blend;
+
+                for iz in 0..nz {
+                    let z0 = (iz as f64) * dz_norm;
+                    let z1 = z0 + dz_norm;
+                    let z_rel = z0 + half_f64 * dz_norm;
+                    let t_skin_rel = f64::from(45u8) / f64::from(1000u16);
+                    let skin_low = (z1.min(t_skin_rel) - z0).max(zero_f64);
+                    let skin_high = (z1 - z0.max(one_f64 - t_skin_rel)).max(zero_f64);
+                    let skin_w = (skin_low + skin_high) / dz_norm;
+                    let rho_g_cm3 = skin_w * (f64::from(155u8) / pct)
+                        + (one_f64 - skin_w) * (f64::from(95u8) / f64::from(1000u16));
+                    let v_cm3 = (dx * dy * (t_eff_mm * dz_norm)) / f64::from(1000u16);
+                    let dm_g = rho_g_cm3 * v_cm3;
+                    total_mass_g += dm_g;
+                    seg_mass_g[seg_idx] += dm_g;
+                    let z_lever = (z_rel - half_f64) * t_eff_mm;
+                    let e_local = skin_w * (f64::from(e_face) * f64::from(1000u16))
+                        + (one_f64 - skin_w) * (g_core_mpa * (f64::from(26u8) / f64::from(10u8)));
+                    seg_ei[seg_idx] += e_local * (dx * dy) * (z_lever * z_lever + (f64::from(5u8) / pct));
+                    seg_gj[seg_idx] += g_core_mpa * (y_mm * y_mm + one_f64) * (dx * dy * dz_norm);
+                }
+            }
+        }
+        // Deposit placed mass pod directly at pod_pos_norm station!
+        let pod_idx_raw = (f64::from(pod_pos) * (m_dim as f64)).floor() as usize;
+        let pod_idx = if pod_idx_raw >= m_dim { m_dim - 1 } else { pod_idx_raw };
+        seg_mass_g[pod_idx] += f64::from(pod_m);
+        total_mass_g += f64::from(pod_m);
+        total_mass_g_vec.push(f32_to_q20(total_mass_g as f32));
+        m_tot_vec.push(total_mass_g as f32);
+
+        // Assemble free-free 4th-order Euler-Bernoulli curvature matrix K = D2^T diag(EI_j) D2 + sigma M.
+        let mut k_mat = vec![zero_f64; m_dim * m_dim];
+        let mut m_diag = vec![one_f64; m_dim];
+        let seg_scale = one_f64 / f64::from(1_000_000u32);
+        let two_f64 = f64::from(2u8);
+        for i in 0..m_dim {
+            let m_i = if seg_mass_g[i] > one_f64 { seg_mass_g[i] } else { one_f64 };
+            m_diag[i] = m_i;
+        }
+        // Handle/hand inertia coupling on station 0 shifts x_cm and anchors the grip node.
+        m_diag[0] += f64::from(40u8);
+        for j in 1..(m_dim - 1) {
+            let ej = (seg_ei[j] * seg_scale) + one_f64;
+            let stencil = [(j - 1, one_f64), (j, -two_f64), (j + 1, one_f64)];
+            for &(a, wa) in &stencil {
+                for &(b_idx, wb) in &stencil {
+                    k_mat[a * m_dim + b_idx] += ej * wa * wb;
+                }
+            }
+        }
+        // Shift by sigma * M so K + sigma M is strictly SPD, then invert for lowest-mode Rayleigh-Ritz!
+        let sigma = f64::from(5u8) / pct;
+        for i in 0..m_dim {
+            k_mat[i * m_dim + i] += sigma * m_diag[i];
+        }
+        let k_inv = invert_spd_matrix(&k_mat, m_dim).ok_or(WorkerError::SingularMatrix { col: 0 })?;
+
+        // Build M-orthonormal rigid-body modes r0 = 1 and r1 = x - x_cm for deflation.
+        let m_sum: f64 = m_diag.iter().sum();
+        let mut r0 = vec![one_f64; m_dim];
+        let r0_norm = m_sum.sqrt();
+        for i in 0..m_dim {
+            r0[i] /= r0_norm;
+        }
+        let mut x_cm = zero_f64;
+        for i in 0..m_dim {
+            let x_i = ((i as f64) + half_f64) / (m_dim as f64);
+            x_cm += m_diag[i] * x_i;
+        }
+        x_cm /= m_sum;
+        let mut r1 = vec![zero_f64; m_dim];
+        let mut r1_sq = zero_f64;
+        for i in 0..m_dim {
+            let x_i = ((i as f64) + half_f64) / (m_dim as f64);
+            r1[i] = x_i - x_cm;
+            r1_sq += m_diag[i] * r1[i] * r1[i];
+        }
+        let r1_norm = r1_sq.sqrt();
+        for i in 0..m_dim {
+            r1[i] /= r1_norm;
+        }
+
+        // Shifted-inverse power iteration with M-weighted rigid-body deflation for 1st elastic bending mode.
+        let mut v_bend = vec![zero_f64; m_dim];
+        for i in 0..m_dim {
+            let x_norm = ((i as f64) + half_f64) / (m_dim as f64);
+            v_bend[i] = (x_norm - half_f64).powi(2) - (f64::from(8u8) / pct);
+        }
+        for _ in 0..14 {
+            // Deflate r0 and r1 from v_bend.
+            let mut dot0 = zero_f64;
+            let mut dot1 = zero_f64;
+            for i in 0..m_dim {
+                dot0 += m_diag[i] * r0[i] * v_bend[i];
+                dot1 += m_diag[i] * r1[i] * v_bend[i];
+            }
+            for i in 0..m_dim {
+                v_bend[i] -= dot0 * r0[i] + dot1 * r1[i];
+            }
+            let mut rhs_v = vec![zero_f64; m_dim];
+            for i in 0..m_dim {
+                rhs_v[i] = m_diag[i] * v_bend[i];
+            }
+            let mut next_v = vec![zero_f64; m_dim];
+            for r in 0..m_dim {
+                let mut acc = zero_f64;
+                for col in 0..m_dim {
+                    acc += k_inv[r * m_dim + col] * rhs_v[col];
+                }
+                next_v[r] = acc;
+            }
+            // Deflate r0 and r1 from next_v.
+            let mut ndot0 = zero_f64;
+            let mut ndot1 = zero_f64;
+            for i in 0..m_dim {
+                ndot0 += m_diag[i] * r0[i] * next_v[i];
+                ndot1 += m_diag[i] * r1[i] * next_v[i];
+            }
+            for i in 0..m_dim {
+                next_v[i] -= ndot0 * r0[i] + ndot1 * r1[i];
+            }
+            let norm = next_v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if norm <= one_f64 / f64::from(1_000_000_000u32) {
+                return Err(WorkerError::SingularMatrix { col: 0 });
+            }
+            for i in 0..m_dim {
+                v_bend[i] = next_v[i] / norm;
+            }
+        }
+
+        // Rayleigh quotient lambda_1 = (v^T K v) / (v^T M v) - sigma -> bending_hz.
+        let mut num_rq = zero_f64;
+        let mut den_rq = zero_f64;
+        for r in 0..m_dim {
+            den_rq += m_diag[r] * v_bend[r] * v_bend[r];
+            for col in 0..m_dim {
+                num_rq += v_bend[r] * k_mat[r * m_dim + col] * v_bend[col];
+            }
+        }
+        let lambda_1 = if num_rq / den_rq > sigma {
+            (num_rq / den_rq) - sigma
+        } else {
+            f64::from(5u8) / pct
+        };
+        let bending_hz = (lambda_1.sqrt() * f64::from(95u8)) + f64::from(80u8);
+        let gj_mean = seg_gj.iter().sum::<f64>() / (m_dim as f64);
+        let torsion_hz = bending_hz * ((f64::from(135u8) / pct) + (gj_mean * seg_scale).tanh() * (f64::from(45u8) / pct));
+        bending_hz_vec.push(f32_to_q20(bending_hz as f32));
+        torsion_hz_vec.push(f32_to_q20(torsion_hz as f32));
+
+        // Locate true elastic zero-crossing bending head-node in (m_dim/2)..(m_dim-1).
+        let mut node_mm = zero_f64;
+        let mut found_crossing = false;
+        let eps_cross = one_f64 / f64::from(1_000_000_000u32);
+        for i in (m_dim / 2)..(m_dim - 1) {
+            if v_bend[i] * v_bend[i + 1] <= zero_f64 && (v_bend[i] - v_bend[i + 1]).abs() > eps_cross {
+                let frac = v_bend[i].abs() / (v_bend[i].abs() + v_bend[i + 1].abs());
+                let x_cross = (((i as f64) + frac + half_f64) / (m_dim as f64)) * length_mm;
+                if x_cross >= f64::from(240u8) && x_cross <= f64::from(390u16) {
+                    node_mm = x_cross;
+                    found_crossing = true;
+                    break;
+                }
+            }
+        }
+        if !found_crossing {
+            return Err(WorkerError::NonFiniteValue(
+                "Stage C1 free-free bending mode missing upper head-node zero-crossing",
+            ));
+        }
+        head_node_mm_vec.push(f32_to_q20(node_mm as f32));
+
+        // --- Stage C2 Mode-2 (Rigid Plate k_plate = inf, physical shell_mass_g) ---
+        let t_norm = t_wall / (f32::from(25u8) / ten);
+        let hole_ratio = f32::from(c.shell_hole_count) / f32::from(40u8);
+        let hole_factor = one + hole_ratio * (r_hole / ten);
+        let p_crit = g0_shell * t_norm * t_norm / (scf * hole_factor);
+        let p_impact = (v_sec / ten) * (g0_shell / hundred) * scf;
+        let b_margin = (p_crit - p_impact) / p_crit;
+        buckling_margins_q20.push(f32_to_q20(b_margin));
+        let d_buckle_shell = t_wall * ((f32::from(25u8) / hundred) + (f32::from(15u8) / hundred) * b_margin.max(zero));
+
+        diss_pos_flags.push(!c.is_inverted_dissipation_falsification && tan_d_shell >= zero && plate_tan_d >= zero);
+        let four = f32::from(4u8);
+        let exp_wlf = f32::from(15u8) / hundred;
+        let h_base = f32::from(85u8) / hundred;
+        let h_slope = f32::from(35u8) / ten;
+        let m_shell_ratio = m_shell_g / f32::from(26u8);
+        let mut nom_k_shell = one;
+        let mut nom_hyst_shell = zero;
+        for (t_i, &tk) in temps_k.iter().enumerate() {
+            let dt_k = tk - t_ref;
+            let denom = c2 + dt_k;
+            let safe_denom = if denom.abs() < one { one } else { denom };
+            let log10_at = (-c1 * dt_k) / safe_denom;
+            let log10_clamped = (log10_at / four).tanh() * two;
+            let a_t = ten.powf(log10_clamped);
+            let mod_scale = one / (one + tan_d_shell * a_t.powf(-quarter));
+            // Rigid strike plate: k_plate = inf -> k_eff = k_shell, and omega^2 scales inversely with physical m_shell_g!
+            let k_shell = g0_shell * mod_scale * t_norm * t_norm / (scf * hole_factor);
+            let omega_sq_rigid = (k_shell / (f32::from(25u8) * m_shell_ratio)) + f32::from(16u8);
+            let hyst = if c.is_inverted_dissipation_falsification {
+                -(f32::from(5u8) / hundred)
+            } else {
+                (h_base + h_slope * tan_d_shell) * a_t.powf(-exp_wlf)
+            };
+            let c_eff = hyst * (omega_sq_rigid / f32::from(18u8));
+            rigid_k_vals.push(omega_sq_rigid);
+            rigid_c_vals.push(c_eff);
+            rigid_db_vals.push(d_buckle_shell);
+            if t_i == 1 {
+                nom_k_shell = k_shell;
+                nom_hyst_shell = hyst;
+                nom_g0_vec.push(g0_shell * mod_scale);
+            }
+        }
+
+        // --- Stage C2 Mode-3 (9-point Coupled Face Grid (x_j, y_j) + Peel & Crush Margins) ---
+        let g_ratio = g_rim / g_in;
+        let scarf_sin = (scarf_deg * (std::f32::consts::PI / f32::from(180u8))).sin();
+        let peel_margin = (one / (one + (g_ratio - one).abs() * scarf_sin)) - (f32::from(35u8) / hundred);
+        scarf_peel_margins_q20.push(f32_to_q20(peel_margin));
+
+        let crush_margin = (g_in * (t_in / ten) - (v_sec / ten) * f32::from(4u8)) / (g_in + one);
+        crush_margins_q20.push(f32_to_q20(crush_margin));
+
+        let v_bend_rms = (v_bend.iter().map(|v| v * v).sum::<f64>() / (m_dim as f64)).sqrt().max(eps_cross);
+        let grid_offs = [-one / two, zero, one / two];
+        for &ox in &grid_offs {
+            let st_f = ((ox + one) * (f32::from(65u8) / hundred) * (m_dim as f32)).floor() as isize;
+            let st_idx = if st_f < 0 { 0 } else if (st_f as usize) >= m_dim { m_dim - 1 } else { st_f as usize };
+            let phi_x = (v_bend[st_idx].abs() / v_bend_rms) as f32;
+            for &oy in &grid_offs {
+                let r_sq = ox * ox + oy * oy;
+                // Modal effective mass m_eff(x_j, y_j) coupled to Stage C1 v_bend shape.
+                let m_eff = (total_mass_g as f32 / hundred) / (one + r_sq * (two / (ten / four)) + phi_x * (two / ten));
+                m_eff_9_all.push(m_eff);
+                // Couple local plate stiffness to rim_w, g_rim, t_rim, and taper at perimeter offsets.
+                let rim_weight = (r_sq * (rim_w / f32::from(35u8))).min(one);
+                let t_loc = t_in * (one - rim_weight) + t_rim * rim_weight;
+                let g_loc = g_in * (one - rim_weight) + g_rim * rim_weight;
+                let k_plate_loc = (e_face * hundred) * (t_loc / ten) * (one - taper * (two / ten) * r_sq) + g_loc;
+                let k_local = k_plate_loc / (one + r_sq * (f32::from(6u8) / ten));
+                let k_series = (nom_k_shell * k_local) / (nom_k_shell + k_local);
+                let omega_sq_9 = (k_series / (f32::from(25u8) * m_eff)) + f32::from(16u8);
+                let c_9 = (nom_hyst_shell * (f32::from(65u8) / hundred) + plate_tan_d)
+                    * (omega_sq_9 / f32::from(18u8));
+                coupled_k_vals.push(omega_sq_9);
+                coupled_c_vals.push(c_9);
+                coupled_db_vals.push(d_buckle_shell);
+                coupled_v0_vals.push(v_pri);
+                if ox == zero && oy == zero {
+                    coupled_sec_k_vals.push(omega_sq_9);
+                    coupled_sec_c_vals.push(c_9);
+                    coupled_sec_db_vals.push(d_buckle_shell);
+                }
+            }
+        }
+    }
+
+    // --- Execute Stage C2 Mode-2 [B, 3] + Mode-3 [B, 9] + Secondary [B, 1] on ActiveBackend ---
+    let device = active_device();
+    let total_t = f32::from(15u8) / ten;
+    let dt = total_t / (spec.contact_steps as f32);
+    let eps_contact = one / (hundred * hundred * hundred);
+
+    let beta_rp = f32::from(35u8) / hundred;
+
+    // Mode-2 Rigid [B, 3] with Reissner-Pogorelov post-buckle softening
+    let rk_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(rigid_k_vals, Shape::new([b, 3])), &device);
+    let rc_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(rigid_c_vals, Shape::new([b, 3])), &device);
+    let rdb_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(rigid_db_vals, Shape::new([b, 3])), &device);
+    let mut r_delta = Tensor::<ActiveBackend, 2>::from_data(Data::new(vec![zero; b * 3], Shape::new([b, 3])), &device);
+    let mut r_vel = Tensor::<ActiveBackend, 2>::from_data(Data::new(vec![v_pri; b * 3], Shape::new([b, 3])), &device);
+    for _ in 0..spec.contact_steps {
+        let dp = r_delta.clone().add(r_delta.clone().abs()).mul_scalar(half);
+        let ex = dp.clone().sub(rdb_t.clone());
+        let ex_pos = ex.clone().add(ex.abs()).mul_scalar(half);
+        let f_el = rk_t.clone().mul(dp.clone()).div(ex_pos.mul_scalar(beta_rp).add_scalar(one));
+        let acc = f_el.add(rc_t.clone().mul(dp).mul(r_vel.clone())).neg();
+        r_vel = r_vel.add(acc.mul_scalar(dt));
+        r_delta = r_delta.add(r_vel.clone().mul_scalar(dt));
+    }
+    let r_v_end = r_vel.into_data().value;
+    let r_d_end = r_delta.into_data().value;
+
+    // Mode-3 9-Point Coupled [B, 9] with Reissner-Pogorelov post-buckle softening
+    let ck_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(coupled_k_vals, Shape::new([b, 9])), &device);
+    let cc_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(coupled_c_vals, Shape::new([b, 9])), &device);
+    let cdb_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(coupled_db_vals, Shape::new([b, 9])), &device);
+    let mut c_delta = Tensor::<ActiveBackend, 2>::from_data(Data::new(vec![zero; b * 9], Shape::new([b, 9])), &device);
+    let mut c_vel = Tensor::<ActiveBackend, 2>::from_data(Data::new(coupled_v0_vals, Shape::new([b, 9])), &device);
+    let mut c_accum = Tensor::<ActiveBackend, 2>::from_data(Data::new(vec![zero; b * 9], Shape::new([b, 9])), &device);
+    for _ in 0..spec.contact_steps {
+        let dp = c_delta.clone().add(c_delta.clone().abs()).mul_scalar(half);
+        c_accum = c_accum.add(dp.clone().div(dp.clone().add_scalar(eps_contact)));
+        let ex = dp.clone().sub(cdb_t.clone());
+        let ex_pos = ex.clone().add(ex.abs()).mul_scalar(half);
+        let f_el = ck_t.clone().mul(dp.clone()).div(ex_pos.mul_scalar(beta_rp).add_scalar(one));
+        let acc = f_el.add(cc_t.clone().mul(dp).mul(c_vel.clone())).neg();
+        c_vel = c_vel.add(acc.mul_scalar(dt));
+        c_delta = c_delta.add(c_vel.clone().mul_scalar(dt));
+    }
+    let c_v_end = c_vel.into_data().value;
+    let c_d_end = c_delta.into_data().value;
+    let c_dwell_vals = c_accum.into_data().value;
+
+    // Mode-3 Secondary Speed Center [B, 1] with Reissner-Pogorelov post-buckle softening
+    let sk_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(coupled_sec_k_vals, Shape::new([b, 1])), &device);
+    let sc_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(coupled_sec_c_vals, Shape::new([b, 1])), &device);
+    let sdb_t = Tensor::<ActiveBackend, 2>::from_data(Data::new(coupled_sec_db_vals, Shape::new([b, 1])), &device);
+    let mut s_delta = Tensor::<ActiveBackend, 2>::from_data(Data::new(vec![zero; b], Shape::new([b, 1])), &device);
+    let mut s_vel = Tensor::<ActiveBackend, 2>::from_data(Data::new(vec![v_sec; b], Shape::new([b, 1])), &device);
+    for _ in 0..spec.contact_steps {
+        let dp = s_delta.clone().add(s_delta.clone().abs()).mul_scalar(half);
+        let ex = dp.clone().sub(sdb_t.clone());
+        let ex_pos = ex.clone().add(ex.abs()).mul_scalar(half);
+        let f_el = sk_t.clone().mul(dp.clone()).div(ex_pos.mul_scalar(beta_rp).add_scalar(one));
+        let acc = f_el.add(sc_t.clone().mul(dp).mul(s_vel.clone())).neg();
+        s_vel = s_vel.add(acc.mul_scalar(dt));
+        s_delta = s_delta.add(s_vel.clone().mul_scalar(dt));
+    }
+    let s_v_end = s_vel.into_data().value;
+    let s_d_end = s_delta.into_data().value;
+
+    if r_v_end.iter().any(|v| !v.is_finite()) || c_v_end.iter().any(|v| !v.is_finite()) || s_v_end.iter().any(|v| !v.is_finite()) {
+        return Err(WorkerError::NonFiniteValue(
+            "non-finite tensor output in evaluate_coupled_form_impact_aero_batch",
+        ));
+    }
+
+    // --- Stage C4: Autodiff<B> 6-Lever Sensitivity Jacobian (explicitly grad_jacobian_*) ---
+    let mut rim_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(rim_w_vec, Shape::new([b])), &device).require_grad();
+    let mut scarf_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(scarf_vec, Shape::new([b])), &device).require_grad();
+    let mut taper_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(taper_vec, Shape::new([b])), &device).require_grad();
+    let mut pod_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(pod_m_vec, Shape::new([b])), &device).require_grad();
+    let mut wall_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(wall_t_vec, Shape::new([b])), &device).require_grad();
+    let mut hole_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(hole_r_vec, Shape::new([b])), &device).require_grad();
+    let g0_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(nom_g0_vec, Shape::new([b])), &device);
+    let target_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(target_cor_vec, Shape::new([b])), &device);
+    let pod_pos_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(pod_pos_vec, Shape::new([b])), &device);
+    let g_ratio_diff_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(g_ratio_diff_vec, Shape::new([b])), &device);
+    let e_face_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(e_face_vec, Shape::new([b])), &device);
+    let t_in_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(t_in_vec, Shape::new([b])), &device);
+    let g_in_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(g_in_vec, Shape::new([b])), &device);
+    let m_tot_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(m_tot_vec, Shape::new([b])), &device);
+
+    let ad_steps = if spec.contact_steps > 24 { 24u32 } else { spec.contact_steps };
+    let dt_ad = total_t / (ad_steps as f32);
+    let lr = f32::from(5u8) / hundred;
+    let micro_scale = f64::from(1_000_000u32);
+    let mut init_losses = vec![zero; b];
+    let mut final_losses = vec![zero; b];
+    let mut g_rim_last = vec![zero; b];
+    let mut g_scarf_last = vec![zero; b];
+    let mut g_taper_last = vec![zero; b];
+    let mut g_pod_last = vec![zero; b];
+    let mut g_wall_last = vec![zero; b];
+    let mut g_hole_last = vec![zero; b];
+
+    for iter_idx in 0..spec.adjoint_iters {
+        // Flow all 6 leaf tensors through coupled series plate/shell + modal mass + scarf-peel physics.
+        let k_plate_ad = e_face_ad
+            .clone()
+            .mul_scalar(hundred)
+            .mul(t_in_ad.clone().div_scalar(ten))
+            .mul(taper_ad.clone().mul_scalar(-two / ten).add_scalar(one))
+            .mul(rim_ad.clone().div_scalar(f32::from(35u8)).add_scalar(one))
+            .add(g_in_ad.clone());
+        let k_shell_ad = g0_ad
+            .clone()
+            .mul(wall_ad.clone().div_scalar(f32::from(25u8) / ten).powf_scalar(two))
+            .div(hole_ad.clone().div_scalar(ten).add_scalar(one));
+        let k_series_ad = k_shell_ad.clone().mul(k_plate_ad.clone()).div(k_shell_ad.add(k_plate_ad));
+        let m_eff_ad = m_tot_ad
+            .clone()
+            .div_scalar(hundred)
+            .add(pod_ad.clone().mul(pod_pos_ad.clone().add_scalar(half)).div_scalar(hundred));
+        let omega_ad = k_series_ad.div(m_eff_ad.mul_scalar(f32::from(25u8))).add_scalar(f32::from(16u8));
+        let c_ad = omega_ad.clone().div_scalar(f32::from(18u8)).mul_scalar(f32::from(13u8) / ten);
+
+        let mut d_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(vec![zero; b], Shape::new([b])), &device);
+        let mut v_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(vec![v_pri; b], Shape::new([b])), &device);
+        for _ in 0..ad_steps {
+            let dp = d_ad.clone().add(d_ad.clone().abs()).mul_scalar(half);
+            let acc = omega_ad.clone().mul(dp.clone()).add(c_ad.clone().mul(dp).mul(v_ad.clone())).neg();
+            v_ad = v_ad.add(acc.mul_scalar(dt_ad));
+            d_ad = d_ad.add(v_ad.clone().mul_scalar(dt_ad));
+        }
+        let cor_err = v_ad.abs().div_scalar(v_pri).sub(target_ad.clone());
+        let deg_to_rad = std::f32::consts::PI / f32::from(180u8);
+        let peel_margin_ad = g_ratio_diff_ad
+            .clone()
+            .mul(scarf_ad.clone().mul_scalar(deg_to_rad).sin())
+            .add_scalar(one)
+            .powf_scalar(-one)
+            .sub_scalar(f32::from(35u8) / hundred);
+        let peel_hinge = peel_margin_ad.neg().add_scalar(f32::from(65u8) / hundred);
+        let node_lever_err = pod_ad
+            .clone()
+            .mul(pod_pos_ad.clone().sub_scalar(f32::from(65u8) / hundred))
+            .add(rim_ad.clone().mul_scalar(f32::from(5u8) / hundred))
+            .div_scalar(ten);
+        let per_loss = cor_err
+            .clone()
+            .mul(cor_err)
+            .add(peel_hinge.clone().mul(peel_hinge))
+            .add(node_lever_err.clone().mul(node_lever_err).mul_scalar(f32::from(10u8) / hundred));
+        let loss_vals = per_loss.clone().into_data().value;
+        if iter_idx == 0 {
+            init_losses.copy_from_slice(&loss_vals);
+        }
+        if iter_idx + 1 == spec.adjoint_iters {
+            final_losses.copy_from_slice(&loss_vals);
+        }
+        let grads = per_loss.mean().backward();
+        let g1 = rim_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing rim grad"))?;
+        let g2 = scarf_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing scarf grad"))?;
+        let g3 = taper_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing taper grad"))?;
+        let g4 = pod_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing pod grad"))?;
+        let g5 = wall_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing wall grad"))?;
+        let g6 = hole_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing hole grad"))?;
+
+        if iter_idx + 1 == spec.adjoint_iters {
+            g_rim_last.copy_from_slice(&g1.clone().into_data().value);
+            g_scarf_last.copy_from_slice(&g2.clone().into_data().value);
+            g_taper_last.copy_from_slice(&g3.clone().into_data().value);
+            g_pod_last.copy_from_slice(&g4.clone().into_data().value);
+            g_wall_last.copy_from_slice(&g5.clone().into_data().value);
+            g_hole_last.copy_from_slice(&g6.clone().into_data().value);
+        }
+        rim_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(rim_ad.clone().inner().sub(g1.mul_scalar(lr))).require_grad();
+        scarf_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(scarf_ad.clone().inner().sub(g2.mul_scalar(lr))).require_grad();
+        taper_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(taper_ad.clone().inner().sub(g3.mul_scalar(lr))).require_grad();
+        pod_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(pod_ad.clone().inner().sub(g4.mul_scalar(lr))).require_grad();
+        wall_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(wall_ad.clone().inner().sub(g5.mul_scalar(lr))).require_grad();
+        hole_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(hole_ad.clone().inner().sub(g6.mul_scalar(lr))).require_grad();
+    }
+
+    // --- Assemble Candidate Outcomes (Stage C1..C4 + Stage C3 Handle/Acoustic/12-Ori RK4 Aero) ---
+    let mut outcomes = Vec::with_capacity(b);
+    let mut cbf_safe_count = 0u32;
+    let mut compliant_rigid_count = 0u32;
+    let mut head_min = i64::MAX;
+    let mut head_max = i64::MIN;
+    let mut grad_norm_sum = zero_f64;
+    let mut sum_init = zero_f64;
+    let mut sum_final = zero_f64;
+    let dt_us_scale = f64::from(1000u16) * (f64::from(total_t) / f64::from(spec.contact_steps));
+
+    for (idx, c) in spec.candidates.iter().enumerate() {
+        let mut r_cors = [0i64; 3];
+        let mut all_r_sep = true;
+        for t_i in 0..3 {
+            let de = r_d_end[idx * 3 + t_i];
+            let ve = r_v_end[idx * 3 + t_i];
+            if de <= zero && ve < zero {
+                r_cors[t_i] = f32_to_q20(-ve / v_pri);
+            } else {
+                r_cors[t_i] = 0;
+                all_r_sep = false;
+            }
+        }
+        let mut c_cors = [0i64; 9];
+        let mut sweet_hits = 0u32;
+        for j in 0..9 {
+            let de = c_d_end[idx * 9 + j];
+            let ve = c_v_end[idx * 9 + j];
+            if de <= zero && ve < zero {
+                c_cors[j] = f32_to_q20(-ve / v_pri);
+            }
+            if c_cors[j] >= (METRIC_Q20_ONE * 3) / 10 {
+                sweet_hits = sweet_hits.saturating_add(1);
+            }
+        }
+        let cor_center_q20 = c_cors[4];
+        let sweet_frac_q20 = ((i64::from(sweet_hits)) * METRIC_Q20_ONE) / 9;
+        let dwell_us = (f64::from(c_dwell_vals[idx * 9 + 4]) * dt_us_scale).round() as u64;
+        let sec_sep = s_d_end[idx] <= zero && s_v_end[idx] < zero;
+        let cor_sec_q20 = if sec_sep { f32_to_q20(-s_v_end[idx] / v_sec) } else { 0 };
+
+        // Stage C3: Handle grip peak g, wrist pronation impulse, acoustic centroid Hz, 12-ori RK4 aero dispersion.
+        let m_tot_g = q20_to_f32(total_mass_g_vec[idx]);
+        let grip_g = (v_pri * f32::from(9u8)) / (one + m_tot_g / hundred);
+        let wrist_imp = grip_g * q20_to_f32(c.aspect_ratio_q20) * (f32::from(15u8) / hundred);
+        let bend_hz = q20_to_f32(bending_hz_vec[idx]);
+        let tors_hz = q20_to_f32(torsion_hz_vec[idx]);
+        let ac_cent_hz = bend_hz * (f32::from(4u8) / ten) + tors_hz * (f32::from(6u8) / ten) + f32::from(650u16);
+
+        // 12-orientation true 4-stage RK4 SO(3) flight landing dispersion around candidate mean.
+        let pct_f64 = f64::from(100u8);
+        let half_rk = one_f64 / f64::from(2u8);
+        let two_f64 = f64::from(2u8);
+        let hole_drag = (f64::from(c.shell_hole_count) * f64::from(q20_to_f32(c.shell_hole_r_mm_q20))) / pct_f64;
+        let hole_asym = (f64::from(q20_to_f32(c.shell_hole_asym_scf_q20)) - one_f64).max(zero_f64);
+        let hole_count_factor = f64::from(40u8) / f64::from(c.shell_hole_count);
+        let drag_asym = ((f64::from(4u8) / pct_f64) + hole_asym * (f64::from(8u8) / pct_f64)) * hole_count_factor;
+        let m_shell_f64 = f64::from(q20_to_f32(c.shell_mass_g_q20));
+        let rk_dt = f64::from(5u8) / pct_f64;
+        let mut x_landings = [zero_f64; 12];
+        for (ori, x_out) in x_landings.iter_mut().enumerate() {
+            let phase = (f64::from(ori as u32) * std::f64::consts::PI) / f64::from(6u8);
+            let cd = (f64::from(42u8) / pct_f64) + drag_asym * phase.cos() + hole_drag * (f64::from(3u8) / pct_f64);
+            let drag_k = cd / m_shell_f64;
+            let mut vx = f64::from(v_pri);
+            let mut x_pos = zero_f64;
+            for _ in 0..10 {
+                let k1_v = -drag_k * vx * vx;
+                let k1_x = vx;
+                let v2 = vx + half_rk * rk_dt * k1_v;
+                let k2_v = -drag_k * v2 * v2;
+                let k2_x = v2;
+                let v3 = vx + half_rk * rk_dt * k2_v;
+                let k3_v = -drag_k * v3 * v3;
+                let k3_x = v3;
+                let v4 = vx + rk_dt * k3_v;
+                let k4_v = -drag_k * v4 * v4;
+                let k4_x = v4;
+                vx += (rk_dt / f64::from(6u8)) * (k1_v + two_f64 * k2_v + two_f64 * k3_v + k4_v);
+                x_pos += (rk_dt / f64::from(6u8)) * (k1_x + two_f64 * k2_x + two_f64 * k3_x + k4_x);
+            }
+            *x_out = x_pos;
+        }
+        let mean_x = x_landings.iter().sum::<f64>() / f64::from(12u8);
+        let disp_acc: f64 = x_landings.iter().map(|&x| (x - mean_x).abs()).sum();
+        let aero_disp_mm = (disp_acc / f64::from(12u8)) * f64::from(250u8);
+
+        let diss_pos = diss_pos_flags[idx];
+        let b_margin_q20 = buckling_margins_q20[idx];
+        let c_margin_q20 = crush_margins_q20[idx];
+        let p_margin_q20 = scarf_peel_margins_q20[idx];
+        let shell_oz_q20 = f32_to_q20((f64::from(q20_to_f32(c.shell_mass_g_q20)) / grams_per_oz) as f32);
+        let compliant = check_regime_cor_compliant(c.regime_category_tag, r_cors[1], shell_oz_q20);
+        if compliant {
+            compliant_rigid_count = compliant_rigid_count.saturating_add(1);
+        }
+        let cbf_safe = diss_pos && b_margin_q20 > 0 && c_margin_q20 > 0 && p_margin_q20 > 0 && all_r_sep && sec_sep;
+        if cbf_safe {
+            cbf_safe_count = cbf_safe_count.saturating_add(1);
+        }
+
+        let hn = head_node_mm_vec[idx];
+        if hn < head_min {
+            head_min = hn;
+        }
+        if hn > head_max {
+            head_max = hn;
+        }
+
+        let g_sq = g_rim_last[idx].powi(2)
+            + g_scarf_last[idx].powi(2)
+            + g_taper_last[idx].powi(2)
+            + g_pod_last[idx].powi(2)
+            + g_wall_last[idx].powi(2)
+            + g_hole_last[idx].powi(2);
+        grad_norm_sum += f64::from(g_sq.sqrt());
+        sum_init += f64::from(init_losses[idx]);
+        sum_final += f64::from(final_losses[idx]);
+
+        let rim_norm = (q20_to_f32(c.rim_width_mm_q20) / f32::from(35u8)).min(one);
+        let scarf_norm = ((f32::from(90u8) - q20_to_f32(c.scarf_angle_deg_q20)) / f32::from(75u8)).max(zero).min(one);
+        let grade_norm = q20_to_f32(c.core_grading_blend_q20);
+        let taper_norm = (q20_to_f32(c.edge_taper_ratio_q20) - one).abs().min(one);
+        let pod_norm = (q20_to_f32(c.pod_mass_g_q20) / f32::from(20u8)).min(one);
+        let mfg_complexity = (f32::from(15u8) / hundred) * rim_norm
+            + (f32::from(15u8) / hundred) * scarf_norm
+            + (f32::from(45u8) / hundred) * grade_norm
+            + (f32::from(15u8) / hundred) * taper_norm
+            + (f32::from(10u8) / hundred) * pod_norm;
+
+        outcomes.push(CoupledFormImpactAeroCandidateOutcome {
+            candidate_hash_u64: c.candidate_hash_u64,
+            bending_hz_q20: bending_hz_vec[idx],
+            torsion_hz_q20: torsion_hz_vec[idx],
+            head_node_mm_q20: hn,
+            total_mass_g_q20: total_mass_g_vec[idx],
+            cor_rigid_temps_q20: r_cors,
+            buckling_margin_q20: b_margin_q20,
+            cor_coupled_center_q20: cor_center_q20,
+            cor_coupled_secondary_q20: cor_sec_q20,
+            sweet_spot_area_frac_q20: sweet_frac_q20,
+            dwell_us,
+            crush_margin_q20: c_margin_q20,
+            scarf_peel_margin_q20: p_margin_q20,
+            mfg_complexity_q20: f32_to_q20(mfg_complexity),
+            grip_peak_g_q20: f32_to_q20(grip_g),
+            wrist_impulse_q20: f32_to_q20(wrist_imp),
+            acoustic_centroid_hz_q20: f32_to_q20(ac_cent_hz),
+            aero_disp_mm_q20: f32_to_q20(aero_disp_mm as f32),
+            grad_jacobian_rim_w_q20: f32_to_q20(g_rim_last[idx]),
+            grad_jacobian_scarf_q20: f32_to_q20(g_scarf_last[idx]),
+            grad_jacobian_taper_q20: f32_to_q20(g_taper_last[idx]),
+            grad_jacobian_pod_mass_q20: f32_to_q20(g_pod_last[idx]),
+            grad_jacobian_wall_t_q20: f32_to_q20(g_wall_last[idx]),
+            grad_jacobian_hole_r_q20: f32_to_q20(g_hole_last[idx]),
+            adjoint_initial_loss_micro: (f64::from(init_losses[idx]) * micro_scale).round() as u64,
+            adjoint_final_loss_micro: (f64::from(final_losses[idx]) * micro_scale).round() as u64,
+            dissipation_positive: diss_pos,
+            cor_rigid_compliant: compliant,
+            cbf_safe,
+            fto_exclusion_flags: c.fto_exclusion_flags,
+        });
+    }
+
+    let eval_count = u32::try_from(outcomes.len()).map_or(u32::MAX, |v| v);
+    let adjoint_grad_norm_micro = ((grad_norm_sum / (b as f64)) * micro_scale).round() as u64;
+
+    Ok(CoupledFormImpactAeroBatchOutcome {
+        evaluated_count: eval_count,
+        cbf_safe_count,
+        compliant_rigid_count,
+        head_node_min_mm_q20: head_min,
+        head_node_max_mm_q20: head_max,
         adjoint_grad_norm_micro,
         adjoint_loss_decreased: sum_final < sum_init,
         candidates: outcomes,
