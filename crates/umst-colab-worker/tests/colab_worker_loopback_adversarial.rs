@@ -1312,8 +1312,8 @@ fn p78d_shell_impact_adjoint_batch_wlf_cbf_and_grad_norm() {
                 hole_count: 40,
                 hole_asym_scf_q20: to_q20(1.25),
                 face_stiffness_q20: to_q20(1.15),
-                prony_g0_mpa_q20: to_q20(1100.0),
-                prony_loss_tan_q20: to_q20(0.08),
+                prony_g0_mpa_q20: to_q20(500.0),
+                prony_loss_tan_q20: to_q20(0.25),
                 wlf_c1_q20: to_q20(17.4),
                 wlf_c2_k_q20: to_q20(51.6),
                 t_ref_k_q20: to_q20(294.15),
@@ -1330,8 +1330,8 @@ fn p78d_shell_impact_adjoint_batch_wlf_cbf_and_grad_norm() {
                 hole_count: 40,
                 hole_asym_scf_q20: to_q20(1.25),
                 face_stiffness_q20: to_q20(1.15),
-                prony_g0_mpa_q20: to_q20(1100.0),
-                prony_loss_tan_q20: to_q20(0.08),
+                prony_g0_mpa_q20: to_q20(500.0),
+                prony_loss_tan_q20: to_q20(0.25),
                 wlf_c1_q20: to_q20(17.4),
                 wlf_c2_k_q20: to_q20(51.6),
                 t_ref_k_q20: to_q20(294.15),
@@ -1416,6 +1416,12 @@ fn p78d_shell_impact_adjoint_batch_wlf_cbf_and_grad_norm() {
 
     assert_eq!(out.evaluated_count, 3);
     assert_eq!(out.cbf_safe_count, 2);
+    assert!(
+        out.compliant_primary_count > 0,
+        "expected >= 1 compliant candidate under P78d.1 hysteresis calibration; c0_cor={:.4}, c2_cor={:.4}",
+        out.candidates[0].cor_primary_q20 as f64 / q,
+        out.candidates[2].cor_primary_q20 as f64 / q
+    );
     assert!(out.adjoint_grad_norm_micro > 0);
     assert!(out.adjoint_loss_decreased);
 

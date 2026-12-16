@@ -2829,45 +2829,55 @@ pub fn evaluate_shell_impact_adjoint_batch(
         let b_margin = (p_crit - p_impact) / p_crit;
         buckling_margins_q20.push(f32_to_q20(b_margin));
 
-        let diss_sign = if c.is_inverted_dissipation_falsification {
-            -one
-        } else {
-            one
-        };
         diss_pos_flags.push(!c.is_inverted_dissipation_falsification && tan_d >= zero);
 
         let mut nom_mod = one;
-        let mut nom_damp = zero;
+        let mut nom_hyst_base = zero;
+        let four = f32::from(4u8);
+        let exp_wlf = f32::from(15u8) / hundred;
+        let h_base = f32::from(85u8) / hundred;
+        let h_slope = f32::from(35u8) / ten;
+        let twenty_five = f32::from(25u8);
+        let sixteen = f32::from(16u8);
+        let eighteen = f32::from(18u8);
         for (t_i, &tk) in temps_k.iter().enumerate() {
             let dt_k = tk - t_ref;
             let denom = c2 + dt_k;
             let safe_denom = if denom.abs() < one { one } else { denom };
             let log10_at = (-c1 * dt_k) / safe_denom;
-            let log10_clamped = log10_at.tanh() * two;
+            let log10_clamped = (log10_at / four).tanh() * two;
             let a_t = ten.powf(log10_clamped);
             let mod_scale = one / (one + tan_d * a_t.powf(-quarter));
             let k_shell = g0 * mod_scale * t_norm * t_norm / (scf * hole_factor);
             // Series shell-plate stiffness coupling: k_coupled = (k_shell * k_face_scaled) / (k_shell + k_face_scaled).
             let k_face_scaled = k_face * hundred * ten;
             let k_coupled = (k_shell * k_face_scaled) / (k_shell + k_face_scaled);
-            let c_damp = diss_sign * (tan_d + f32::from(5u8) / hundred) * a_t.powf(-quarter);
+            let omega_sq_scalar = k_coupled / twenty_five + sixteen;
+            let hyst_base = if c.is_inverted_dissipation_falsification {
+                -(f32::from(5u8) / hundred)
+            } else {
+                (h_base + h_slope * tan_d) * a_t.powf(-exp_wlf)
+            };
+            let c_eff = hyst_base * (omega_sq_scalar / eighteen);
             k_eff_vals.push(k_coupled);
-            damp_vals.push(c_damp);
+            damp_vals.push(c_eff);
             v0_vals.push(v_pri);
             if t_i == 1 {
                 nom_mod = mod_scale;
-                nom_damp = c_damp;
+                nom_hyst_base = hyst_base;
             }
         }
         // 4th column: secondary high-speed impact at nominal temperature (T[1]).
         let k_shell_nom = g0 * nom_mod * t_norm * t_norm / (scf * hole_factor);
         let k_face_scaled = k_face * hundred * ten;
         let k_coupled_nom = (k_shell_nom * k_face_scaled) / (k_shell_nom + k_face_scaled);
+        let omega_sq_nom = k_coupled_nom / twenty_five + sixteen;
+        let c_eff_nom = nom_hyst_base * (omega_sq_nom / eighteen);
         k_eff_vals.push(k_coupled_nom);
-        damp_vals.push(nom_damp);
+        damp_vals.push(c_eff_nom);
         v0_vals.push(v_sec);
         g0_nom_vec.push(g0 * nom_mod);
-        c_nom_vec.push(nom_damp);
+        c_nom_vec.push(nom_hyst_base);
     }
 
     // 1. Batched [B, 4] unilateral Hunt-Crossley contact time-marching on ActiveBackend (zero per-step readback).
@@ -2887,8 +2897,8 @@ pub fn evaluate_shell_impact_adjoint_batch(
     let mut vel = v0_t;
     let mut contact_accum: Tensor<ActiveBackend, 2> =
         Tensor::from_data(Data::new(vec![zero; b * 4], Shape::new([b, 4])), &device);
-    let omega_sq = k_t.div_scalar(hundred).add_scalar(one);
-    let c_norm = c_t.mul_scalar(f32::from(2u8) / ten);
+    let omega_sq = k_t.div_scalar(f32::from(25u8)).add_scalar(f32::from(16u8));
+    let c_norm = c_t;
 
     for _ in 0..spec.contact_steps {
         // Unilateral contact mask: delta_pos = (delta + |delta|) / 2 (zero force once separated).
@@ -2907,8 +2917,12 @@ pub fn evaluate_shell_impact_adjoint_batch(
     }
 
     let v_reb_vals = vel.into_data().value;
+    let delta_end_vals = delta.into_data().value;
     let contact_vals = contact_accum.into_data().value;
-    if v_reb_vals.iter().any(|v| !v.is_finite()) || contact_vals.iter().any(|v| !v.is_finite()) {
+    if v_reb_vals.iter().any(|v| !v.is_finite())
+        || delta_end_vals.iter().any(|v| !v.is_finite())
+        || contact_vals.iter().any(|v| !v.is_finite())
+    {
         return Err(WorkerError::NonFiniteValue(
             "non-finite tensor output in evaluate_shell_impact_adjoint_batch",
         ));
@@ -2984,8 +2998,12 @@ pub fn evaluate_shell_impact_adjoint_batch(
             .clone()
             .mul(k_face_scaled_ad.clone())
             .div(k_shell_ad.add(k_face_scaled_ad));
-        let omega_sq_ad = k_coupled_ad.div_scalar(hundred).add_scalar(one);
-        let c_norm_ad = c_ad.clone().mul_scalar(f32::from(2u8) / ten);
+        let omega_sq_ad = k_coupled_ad
+            .div_scalar(f32::from(25u8))
+            .add_scalar(f32::from(16u8));
+        let c_norm_ad = c_ad
+            .clone()
+            .mul(omega_sq_ad.clone().div_scalar(f32::from(18u8)));
 
         let mut delta_ad: Tensor<ActiveAutodiffBackend, 1> =
             Tensor::from_data(Data::new(vec![zero; b], Shape::new([b])), &device);
@@ -3093,18 +3111,36 @@ pub fn evaluate_shell_impact_adjoint_batch(
 
     for (idx, c) in spec.candidates.iter().enumerate() {
         let mut cor_temps = [0i64; 3];
+        let mut all_pri_separated = true;
         for t_idx in 0..3 {
-            let v_reb = v_reb_vals[idx * 4 + t_idx].abs();
-            cor_temps[t_idx] = f32_to_q20(v_reb / v_pri);
+            let d_end = delta_end_vals[idx * 4 + t_idx];
+            let v_end = v_reb_vals[idx * 4 + t_idx];
+            if d_end <= zero && v_end < zero {
+                cor_temps[t_idx] = f32_to_q20(-v_end / v_pri);
+            } else {
+                cor_temps[t_idx] = 0;
+                all_pri_separated = false;
+            }
         }
         let cor_pri_q20 = cor_temps[1];
-        let cor_sec_q20 = f32_to_q20(v_reb_vals[idx * 4 + 3].abs() / v_sec);
+        let sec_d = delta_end_vals[idx * 4 + 3];
+        let sec_v = v_reb_vals[idx * 4 + 3];
+        let sec_separated = sec_d <= zero && sec_v < zero;
+        let cor_sec_q20 = if sec_separated {
+            f32_to_q20(-sec_v / v_sec)
+        } else {
+            0
+        };
         let dwell_steps = f64::from(contact_vals[idx * 4 + 1]);
         let dwell_us = (dwell_steps * dt_us_scale).round() as u64;
 
         let b_margin_q20 = buckling_margins_q20[idx];
         let diss_pos = diss_pos_flags[idx];
-        let cbf_safe = diss_pos && b_margin_q20 > 0 && cor_pri_q20 <= METRIC_Q20_ONE;
+        let cbf_safe = diss_pos
+            && b_margin_q20 > 0
+            && all_pri_separated
+            && sec_separated
+            && cor_pri_q20 <= METRIC_Q20_ONE;
         if cbf_safe {
             cbf_safe_count = cbf_safe_count.saturating_add(1);
         }
