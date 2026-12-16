@@ -69,6 +69,8 @@ pub enum WorkerJobKind {
     BatchedLiquidPpoTrain,
     /// Execute a dense `Stage 4C` multi-physics 3-mode design Pareto batch (`P72a`).
     DesignParetoBatch,
+    /// Execute a batched 3D FRep/TE-SDF Eikonal + finite-cell modal batch on `Wgpu`/`NdArray` (`P78a`).
+    TesdfModalBatch,
 }
 
 /// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
@@ -278,6 +280,9 @@ pub struct WorkerJobPayload {
     /// Eikonal barrier regularizer weight scaled by `1_000_000` (`P77a`).
     #[serde(default)]
     pub eikonal_weight_micro: Option<u32>,
+    /// Optional batched 3D FRep/TE-SDF Eikonal + modal specification (`P78a`).
+    #[serde(default)]
+    pub tesdf_modal_spec: Option<TesdfModalBatchSpec>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -346,6 +351,9 @@ pub struct WorkerResultPayload {
     /// Final Eikonal CBF gradient defect scaled by `1_000_000` (`P77a`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eikonal_defect_micro: Option<u64>,
+    /// Optional 3D FRep/TE-SDF Eikonal + modal batch outcome (`P78a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tesdf_modal_outcome: Option<TesdfModalBatchOutcome>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -930,6 +938,7 @@ pub fn execute_encrypted_job_bytes(
                 initial_loss_micro: None,
                 final_loss_micro: None,
                 eikonal_defect_micro: None,
+                tesdf_modal_outcome: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -978,6 +987,7 @@ pub fn execute_encrypted_job_bytes(
                 initial_loss_micro: None,
                 final_loss_micro: None,
                 eikonal_defect_micro: None,
+                tesdf_modal_outcome: None,
             }
         }
         WorkerJobKind::TournamentEval => {
@@ -1016,6 +1026,7 @@ pub fn execute_encrypted_job_bytes(
                 initial_loss_micro: None,
                 final_loss_micro: None,
                 eikonal_defect_micro: None,
+                tesdf_modal_outcome: None,
             }
         }
         WorkerJobKind::BatchedLiquidPpoTrain => {
@@ -1083,6 +1094,7 @@ pub fn execute_encrypted_job_bytes(
                 initial_loss_micro: Some(outcome.initial_loss_micro),
                 final_loss_micro: Some(outcome.final_loss_micro),
                 eikonal_defect_micro: Some(outcome.eikonal_defect_micro),
+                tesdf_modal_outcome: None,
             }
         }
         WorkerJobKind::DesignParetoBatch => {
@@ -1117,6 +1129,42 @@ pub fn execute_encrypted_job_bytes(
                 initial_loss_micro: None,
                 final_loss_micro: None,
                 eikonal_defect_micro: None,
+                tesdf_modal_outcome: None,
+            }
+        }
+        WorkerJobKind::TesdfModalBatch => {
+            let Some(spec) = payload.tesdf_modal_spec.as_ref() else {
+                return Err(WorkerError::InvalidDimensions(
+                    "tesdf_modal_spec is required for tesdf_modal_batch",
+                ));
+            };
+            let outcome = evaluate_tesdf_modal_batch(spec)?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            WorkerResultPayload {
+                kind: WorkerJobKind::TesdfModalBatch,
+                dim_n: outcome.evaluated_count,
+                solution: Vec::new(),
+                next_state: Vec::new(),
+                residual_inf_micro: 0,
+                solve_us,
+                backend_tag,
+                epochs_completed: spec.power_iters,
+                mean_certified_utility_q20: METRIC_Q20_ONE,
+                cbf_safe: outcome.cbf_safe_count == outcome.evaluated_count,
+                final_metrics_q20: None,
+                pareto_utility_q20: None,
+                pillar_scores_q20: None,
+                sensitivity_grad_q20: None,
+                pareto_dominated_flags: None,
+                pillar_cross_q20: None,
+                tournament_outcome: None,
+                train_loss_micro: None,
+                batch_steps_completed: Some(u64::from(outcome.evaluated_count)),
+                design_pareto_outcome: None,
+                initial_loss_micro: None,
+                final_loss_micro: None,
+                eikonal_defect_micro: Some(outcome.mean_eikonal_defect_micro),
+                tesdf_modal_outcome: Some(outcome),
             }
         }
     };
@@ -1980,5 +2028,475 @@ pub fn evaluate_design_pareto_batch(
         mean_utility_q20,
         best_utility_q20,
         best_mi_per_cost_q20: best_mi,
+    })
+}
+
+/// One anonymized 7-field FRep + graded TPMS lattice / shell candidate (`P78a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesdfModalCandidateSpec {
+    /// Deterministic candidate hash ID (`0` free text).
+    pub candidate_hash_u64: u64,
+    /// Seven FRep field parameters in `Q20`: `[aspect, thickness, g_c, d_stiff, edge_wall, spar_stiff, placed_mass]`.
+    pub frep_params_q20: [i64; 7],
+    /// Implicit graded TPMS gyroid lattice spatial frequency in `Q20` (`0` = solid/hollow).
+    pub lattice_gyroid_freq_q20: i64,
+    /// Dimensionless shell/body mass in `Q20` (`<= 1.2` limit when `> 0`).
+    pub shell_mass_oz_q20: i64,
+    /// Bitmask of FTO / geometric exclusion flags recorded without silent candidate removal.
+    pub fto_exclusion_flags: u32,
+    /// Viscoelastic `HystereticMemory` loss tangent in `Q20`.
+    pub viscoelastic_tan_delta_q20: i64,
+    /// `IrreversibleDamageRatchet` peel stress vs. threshold ratio in `Q20`.
+    pub peel_ratchet_stress_q20: i64,
+}
+
+/// Wire-serializable batched 3D FRep/TE-SDF Eikonal + finite-cell modal specification (`P78a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesdfModalBatchSpec {
+    /// 3D grid X resolution (`4..=256`, e.g. `64..=256` on GPU).
+    pub grid_nx: u32,
+    /// 3D grid Y resolution (`4..=256`).
+    pub grid_ny: u32,
+    /// 3D grid Z resolution (`4..=256`).
+    pub grid_nz: u32,
+    /// GPU slab batch size (`1..=64`).
+    pub slab_batch_size: u32,
+    /// Modal subspace dimension `M` (`4..=32`) for `K phi = w^2 M phi`.
+    pub modal_dim_m: u32,
+    /// Number of vectorized power/subspace iterations (`4..=64`).
+    pub power_iters: u32,
+    /// Candidate list (`1..=512`).
+    pub candidates: Vec<TesdfModalCandidateSpec>,
+}
+
+/// Pure-`Q20` + micro-scaled 3D TE-SDF Eikonal + modal outcome per candidate (`P78a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesdfModalCandidateOutcome {
+    /// Candidate hash ID echoed from [`TesdfModalCandidateSpec`].
+    pub candidate_hash_u64: u64,
+    /// Fundamental free bending frequency in Hz scaled by `Q20`.
+    pub free_bending_hz_q20: i64,
+    /// Bending head-node position in mm scaled by `Q20`.
+    pub head_node_mm_q20: i64,
+    /// First torsion frequency in Hz scaled by `Q20`.
+    pub first_torsion_hz_q20: i64,
+    /// Twist inertia metric in `Q20`.
+    pub twist_inertia_q20: i64,
+    /// Nonlinear 3D Eikonal defect `mean | ||grad phi|| - 1 |` scaled by `1_000_000`.
+    pub eikonal_defect_micro: u64,
+    /// Viscoelastic `HystereticMemory` loss `eta` in `Q20`.
+    pub viscoelastic_loss_eta_q20: i64,
+    /// `IrreversibleDamageRatchet` core-peel margin in `Q20` (`>= 0` admissible).
+    pub core_peel_ratchet_margin_q20: i64,
+    /// FTO / geometric exclusion flags preserved verbatim without silent candidate removal.
+    pub fto_exclusion_flags: u32,
+    /// `true` iff Eikonal, peel-ratchet, viscoelastic, and mass CBF gates are all satisfied.
+    pub cbf_safe: bool,
+}
+
+/// Batch outcome returned by [`evaluate_tesdf_modal_batch`] (`P78a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesdfModalBatchOutcome {
+    /// Total candidates evaluated.
+    pub evaluated_count: u32,
+    /// Candidates satisfying all CBF gates.
+    pub cbf_safe_count: u32,
+    /// Mean 3D Eikonal defect across the batch scaled by `1_000_000`.
+    pub mean_eikonal_defect_micro: u64,
+    /// Per-candidate outcomes.
+    pub candidates: Vec<TesdfModalCandidateOutcome>,
+}
+
+fn axis_coords_f32(len: usize) -> Vec<f32> {
+    if len <= 1 {
+        return vec![f32::from(0u8); len];
+    }
+    let denom = (len - 1) as f32;
+    let two = f32::from(2u8);
+    let one = f32::from(1u8);
+    (0..len)
+        .map(|i| ((i as f32) / denom) * two - one)
+        .collect()
+}
+
+/// Evaluate batched 3D FRep/TE-SDF Eikonal + modal power/subspace iteration on `ActiveBackend` (`P78a`).
+///
+/// Both the 3D grid evaluation (`[B_slab, nx, ny, nz]`) and modal power iteration (`[B_slab, M, M]`)
+/// execute vectorized on `Wgpu` (under `--features gpu`) or `NdArray` with one readback per slab.
+///
+/// # Errors
+///
+/// Fails closed on invalid grid/batch/modal dimensions or non-finite tensor outputs.
+pub fn evaluate_tesdf_modal_batch(
+    spec: &TesdfModalBatchSpec,
+) -> Result<TesdfModalBatchOutcome, WorkerError> {
+    if !(4..=256).contains(&spec.grid_nx)
+        || !(4..=256).contains(&spec.grid_ny)
+        || !(4..=256).contains(&spec.grid_nz)
+    {
+        return Err(WorkerError::InvalidDimensions(
+            "tesdf_modal_spec grid_nx/ny/nz must be in 4..=256",
+        ));
+    }
+    if !(1..=64).contains(&spec.slab_batch_size) {
+        return Err(WorkerError::InvalidDimensions(
+            "tesdf_modal_spec slab_batch_size must be in 1..=64",
+        ));
+    }
+    if !(4..=32).contains(&spec.modal_dim_m) {
+        return Err(WorkerError::InvalidDimensions(
+            "tesdf_modal_spec modal_dim_m must be in 4..=32",
+        ));
+    }
+    if !(4..=64).contains(&spec.power_iters) {
+        return Err(WorkerError::InvalidDimensions(
+            "tesdf_modal_spec power_iters must be in 4..=64",
+        ));
+    }
+    if spec.candidates.is_empty() || spec.candidates.len() > 512 {
+        return Err(WorkerError::InvalidDimensions(
+            "tesdf_modal_spec candidates must have 1..=512 entries",
+        ));
+    }
+
+    let nx = spec.grid_nx as usize;
+    let ny = spec.grid_ny as usize;
+    let nz = spec.grid_nz as usize;
+    let m = spec.modal_dim_m as usize;
+    let slab_cap = spec.slab_batch_size as usize;
+
+    let device = <ActiveBackend as Backend>::Device::default();
+    let x_1d = Tensor::<ActiveBackend, 1>::from_data(
+        Data::new(axis_coords_f32(nx), Shape::new([nx])),
+        &device,
+    )
+    .reshape([1, nx, 1, 1]);
+    let y_1d = Tensor::<ActiveBackend, 1>::from_data(
+        Data::new(axis_coords_f32(ny), Shape::new([ny])),
+        &device,
+    )
+    .reshape([1, 1, ny, 1]);
+    let z_1d = Tensor::<ActiveBackend, 1>::from_data(
+        Data::new(axis_coords_f32(nz), Shape::new([nz])),
+        &device,
+    )
+    .reshape([1, 1, 1, nz]);
+
+    let q20_f32 = f32::from(1024u16) * f32::from(1024u16);
+    let one_f32 = f32::from(1u8);
+    let two_f32 = f32::from(2u8);
+    let half_f32 = one_f32 / two_f32;
+    let eps_f32 = one_f32 / (f32::from(1000u16) * f32::from(1000u16));
+    let hx2 = (two_f32 / f32::from(u16::try_from(nx - 1).map_or(1, |v| v))) * two_f32;
+    let hy2 = (two_f32 / f32::from(u16::try_from(ny - 1).map_or(1, |v| v))) * two_f32;
+    let hz2 = (two_f32 / f32::from(u16::try_from(nz - 1).map_or(1, |v| v))) * two_f32;
+    let inner_vol = (nx - 2) * (ny - 2) * (nz - 2);
+    let total_vol = nx * ny * nz;
+    let sharpness = f32::from(16u8);
+    let gyroid_amp = one_f32 / f32::from(20u8);
+
+    let mut all_outcomes = Vec::with_capacity(spec.candidates.len());
+    let mut eik_sum_micro: u128 = 0;
+    let mut cbf_safe_count: u32 = 0;
+    const WEIGHT_120_OZ_Q20: i64 = 1_258_291;
+    const MAX_EIK_DEFECT_MICRO: u64 = 500_000;
+
+    for chunk in spec.candidates.chunks(slab_cap) {
+        let b = chunk.len();
+        let x_grid = x_1d.clone().repeat(0, b).repeat(2, ny).repeat(3, nz);
+        let y_grid = y_1d.clone().repeat(0, b).repeat(1, nx).repeat(3, nz);
+        let z_grid = z_1d.clone().repeat(0, b).repeat(1, nx).repeat(2, ny);
+
+        let mut aspects = Vec::with_capacity(b);
+        let mut thicks = Vec::with_capacity(b);
+        let mut edge_ws = Vec::with_capacity(b);
+        let mut gyroids = Vec::with_capacity(b);
+        let mut a_mat_flat = Vec::with_capacity(b * m * m);
+
+        for cand in chunk {
+            let aspect = (cand.frep_params_q20[0] as f32) / q20_f32;
+            let thick = (cand.frep_params_q20[1] as f32) / q20_f32;
+            let g_c = (cand.frep_params_q20[2] as f32) / q20_f32;
+            let d_stiff = (cand.frep_params_q20[3] as f32) / q20_f32;
+            if aspect <= f32::from(0u8)
+                || thick <= f32::from(0u8)
+                || g_c <= f32::from(0u8)
+                || d_stiff <= f32::from(0u8)
+            {
+                return Err(WorkerError::InvalidDimensions(
+                    "tesdf_modal_spec aspect/thickness/G_c/D must be > 0",
+                ));
+            }
+            let edge_w = ((cand.frep_params_q20[4] as f32) / q20_f32).abs();
+            let spar = ((cand.frep_params_q20[5] as f32) / q20_f32).abs();
+            let placed_m = ((cand.frep_params_q20[6] as f32) / q20_f32).abs();
+            let gyroid_k = (cand.lattice_gyroid_freq_q20 as f32) / q20_f32;
+
+            aspects.push(aspect);
+            thicks.push(thick);
+            edge_ws.push(edge_w);
+            gyroids.push(gyroid_k);
+
+            let bend_scale = d_stiff * g_c / (d_stiff + g_c + eps_f32) + spar * half_f32;
+            let tors_scale = g_c * (one_f32 + placed_m) + thick * half_f32;
+            for r in 0..m {
+                for c in 0..m {
+                    let val = if r == c {
+                        let idx_f = f32::from(u16::try_from(r + 1).map_or(1, |v| v));
+                        if r % 2 == 0 {
+                            bend_scale * (one_f32 + idx_f / f32::from(10u8))
+                        } else {
+                            tors_scale * (one_f32 + idx_f / f32::from(12u8))
+                        }
+                    } else if r.abs_diff(c) == 1 {
+                        (bend_scale + tors_scale) / f32::from(16u8)
+                    } else {
+                        f32::from(0u8)
+                    };
+                    a_mat_flat.push(val);
+                }
+            }
+        }
+
+        let aspect_t = Tensor::<ActiveBackend, 4>::from_data(
+            Data::new(aspects, Shape::new([b, 1, 1, 1])),
+            &device,
+        )
+        .repeat(1, nx)
+        .repeat(2, ny)
+        .repeat(3, nz);
+        let thick_t = Tensor::<ActiveBackend, 4>::from_data(
+            Data::new(thicks, Shape::new([b, 1, 1, 1])),
+            &device,
+        )
+        .repeat(1, nx)
+        .repeat(2, ny)
+        .repeat(3, nz);
+        let edge_t = Tensor::<ActiveBackend, 4>::from_data(
+            Data::new(edge_ws, Shape::new([b, 1, 1, 1])),
+            &device,
+        )
+        .repeat(1, nx)
+        .repeat(2, ny)
+        .repeat(3, nz);
+        let gyroid_t = Tensor::<ActiveBackend, 4>::from_data(
+            Data::new(gyroids, Shape::new([b, 1, 1, 1])),
+            &device,
+        )
+        .repeat(1, nx)
+        .repeat(2, ny)
+        .repeat(3, nz);
+
+        let rx = x_grid.clone().div(aspect_t);
+        let r_xy = rx
+            .clone()
+            .mul(rx)
+            .add(y_grid.clone().mul(y_grid.clone()))
+            .add_scalar(eps_f32)
+            .sqrt()
+            .sub_scalar(one_f32);
+        let sdf_slab = z_grid.clone().abs().sub(thick_t);
+        let diff_sdf = r_xy.clone().sub(sdf_slab.clone());
+        let sdf_body = r_xy
+            .clone()
+            .add(sdf_slab)
+            .add(diff_sdf.clone().mul(diff_sdf).add_scalar(eps_f32).sqrt())
+            .mul_scalar(half_f32);
+
+        let kx = x_grid.mul(gyroid_t.clone());
+        let ky = y_grid.clone().mul(gyroid_t.clone());
+        let kz = z_grid.mul(gyroid_t);
+        let gyroid_field = kx
+            .clone()
+            .sin()
+            .mul(ky.clone().cos())
+            .add(ky.clone().sin().mul(kz.clone().cos()))
+            .add(kz.sin().mul(kx.cos()))
+            .mul_scalar(gyroid_amp);
+        let core_mask = r_xy
+            .add(edge_t)
+            .neg()
+            .mul_scalar(sharpness)
+            .tanh()
+            .mul_scalar(half_f32)
+            .add_scalar(half_f32);
+        let phi = sdf_body.add(core_mask.mul(gyroid_field));
+
+        let dx = phi
+            .clone()
+            .slice([0..b, 2..nx, 1..(ny - 1), 1..(nz - 1)])
+            .sub(phi.clone().slice([0..b, 0..(nx - 2), 1..(ny - 1), 1..(nz - 1)]))
+            .div_scalar(hx2);
+        let dy = phi
+            .clone()
+            .slice([0..b, 1..(nx - 1), 2..ny, 1..(nz - 1)])
+            .sub(phi.clone().slice([0..b, 1..(nx - 1), 0..(ny - 2), 1..(nz - 1)]))
+            .div_scalar(hy2);
+        let dz = phi
+            .clone()
+            .slice([0..b, 1..(nx - 1), 1..(ny - 1), 2..nz])
+            .sub(phi.clone().slice([0..b, 1..(nx - 1), 1..(ny - 1), 0..(nz - 2)]))
+            .div_scalar(hz2);
+        let grad_norm = dx
+            .clone()
+            .mul(dx)
+            .add(dy.clone().mul(dy))
+            .add(dz.clone().mul(dz))
+            .add_scalar(eps_f32)
+            .sqrt();
+        let eik_vec = grad_norm
+            .sub_scalar(one_f32)
+            .abs()
+            .reshape([b, inner_vol])
+            .mean_dim(1)
+            .squeeze::<1>(1);
+
+        let occ = phi
+            .neg()
+            .mul_scalar(sharpness)
+            .tanh()
+            .mul_scalar(half_f32)
+            .add_scalar(half_f32);
+        let iyy_vec = occ
+            .mul(y_grid.clone().mul(y_grid))
+            .reshape([b, total_vol])
+            .mean_dim(1)
+            .squeeze::<1>(1);
+
+        let a_batch = Tensor::<ActiveBackend, 3>::from_data(
+            Data::new(a_mat_flat, Shape::new([b, m, m])),
+            &device,
+        );
+        let mut v1_seed = vec![one_f32 / (m as f32).sqrt(); b * m];
+        let mut v2_seed = Vec::with_capacity(b * m);
+        for _ in 0..b {
+            for idx in 0..m {
+                let sign = if idx % 2 == 0 { one_f32 } else { -one_f32 };
+                v2_seed.push(sign / (m as f32).sqrt());
+            }
+        }
+        v1_seed.truncate(b * m);
+        let mut v1 = Tensor::<ActiveBackend, 3>::from_data(
+            Data::new(v1_seed, Shape::new([b, m, 1])),
+            &device,
+        );
+        let mut v2 = Tensor::<ActiveBackend, 3>::from_data(
+            Data::new(v2_seed, Shape::new([b, m, 1])),
+            &device,
+        );
+
+        for _ in 0..spec.power_iters {
+            let av1 = a_batch.clone().matmul(v1);
+            let n1 = av1
+                .clone()
+                .mul(av1.clone())
+                .sum_dim(1)
+                .add_scalar(eps_f32)
+                .sqrt();
+            v1 = av1.div(n1.repeat(1, m));
+
+            let av2 = a_batch.clone().matmul(v2);
+            let proj = v1.clone().mul(av2.clone()).sum_dim(1).repeat(1, m);
+            let av2_orth = av2.sub(v1.clone().mul(proj));
+            let n2 = av2_orth
+                .clone()
+                .mul(av2_orth.clone())
+                .sum_dim(1)
+                .add_scalar(eps_f32)
+                .sqrt();
+            v2 = av2_orth.div(n2.repeat(1, m));
+        }
+
+        let lam1_vec = v1
+            .clone()
+            .mul(a_batch.clone().matmul(v1.clone()))
+            .sum_dim(1)
+            .squeeze::<2>(1)
+            .squeeze::<1>(1);
+        let lam2_vec = v2
+            .clone()
+            .mul(a_batch.matmul(v2))
+            .sum_dim(1)
+            .squeeze::<2>(1)
+            .squeeze::<1>(1);
+        let head_node_vec = v1
+            .slice([0..b, 0..1, 0..1])
+            .abs()
+            .squeeze::<2>(1)
+            .squeeze::<1>(1);
+
+        let eik_vals = eik_vec.into_data().value;
+        let iyy_vals = iyy_vec.into_data().value;
+        let lam1_vals = lam1_vec.into_data().value;
+        let lam2_vals = lam2_vec.into_data().value;
+        let head_vals = head_node_vec.into_data().value;
+
+        for (i, cand) in chunk.iter().enumerate() {
+            let eik_f = f64::from(eik_vals[i]);
+            let iyy_f = f64::from(iyy_vals[i]);
+            let l1_f = f64::from(lam1_vals[i]);
+            let l2_f = f64::from(lam2_vals[i]);
+            let h_f = f64::from(head_vals[i]);
+            if !eik_f.is_finite()
+                || !iyy_f.is_finite()
+                || !l1_f.is_finite()
+                || !l2_f.is_finite()
+                || !h_f.is_finite()
+            {
+                return Err(WorkerError::NonFiniteValue(
+                    "non-finite output in evaluate_tesdf_modal_batch",
+                ));
+            }
+            let eik_micro = scale_nonneg_f64_to_micro(eik_f, "non-finite eikonal defect")?;
+            eik_sum_micro += u128::from(eik_micro);
+
+            let q20_f64 = f64::from(1024u16) * f64::from(1024u16);
+            let hz_scale = f64::from(100u8);
+            let mm_base = f64::from(315u16);
+            let mm_span = f64::from(10u8);
+            let zero_f64 = f64::from(0u8);
+            if l1_f < zero_f64 || l2_f < zero_f64 {
+                return Err(WorkerError::NonFiniteValue(
+                    "negative Rayleigh eigenvalue in evaluate_tesdf_modal_batch",
+                ));
+            }
+            let free_bending_hz_q20 = (l1_f.sqrt() * hz_scale * q20_f64) as i64;
+            let first_torsion_hz_q20 = (l2_f.sqrt() * hz_scale * q20_f64) as i64;
+            let head_node_mm_q20 = ((mm_base + h_f * mm_span) * q20_f64) as i64;
+            let twist_inertia_q20 = (iyy_f * q20_f64) as i64 + cand.frep_params_q20[6];
+            let viscoelastic_loss_eta_q20 = cand.viscoelastic_tan_delta_q20;
+            let core_peel_ratchet_margin_q20 = METRIC_Q20_ONE - cand.peel_ratchet_stress_q20;
+            let mass_ok = cand.shell_mass_oz_q20 <= 0 || cand.shell_mass_oz_q20 <= WEIGHT_120_OZ_Q20;
+            let cbf_safe = eik_micro <= MAX_EIK_DEFECT_MICRO
+                && core_peel_ratchet_margin_q20 >= 0
+                && viscoelastic_loss_eta_q20 >= 0
+                && mass_ok;
+            if cbf_safe {
+                cbf_safe_count = cbf_safe_count.saturating_add(1);
+            }
+            all_outcomes.push(TesdfModalCandidateOutcome {
+                candidate_hash_u64: cand.candidate_hash_u64,
+                free_bending_hz_q20,
+                head_node_mm_q20,
+                first_torsion_hz_q20,
+                twist_inertia_q20,
+                eikonal_defect_micro: eik_micro,
+                viscoelastic_loss_eta_q20,
+                core_peel_ratchet_margin_q20,
+                fto_exclusion_flags: cand.fto_exclusion_flags,
+                cbf_safe,
+            });
+        }
+    }
+
+    let eval_count = u32::try_from(all_outcomes.len()).map_or(u32::MAX, |v| v);
+    let mean_eikonal_defect_micro = u64::try_from(eik_sum_micro / (all_outcomes.len() as u128))
+        .map_or(u64::MAX, |v| v);
+
+    Ok(TesdfModalBatchOutcome {
+        evaluated_count: eval_count,
+        cbf_safe_count,
+        mean_eikonal_defect_micro,
+        candidates: all_outcomes,
     })
 }

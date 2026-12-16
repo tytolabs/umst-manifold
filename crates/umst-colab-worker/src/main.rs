@@ -57,6 +57,7 @@ fn run_self_test() -> Result<(), String> {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     };
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| format!("encode: {e}"))?;
     let job_env = pack_job_envelope(

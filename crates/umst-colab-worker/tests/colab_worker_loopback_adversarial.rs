@@ -47,6 +47,7 @@ fn sample_linear_payload() -> WorkerJobPayload {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     }
 }
 
@@ -117,6 +118,7 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     };
     let liq_env = pack_job_envelope(
         11,
@@ -285,6 +287,7 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     };
     let sing_env = pack_job_envelope(
         23,
@@ -458,6 +461,7 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     };
     let env = pack_job_envelope(
         40,
@@ -570,6 +574,7 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -717,6 +722,7 @@ fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -882,6 +888,7 @@ fn batched_liquid_ppo_train_executes_on_active_backend_and_computes_loss() {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1035,6 +1042,7 @@ fn design_pareto_batch_evaluates_3_modes_nprm_cor_and_falsification() {
         train_epochs: None,
         learning_rate_micro: None,
         eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1109,6 +1117,7 @@ fn p77a_autodiff_eikonal_multi_epoch_training_reduces_loss() {
         train_epochs: Some(12),
         learning_rate_micro: Some(100_000),
         eikonal_weight_micro: Some(100_000),
+        tesdf_modal_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1143,4 +1152,120 @@ fn p77a_autodiff_eikonal_multi_epoch_training_reduces_loss() {
         res.batch_steps_completed,
         Some((batch_b * unroll_k * 12) as u64)
     );
+}
+
+#[test]
+fn p78a_tesdf_modal_batch_vectorized_gpu_and_eikonal() {
+    use umst_colab_worker::{TesdfModalBatchSpec, TesdfModalCandidateSpec};
+
+    let worker_kem = PqKemKeypair::generate();
+    let node0_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+
+    let c_nominal = TesdfModalCandidateSpec {
+        candidate_hash_u64: 0xA001,
+        frep_params_q20: [
+            2_097_152, // 2.0 aspect
+            314_573,   // 0.30 thickness
+            5_242_880, // 5.0 G_c
+            4_194_304, // 4.0 D
+            157_286,   // 0.15 edge wall
+            1_048_576, // 1.0 spar
+            262_144,   // 0.25 placed mass
+        ],
+        lattice_gyroid_freq_q20: 6_283_185,
+        shell_mass_oz_q20: 1_048_576, // 1.0 oz <= 1.2 oz
+        fto_exclusion_flags: 0b0101,
+        viscoelastic_tan_delta_q20: 52_429,
+        peel_ratchet_stress_q20: 262_144,
+    };
+    let c_overweight = TesdfModalCandidateSpec {
+        candidate_hash_u64: 0xA002,
+        frep_params_q20: [
+            1_572_864,
+            524_288,
+            10_485_760,
+            6_291_456,
+            209_715,
+            1_572_864,
+            524_288,
+        ],
+        lattice_gyroid_freq_q20: 0,
+        shell_mass_oz_q20: 1_572_864, // 1.5 oz > 1.2 oz -> CBF vetoed
+        fto_exclusion_flags: 0b1000,
+        viscoelastic_tan_delta_q20: 31_457,
+        peel_ratchet_stress_q20: 1_258_291, // > 1.0 -> negative peel margin
+    };
+
+    let spec = TesdfModalBatchSpec {
+        grid_nx: 16,
+        grid_ny: 16,
+        grid_nz: 8,
+        slab_batch_size: 2,
+        modal_dim_m: 8,
+        power_iters: 12,
+        candidates: vec![c_nominal, c_overweight],
+    };
+
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::TesdfModalBatch,
+        dim_n: 2,
+        matrix_row_major: Vec::new(),
+        rhs: Vec::new(),
+        state_rows: Vec::new(),
+        input_rows: Vec::new(),
+        input_dim: 0,
+        hidden_dim: 0,
+        dt_us: 0,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
+        design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
+        tesdf_modal_spec: Some(spec),
+    };
+
+    let job_env = pack_job_envelope(
+        21,
+        "p78a-tesdf-modal-001",
+        &serde_json::to_vec(&payload).expect("encode"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack");
+    let expected_sha = job_env.bundle_sha256();
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute tesdf modal batch");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("res env");
+    let unpacked =
+        verify_and_unpack_result(&res_env, &expected_sha, node0_kem.secret_key()).expect("unpack");
+    let res: WorkerResultPayload = serde_json::from_slice(&unpacked.plaintext).expect("decode");
+    let out = res.tesdf_modal_outcome.expect("tesdf_modal_outcome");
+    assert_eq!(out.evaluated_count, 2);
+    assert_eq!(out.candidates.len(), 2);
+    assert_eq!(out.candidates[0].fto_exclusion_flags, 0b0101);
+    assert_eq!(out.candidates[1].fto_exclusion_flags, 0b1000);
+    assert!(out.candidates[0].free_bending_hz_q20 > 0);
+    assert!(out.candidates[0].first_torsion_hz_q20 > 0);
+    assert!(out.candidates[0].head_node_mm_q20 > 0);
+    assert!(out.candidates[0].core_peel_ratchet_margin_q20 > 0);
+    assert!(out.candidates[1].core_peel_ratchet_margin_q20 < 0);
+    assert!(!out.candidates[1].cbf_safe);
 }
