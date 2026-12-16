@@ -48,6 +48,7 @@ fn sample_linear_payload() -> WorkerJobPayload {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     }
 }
 
@@ -119,6 +120,7 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     };
     let liq_env = pack_job_envelope(
         11,
@@ -288,6 +290,7 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     };
     let sing_env = pack_job_envelope(
         23,
@@ -469,6 +472,7 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     };
     let env = pack_job_envelope(
         40,
@@ -582,6 +586,7 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -730,6 +735,7 @@ fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -896,6 +902,7 @@ fn batched_liquid_ppo_train_executes_on_active_backend_and_computes_loss() {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1050,6 +1057,7 @@ fn design_pareto_batch_evaluates_3_modes_nprm_cor_and_falsification() {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1125,6 +1133,7 @@ fn p77a_autodiff_eikonal_multi_epoch_training_reduces_loss() {
         learning_rate_micro: Some(100_000),
         eikonal_weight_micro: Some(100_000),
         tesdf_modal_spec: None,
+        shell_impact_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1242,6 +1251,7 @@ fn p78a_tesdf_modal_batch_vectorized_gpu_and_eikonal() {
         learning_rate_micro: None,
         eikonal_weight_micro: None,
         tesdf_modal_spec: Some(spec),
+        shell_impact_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1275,4 +1285,168 @@ fn p78a_tesdf_modal_batch_vectorized_gpu_and_eikonal() {
     assert!(out.candidates[0].core_peel_ratchet_margin_q20 > 0);
     assert!(out.candidates[1].core_peel_ratchet_margin_q20 < 0);
     assert!(!out.candidates[1].cbf_safe);
+}
+
+#[test]
+fn p78d_shell_impact_adjoint_batch_wlf_cbf_and_grad_norm() {
+    use umst_colab_worker::{ShellImpactAdjointBatchSpec, ShellImpactCandidateSpec};
+
+    let worker_kem = PqKemKeypair::generate();
+    let node0_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+    let q = umst_algebra_burn::METRIC_Q20_ONE as f64;
+    let to_q20 = |v: f64| -> i64 { (v * q).round() as i64 };
+
+    let spec = ShellImpactAdjointBatchSpec {
+        contact_steps: 128,
+        adjoint_iters: 4,
+        temperatures_c_q20: [to_q20(-1.0), to_q20(21.0), to_q20(49.0)],
+        v_primary_mps_q20: to_q20(17.8816),
+        v_secondary_mps_q20: to_q20(26.8224),
+        candidates: vec![
+            // Candidate 0: physical 40-hole shell
+            ShellImpactCandidateSpec {
+                candidate_hash_u64: 0xB001,
+                wall_thickness_mm_q20: to_q20(2.4),
+                hole_radius_mm_q20: to_q20(4.2),
+                hole_count: 40,
+                hole_asym_scf_q20: to_q20(1.25),
+                face_stiffness_q20: to_q20(1.15),
+                prony_g0_mpa_q20: to_q20(1100.0),
+                prony_loss_tan_q20: to_q20(0.08),
+                wlf_c1_q20: to_q20(17.4),
+                wlf_c2_k_q20: to_q20(51.6),
+                t_ref_k_q20: to_q20(294.15),
+                regime_category_tag: 0,
+                shell_mass_oz_q20: to_q20(0.91),
+                is_inverted_dissipation_falsification: false,
+                fto_exclusion_flags: 0b0011,
+            },
+            // Candidate 1: inverted-dissipation falsification control (must fail SecondLaw CBF)
+            ShellImpactCandidateSpec {
+                candidate_hash_u64: 0xB002,
+                wall_thickness_mm_q20: to_q20(2.4),
+                hole_radius_mm_q20: to_q20(4.2),
+                hole_count: 40,
+                hole_asym_scf_q20: to_q20(1.25),
+                face_stiffness_q20: to_q20(1.15),
+                prony_g0_mpa_q20: to_q20(1100.0),
+                prony_loss_tan_q20: to_q20(0.08),
+                wlf_c1_q20: to_q20(17.4),
+                wlf_c2_k_q20: to_q20(51.6),
+                t_ref_k_q20: to_q20(294.15),
+                regime_category_tag: 0,
+                shell_mass_oz_q20: to_q20(0.91),
+                is_inverted_dissipation_falsification: true,
+                fto_exclusion_flags: 0,
+            },
+            // Candidate 2: higher Prony modulus G0 (must change cor_primary_q20, dwell_us, and grad_face_stiff_q20)
+            ShellImpactCandidateSpec {
+                candidate_hash_u64: 0xB003,
+                wall_thickness_mm_q20: to_q20(2.4),
+                hole_radius_mm_q20: to_q20(4.2),
+                hole_count: 40,
+                hole_asym_scf_q20: to_q20(1.25),
+                face_stiffness_q20: to_q20(1.15),
+                prony_g0_mpa_q20: to_q20(1850.0),
+                prony_loss_tan_q20: to_q20(0.08),
+                wlf_c1_q20: to_q20(17.4),
+                wlf_c2_k_q20: to_q20(51.6),
+                t_ref_k_q20: to_q20(294.15),
+                regime_category_tag: 0,
+                shell_mass_oz_q20: to_q20(0.91),
+                is_inverted_dissipation_falsification: false,
+                fto_exclusion_flags: 0,
+            },
+        ],
+    };
+
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::ShellImpactAdjointBatch,
+        dim_n: 3,
+        matrix_row_major: Vec::new(),
+        rhs: Vec::new(),
+        state_rows: Vec::new(),
+        input_rows: Vec::new(),
+        input_dim: 0,
+        hidden_dim: 0,
+        dt_us: 0,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
+        design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
+        shell_impact_spec: Some(spec),
+    };
+
+    let job_env = pack_job_envelope(
+        22,
+        "p78d-shell-impact-001",
+        &serde_json::to_vec(&payload).expect("json"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack");
+    let expected_sha = job_env.bundle_sha256();
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute shell impact adjoint batch");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("res env");
+    let unpacked =
+        verify_and_unpack_result(&res_env, &expected_sha, node0_kem.secret_key()).expect("unpack");
+    let res: WorkerResultPayload = serde_json::from_slice(&unpacked.plaintext).expect("decode");
+    let out = res.shell_impact_outcome.expect("shell_impact_outcome");
+
+    assert_eq!(out.evaluated_count, 3);
+    assert_eq!(out.cbf_safe_count, 2);
+    assert!(out.adjoint_grad_norm_micro > 0);
+    assert!(out.adjoint_loss_decreased);
+
+    let c0 = &out.candidates[0];
+    assert!(c0.dissipation_positive);
+    assert!(c0.cbf_safe);
+    assert_eq!(c0.fto_exclusion_flags, 0b0011);
+    assert!(c0.cor_primary_q20 > 0 && c0.cor_primary_q20 <= umst_algebra_burn::METRIC_Q20_ONE);
+    assert!(
+        c0.cor_secondary_q20 > 0 && c0.cor_secondary_q20 < c0.cor_primary_q20,
+        "Hunt-Crossley higher-speed damping must yield 0 < cor_secondary < cor_primary, got sec={} pri={}",
+        c0.cor_secondary_q20,
+        c0.cor_primary_q20
+    );
+    assert!(c0.dwell_us > 0);
+    assert!(c0.mi_per_cost_q20 > 0);
+    // WLF monotonicity across [-1, 21, 49] C: higher T -> softer/lossier -> lower COR.
+    assert!(
+        c0.cor_primary_temps_q20[0] > c0.cor_primary_temps_q20[1]
+            && c0.cor_primary_temps_q20[1] > c0.cor_primary_temps_q20[2],
+        "expected monotone WLF COR across [-1, 21, 49] C, got {:?}",
+        c0.cor_primary_temps_q20
+    );
+
+    let c1 = &out.candidates[1];
+    assert!(!c1.dissipation_positive);
+    assert!(!c1.cbf_safe);
+
+    // Candidate 2 (different Prony G0) must change cor_primary_q20, dwell_us, and coupled grad_face_stiff_q20.
+    let c2 = &out.candidates[2];
+    assert_ne!(c2.cor_primary_q20, c0.cor_primary_q20);
+    assert_ne!(c2.dwell_us, c0.dwell_us);
+    assert_ne!(c2.grad_face_stiff_q20, c0.grad_face_stiff_q20);
 }

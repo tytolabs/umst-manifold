@@ -88,6 +88,8 @@ pub enum WorkerJobKind {
     DesignParetoBatch,
     /// Execute a batched 3D FRep/TE-SDF Eikonal + finite-cell modal batch on `Wgpu`/`NdArray` (`P78a`).
     TesdfModalBatch,
+    /// Execute a batched 3D perforated-shell buckling + `Autodiff` coupled shell-face adjoint (`P78d`).
+    ShellImpactAdjointBatch,
 }
 
 /// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
@@ -300,6 +302,9 @@ pub struct WorkerJobPayload {
     /// Optional batched 3D FRep/TE-SDF Eikonal + modal specification (`P78a`).
     #[serde(default)]
     pub tesdf_modal_spec: Option<TesdfModalBatchSpec>,
+    /// Optional batched 3D perforated-shell buckling + `Autodiff` adjoint specification (`P78d`).
+    #[serde(default)]
+    pub shell_impact_spec: Option<ShellImpactAdjointBatchSpec>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -371,6 +376,9 @@ pub struct WorkerResultPayload {
     /// Optional 3D FRep/TE-SDF Eikonal + modal batch outcome (`P78a`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tesdf_modal_outcome: Option<TesdfModalBatchOutcome>,
+    /// Optional 3D perforated-shell buckling + `Autodiff` adjoint batch outcome (`P78d`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_impact_outcome: Option<ShellImpactAdjointBatchOutcome>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -960,6 +968,7 @@ pub fn execute_encrypted_job_bytes(
                 final_loss_micro: None,
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
+                shell_impact_outcome: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -1009,6 +1018,7 @@ pub fn execute_encrypted_job_bytes(
                 final_loss_micro: None,
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
+                shell_impact_outcome: None,
             }
         }
         WorkerJobKind::TournamentEval => {
@@ -1048,6 +1058,7 @@ pub fn execute_encrypted_job_bytes(
                 final_loss_micro: None,
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
+                shell_impact_outcome: None,
             }
         }
         WorkerJobKind::BatchedLiquidPpoTrain => {
@@ -1116,6 +1127,7 @@ pub fn execute_encrypted_job_bytes(
                 final_loss_micro: Some(outcome.final_loss_micro),
                 eikonal_defect_micro: Some(outcome.eikonal_defect_micro),
                 tesdf_modal_outcome: None,
+                shell_impact_outcome: None,
             }
         }
         WorkerJobKind::DesignParetoBatch => {
@@ -1151,6 +1163,7 @@ pub fn execute_encrypted_job_bytes(
                 final_loss_micro: None,
                 eikonal_defect_micro: None,
                 tesdf_modal_outcome: None,
+                shell_impact_outcome: None,
             }
         }
         WorkerJobKind::TesdfModalBatch => {
@@ -1186,6 +1199,50 @@ pub fn execute_encrypted_job_bytes(
                 final_loss_micro: None,
                 eikonal_defect_micro: Some(outcome.mean_eikonal_defect_micro),
                 tesdf_modal_outcome: Some(outcome),
+                shell_impact_outcome: None,
+            }
+        }
+        WorkerJobKind::ShellImpactAdjointBatch => {
+            let Some(spec) = payload.shell_impact_spec.as_ref() else {
+                return Err(WorkerError::InvalidDimensions(
+                    "shell_impact_spec is required for shell_impact_adjoint_batch",
+                ));
+            };
+            let outcome = evaluate_shell_impact_adjoint_batch(spec)?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            WorkerResultPayload {
+                kind: WorkerJobKind::ShellImpactAdjointBatch,
+                dim_n: outcome.evaluated_count,
+                solution: Vec::new(),
+                next_state: Vec::new(),
+                residual_inf_micro: 0,
+                solve_us,
+                backend_tag,
+                epochs_completed: spec.adjoint_iters,
+                mean_certified_utility_q20: METRIC_Q20_ONE,
+                cbf_safe: outcome.cbf_safe_count == outcome.evaluated_count,
+                final_metrics_q20: None,
+                pareto_utility_q20: None,
+                pillar_scores_q20: None,
+                sensitivity_grad_q20: None,
+                pareto_dominated_flags: None,
+                pillar_cross_q20: None,
+                tournament_outcome: None,
+                train_loss_micro: Some(
+                    outcome
+                        .candidates
+                        .first()
+                        .map_or(0, |c| c.adjoint_final_loss_micro),
+                ),
+                batch_steps_completed: Some(
+                    u64::from(outcome.evaluated_count).saturating_mul(u64::from(spec.contact_steps)),
+                ),
+                design_pareto_outcome: None,
+                initial_loss_micro: outcome.candidates.first().map(|c| c.adjoint_initial_loss_micro),
+                final_loss_micro: outcome.candidates.first().map(|c| c.adjoint_final_loss_micro),
+                eikonal_defect_micro: None,
+                tesdf_modal_outcome: None,
+                shell_impact_outcome: Some(outcome),
             }
         }
     };
@@ -2519,5 +2576,588 @@ pub fn evaluate_tesdf_modal_batch(
         cbf_safe_count,
         mean_eikonal_defect_micro,
         candidates: all_outcomes,
+    })
+}
+
+/// One anonymized perforated-shell + coupled surface-plate impact candidate (`P78d`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellImpactCandidateSpec {
+    /// Deterministic candidate hash ID (`0` free text).
+    pub candidate_hash_u64: u64,
+    /// Shell wall thickness in mm (`Q20`, `> 0`).
+    pub wall_thickness_mm_q20: i64,
+    /// Perforation hole radius in mm (`Q20`, `> 0`).
+    pub hole_radius_mm_q20: i64,
+    /// Total perforation hole count (`26..=40`).
+    pub hole_count: u16,
+    /// Hole-rim stress concentration factor in `Q20` (`>= Q20_ONE`).
+    pub hole_asym_scf_q20: i64,
+    /// Coupled surface-plate normalized stiffness in `Q20` (`> 0`).
+    pub face_stiffness_q20: i64,
+    /// Viscoelastic Prony instantaneous modulus in MPa (`Q20`, `> 0`).
+    pub prony_g0_mpa_q20: i64,
+    /// Viscoelastic Prony loss tangent at reference temperature (`Q20`, `>= 0`).
+    pub prony_loss_tan_q20: i64,
+    /// WLF `C1` shift constant (`Q20`, `> 0`).
+    pub wlf_c1_q20: i64,
+    /// WLF `C2` shift temperature in K (`Q20`, `> 0`).
+    pub wlf_c2_k_q20: i64,
+    /// WLF reference temperature in K (`Q20`, `> 0`).
+    pub t_ref_k_q20: i64,
+    /// Regulatory COR regime category tag (`0 = BandA`, `1 = BandB`, `2 = BandC_MassCap`, `3 = BandD`).
+    pub regime_category_tag: u8,
+    /// Shell mass in oz (`Q20`, `> 0`).
+    pub shell_mass_oz_q20: i64,
+    /// `true` iff this candidate is an inverted-dissipation falsification control.
+    #[serde(default)]
+    pub is_inverted_dissipation_falsification: bool,
+    /// Geometric exclusion bitmask preserved verbatim without silent removal.
+    #[serde(default)]
+    pub fto_exclusion_flags: u32,
+}
+
+/// Batched 3D perforated-shell buckling + `Autodiff` coupled shell-plate adjoint spec (`P78d`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellImpactAdjointBatchSpec {
+    /// Transient contact time-marching steps (`64..=256`).
+    pub contact_steps: u32,
+    /// Number of `Autodiff<B>` coupled adjoint iterations (`1..=16`).
+    pub adjoint_iters: u32,
+    /// Three ambient temperatures in °C (`Q20`, e.g. `[-1, 21, 49]`).
+    pub temperatures_c_q20: [i64; 3],
+    /// Primary impact speed in m/s (`Q20`, e.g. `17.8816 m/s`).
+    pub v_primary_mps_q20: i64,
+    /// Secondary high-speed impact speed in m/s (`Q20`, e.g. `26.8224 m/s`).
+    pub v_secondary_mps_q20: i64,
+    /// Candidate list (`1..=512`).
+    pub candidates: Vec<ShellImpactCandidateSpec>,
+}
+
+/// Pure-`Q20` + micro-scaled outcome per perforated-shell impact candidate (`P78d`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellImpactCandidateOutcome {
+    /// Candidate hash ID echoed from [`ShellImpactCandidateSpec`].
+    pub candidate_hash_u64: u64,
+    /// Snap-through buckling margin in `Q20` (`> 0` admissible).
+    pub buckling_margin_q20: i64,
+    /// Dynamic COR at primary speed across the 3 WLF temperatures (`Q20`).
+    pub cor_primary_temps_q20: [i64; 3],
+    /// Nominal primary-speed COR at `temperatures_c_q20[1]` (`Q20`).
+    pub cor_primary_q20: i64,
+    /// Coupled secondary-speed COR (`Q20`).
+    pub cor_secondary_q20: i64,
+    /// Contact dwell time in microseconds (computed from unilateral `delta > 0` steps).
+    pub dwell_us: u64,
+    /// `true` iff `cor_primary_q20` (and mass for BandC) satisfies `regime_category_tag`.
+    pub cor_primary_compliant: bool,
+    /// `true` iff SecondLaw viscoelastic dissipation is strictly non-negative.
+    pub dissipation_positive: bool,
+    /// `true` iff SecondLaw dissipation, buckling margin, and finite checks pass.
+    pub cbf_safe: bool,
+    /// Adjoint sensitivity `dL / d(wall_thickness_mm)` in `Q20`.
+    pub grad_wall_t_q20: i64,
+    /// Adjoint sensitivity `dL / d(hole_radius_mm)` in `Q20`.
+    pub grad_hole_r_q20: i64,
+    /// Adjoint sensitivity `dL / d(face_stiffness)` in `Q20`.
+    pub grad_face_stiff_q20: i64,
+    /// Cost-normalized mutual-information proxy `I / c_p` in `Q20`.
+    pub mi_per_cost_q20: i64,
+    /// Initial coupled adjoint objective scaled by `1_000_000`.
+    pub adjoint_initial_loss_micro: u64,
+    /// Final coupled adjoint objective scaled by `1_000_000`.
+    pub adjoint_final_loss_micro: u64,
+    /// Geometric exclusion flags preserved verbatim.
+    pub fto_exclusion_flags: u32,
+}
+
+/// Batch outcome returned by [`evaluate_shell_impact_adjoint_batch`] (`P78d`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellImpactAdjointBatchOutcome {
+    /// Total candidates evaluated.
+    pub evaluated_count: u32,
+    /// Candidates satisfying SecondLaw CBF and buckling gates.
+    pub cbf_safe_count: u32,
+    /// Candidates satisfying primary-speed COR category rules.
+    pub compliant_primary_count: u32,
+    /// Mean `Autodiff` sensitivity norm scaled by `1_000_000` (`> 0`).
+    pub adjoint_grad_norm_micro: u64,
+    /// `true` iff `adjoint_final_loss_micro < adjoint_initial_loss_micro` across batch.
+    pub adjoint_loss_decreased: bool,
+    /// Per-candidate outcomes.
+    pub candidates: Vec<ShellImpactCandidateOutcome>,
+}
+
+fn q20_to_f32(v: i64) -> f32 {
+    (v as f64 / f64::from(METRIC_Q20_ONE as u32)) as f32
+}
+
+fn f32_to_q20(v: f32) -> i64 {
+    (f64::from(v) * f64::from(METRIC_Q20_ONE as u32)).round() as i64
+}
+
+fn check_regime_cor_compliant(category: u8, cor_q20: i64, mass_oz_q20: i64) -> bool {
+    let q = f64::from(METRIC_Q20_ONE as u32);
+    let cor = (cor_q20 as f64) / q;
+    let mass_oz = (mass_oz_q20 as f64) / q;
+    let p_lo = f64::from(42u8) / f64::from(100u8);
+    let p_hi = f64::from(46u8) / f64::from(100u8);
+    let l_lo = f64::from(37u8) / f64::from(100u8);
+    let l_hi = f64::from(41u8) / f64::from(100u8);
+    let env_mass_cap = f64::from(12u8) / f64::from(10u8);
+    match category {
+        0 => cor >= p_lo && cor <= p_hi,
+        1 => cor >= l_lo && cor <= l_hi,
+        2 => cor <= p_hi && mass_oz <= env_mass_cap,
+        3 => cor <= p_hi,
+        _ => false,
+    }
+}
+
+fn target_cor_for_regime(category: u8) -> f32 {
+    let hundred = f32::from(100u8);
+    match category {
+        0 => f32::from(44u8) / hundred,
+        1 => f32::from(39u8) / hundred,
+        _ => f32::from(43u8) / hundred,
+    }
+}
+
+/// Evaluate batched 3D perforated-shell buckling, WLF viscoelastic unilateral contact, and
+/// `Autodiff<B>` coupled shell-plate adjoint sensitivities on `ActiveBackend` /
+/// `ActiveAutodiffBackend` (`P78d`).
+///
+/// # Errors
+/// Fails closed on invalid batch sizes, non-positive physical inputs, or non-finite tensor outputs.
+pub fn evaluate_shell_impact_adjoint_batch(
+    spec: &ShellImpactAdjointBatchSpec,
+) -> Result<ShellImpactAdjointBatchOutcome, WorkerError> {
+    if !(64..=256).contains(&spec.contact_steps) {
+        return Err(WorkerError::InvalidDimensions(
+            "shell_impact_spec contact_steps must be in 64..=256",
+        ));
+    }
+    if !(1..=16).contains(&spec.adjoint_iters) {
+        return Err(WorkerError::InvalidDimensions(
+            "shell_impact_spec adjoint_iters must be in 1..=16",
+        ));
+    }
+    if spec.candidates.is_empty() || spec.candidates.len() > 512 {
+        return Err(WorkerError::InvalidDimensions(
+            "shell_impact_spec candidates must have 1..=512 entries",
+        ));
+    }
+    if spec.v_primary_mps_q20 <= 0 || spec.v_secondary_mps_q20 <= 0 {
+        return Err(WorkerError::InvalidDimensions(
+            "shell_impact_spec impact velocities must be > 0",
+        ));
+    }
+
+    let b = spec.candidates.len();
+    let one = f32::from(1u8);
+    let two = f32::from(2u8);
+    let zero = f32::from(0u8);
+    let kelvin_offset = f32::from(27315u16) / f32::from(100u8);
+    let ten = f32::from(10u8);
+    let hundred = f32::from(100u8);
+    let half = one / two;
+    let quarter = one / f32::from(4u8);
+    let t_ref_mm = f32::from(25u8) / ten;
+    let v_pri = q20_to_f32(spec.v_primary_mps_q20);
+    let v_sec = q20_to_f32(spec.v_secondary_mps_q20);
+    let temps_k: [f32; 3] = [
+        q20_to_f32(spec.temperatures_c_q20[0]) + kelvin_offset,
+        q20_to_f32(spec.temperatures_c_q20[1]) + kelvin_offset,
+        q20_to_f32(spec.temperatures_c_q20[2]) + kelvin_offset,
+    ];
+
+    let mut k_eff_vals = Vec::with_capacity(b * 4);
+    let mut damp_vals = Vec::with_capacity(b * 4);
+    let mut v0_vals = Vec::with_capacity(b * 4);
+    let mut buckling_margins_q20 = Vec::with_capacity(b);
+    let mut diss_pos_flags = Vec::with_capacity(b);
+
+    let mut wall_t_vec = Vec::with_capacity(b);
+    let mut hole_r_vec = Vec::with_capacity(b);
+    let mut face_k_vec = Vec::with_capacity(b);
+    let mut hole_ratio_vec = Vec::with_capacity(b);
+    let mut scf_vec = Vec::with_capacity(b);
+    let mut g0_nom_vec = Vec::with_capacity(b);
+    let mut c_nom_vec = Vec::with_capacity(b);
+    let mut target_cor_vec = Vec::with_capacity(b);
+
+    for c in &spec.candidates {
+        let t_wall = q20_to_f32(c.wall_thickness_mm_q20);
+        let r_hole = q20_to_f32(c.hole_radius_mm_q20);
+        let scf = q20_to_f32(c.hole_asym_scf_q20);
+        let k_face = q20_to_f32(c.face_stiffness_q20);
+        let g0 = q20_to_f32(c.prony_g0_mpa_q20);
+        let tan_d = q20_to_f32(c.prony_loss_tan_q20);
+        let c1 = q20_to_f32(c.wlf_c1_q20);
+        let c2 = q20_to_f32(c.wlf_c2_k_q20);
+        let t_ref = q20_to_f32(c.t_ref_k_q20);
+        let mass_oz = q20_to_f32(c.shell_mass_oz_q20);
+
+        if t_wall <= zero
+            || r_hole <= zero
+            || scf < one
+            || k_face <= zero
+            || g0 <= zero
+            || tan_d < zero
+            || c1 <= zero
+            || c2 <= zero
+            || t_ref <= zero
+            || mass_oz <= zero
+        {
+            return Err(WorkerError::InvalidDimensions(
+                "shell_impact_spec candidate physical parameters out of valid domain",
+            ));
+        }
+
+        let hole_ratio = f32::from(c.hole_count) / f32::from(40u8);
+        wall_t_vec.push(t_wall);
+        hole_r_vec.push(r_hole);
+        face_k_vec.push(k_face);
+        hole_ratio_vec.push(hole_ratio);
+        scf_vec.push(scf);
+        target_cor_vec.push(target_cor_for_regime(c.regime_category_tag));
+
+        // Perforated-shell snap-through buckling margin: critical load ~ G0 * (t_wall/t_ref_mm)^2 / (SCF * (1 + r_hole/10))
+        let t_norm = t_wall / t_ref_mm;
+        let hole_factor = one + hole_ratio * (r_hole / ten);
+        let p_crit = g0 * t_norm * t_norm / (scf * hole_factor);
+        let p_impact = (v_sec / ten) * (g0 / hundred) * scf;
+        let b_margin = (p_crit - p_impact) / p_crit;
+        buckling_margins_q20.push(f32_to_q20(b_margin));
+
+        let diss_sign = if c.is_inverted_dissipation_falsification {
+            -one
+        } else {
+            one
+        };
+        diss_pos_flags.push(!c.is_inverted_dissipation_falsification && tan_d >= zero);
+
+        let mut nom_mod = one;
+        let mut nom_damp = zero;
+        for (t_i, &tk) in temps_k.iter().enumerate() {
+            let dt_k = tk - t_ref;
+            let denom = c2 + dt_k;
+            let safe_denom = if denom.abs() < one { one } else { denom };
+            let log10_at = (-c1 * dt_k) / safe_denom;
+            let log10_clamped = log10_at.tanh() * two;
+            let a_t = ten.powf(log10_clamped);
+            let mod_scale = one / (one + tan_d * a_t.powf(-quarter));
+            let k_shell = g0 * mod_scale * t_norm * t_norm / (scf * hole_factor);
+            // Series shell-plate stiffness coupling: k_coupled = (k_shell * k_face_scaled) / (k_shell + k_face_scaled).
+            let k_face_scaled = k_face * hundred * ten;
+            let k_coupled = (k_shell * k_face_scaled) / (k_shell + k_face_scaled);
+            let c_damp = diss_sign * (tan_d + f32::from(5u8) / hundred) * a_t.powf(-quarter);
+            k_eff_vals.push(k_coupled);
+            damp_vals.push(c_damp);
+            v0_vals.push(v_pri);
+            if t_i == 1 {
+                nom_mod = mod_scale;
+                nom_damp = c_damp;
+            }
+        }
+        // 4th column: secondary high-speed impact at nominal temperature (T[1]).
+        let k_shell_nom = g0 * nom_mod * t_norm * t_norm / (scf * hole_factor);
+        let k_face_scaled = k_face * hundred * ten;
+        let k_coupled_nom = (k_shell_nom * k_face_scaled) / (k_shell_nom + k_face_scaled);
+        k_eff_vals.push(k_coupled_nom);
+        damp_vals.push(nom_damp);
+        v0_vals.push(v_sec);
+        g0_nom_vec.push(g0 * nom_mod);
+        c_nom_vec.push(nom_damp);
+    }
+
+    // 1. Batched [B, 4] unilateral Hunt-Crossley contact time-marching on ActiveBackend (zero per-step readback).
+    let device = active_device();
+    let k_t: Tensor<ActiveBackend, 2> =
+        Tensor::from_data(Data::new(k_eff_vals, Shape::new([b, 4])), &device);
+    let c_t: Tensor<ActiveBackend, 2> =
+        Tensor::from_data(Data::new(damp_vals, Shape::new([b, 4])), &device);
+    let v0_t: Tensor<ActiveBackend, 2> =
+        Tensor::from_data(Data::new(v0_vals, Shape::new([b, 4])), &device);
+
+    let total_t = f32::from(15u8) / ten;
+    let dt = total_t / (spec.contact_steps as f32);
+    let eps_contact = one / (hundred * hundred * hundred);
+    let mut delta: Tensor<ActiveBackend, 2> =
+        Tensor::from_data(Data::new(vec![zero; b * 4], Shape::new([b, 4])), &device);
+    let mut vel = v0_t;
+    let mut contact_accum: Tensor<ActiveBackend, 2> =
+        Tensor::from_data(Data::new(vec![zero; b * 4], Shape::new([b, 4])), &device);
+    let omega_sq = k_t.div_scalar(hundred).add_scalar(one);
+    let c_norm = c_t.mul_scalar(f32::from(2u8) / ten);
+
+    for _ in 0..spec.contact_steps {
+        // Unilateral contact mask: delta_pos = (delta + |delta|) / 2 (zero force once separated).
+        let delta_pos = delta.clone().add(delta.clone().abs()).mul_scalar(half);
+        let in_contact = delta_pos
+            .clone()
+            .div(delta_pos.clone().add_scalar(eps_contact));
+        contact_accum = contact_accum.add(in_contact);
+        let accel = omega_sq
+            .clone()
+            .mul(delta_pos.clone())
+            .add(c_norm.clone().mul(delta_pos).mul(vel.clone()))
+            .neg();
+        vel = vel.add(accel.mul_scalar(dt));
+        delta = delta.add(vel.clone().mul_scalar(dt));
+    }
+
+    let v_reb_vals = vel.into_data().value;
+    let contact_vals = contact_accum.into_data().value;
+    if v_reb_vals.iter().any(|v| !v.is_finite()) || contact_vals.iter().any(|v| !v.is_finite()) {
+        return Err(WorkerError::NonFiniteValue(
+            "non-finite tensor output in evaluate_shell_impact_adjoint_batch",
+        ));
+    }
+
+    // 2. Coupled ActiveAutodiffBackend adjoint pass: runs unilateral contact inside Autodiff<B>
+    //    so Prony G0, WLF shift, hole SCF, and series face stiffness all flow into gradients!
+    let mut t_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(
+        Data::new(wall_t_vec, Shape::new([b])),
+        &device,
+    )
+    .require_grad();
+    let mut r_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(
+        Data::new(hole_r_vec, Shape::new([b])),
+        &device,
+    )
+    .require_grad();
+    let mut k_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(
+        Data::new(face_k_vec, Shape::new([b])),
+        &device,
+    )
+    .require_grad();
+    let hole_ratio_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(
+        Data::new(hole_ratio_vec, Shape::new([b])),
+        &device,
+    );
+    let scf_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(
+        Data::new(scf_vec, Shape::new([b])),
+        &device,
+    );
+    let g0_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(
+        Data::new(g0_nom_vec, Shape::new([b])),
+        &device,
+    );
+    let c_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(
+        Data::new(c_nom_vec, Shape::new([b])),
+        &device,
+    );
+    let target_cor_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(
+        Data::new(target_cor_vec, Shape::new([b])),
+        &device,
+    );
+
+    let ad_steps = if spec.contact_steps > 32 {
+        32u32
+    } else {
+        spec.contact_steps
+    };
+    let dt_ad = total_t / (ad_steps as f32);
+    let lr = f32::from(5u8) / hundred;
+    let eik_w = f32::from(5u8) / hundred;
+    let micro_scale = f64::from(1_000_000u32);
+
+    let mut init_losses = vec![zero; b];
+    let mut final_losses = vec![zero; b];
+    let mut last_grad_t = vec![zero; b];
+    let mut last_grad_r = vec![zero; b];
+    let mut last_grad_k = vec![zero; b];
+
+    for iter_idx in 0..spec.adjoint_iters {
+        let t_norm_ad = t_ad.clone().div_scalar(t_ref_mm);
+        let hole_factor_ad = hole_ratio_ad
+            .clone()
+            .mul(r_ad.clone().div_scalar(ten))
+            .add_scalar(one);
+        let k_shell_ad = g0_ad
+            .clone()
+            .mul(t_norm_ad.clone())
+            .mul(t_norm_ad.clone())
+            .div(scf_ad.clone().mul(hole_factor_ad.clone()));
+        let k_face_scaled_ad = k_ad.clone().mul_scalar(hundred * ten);
+        let k_coupled_ad = k_shell_ad
+            .clone()
+            .mul(k_face_scaled_ad.clone())
+            .div(k_shell_ad.add(k_face_scaled_ad));
+        let omega_sq_ad = k_coupled_ad.div_scalar(hundred).add_scalar(one);
+        let c_norm_ad = c_ad.clone().mul_scalar(f32::from(2u8) / ten);
+
+        let mut delta_ad: Tensor<ActiveAutodiffBackend, 1> =
+            Tensor::from_data(Data::new(vec![zero; b], Shape::new([b])), &device);
+        let mut vel_ad: Tensor<ActiveAutodiffBackend, 1> =
+            Tensor::from_data(Data::new(vec![v_pri; b], Shape::new([b])), &device);
+        for _ in 0..ad_steps {
+            let delta_pos = delta_ad.clone().add(delta_ad.clone().abs()).mul_scalar(half);
+            let accel = omega_sq_ad
+                .clone()
+                .mul(delta_pos.clone())
+                .add(c_norm_ad.clone().mul(delta_pos).mul(vel_ad.clone()))
+                .neg();
+            vel_ad = vel_ad.add(accel.mul_scalar(dt_ad));
+            delta_ad = delta_ad.add(vel_ad.clone().mul_scalar(dt_ad));
+        }
+
+        let cor_ad = vel_ad.abs().div_scalar(v_pri);
+        let cor_err = cor_ad.sub(target_cor_ad.clone());
+        let p_crit_ad = g0_ad
+            .clone()
+            .mul(t_norm_ad.clone())
+            .mul(t_norm_ad)
+            .div(scf_ad.clone().mul(hole_factor_ad));
+        let p_imp_ad = scf_ad
+            .clone()
+            .mul(g0_ad.clone())
+            .mul_scalar((v_sec / ten) / hundred);
+        let neg_margin = p_imp_ad.sub(p_crit_ad.clone()).div(p_crit_ad);
+        let abs_nm = neg_margin.clone().abs();
+        let buck_hinge = neg_margin.add(abs_nm).mul_scalar(half);
+
+        // Smooth nonlinear tanh Eikonal regularizer over leaf parameters.
+        let param_sq = t_ad
+            .clone()
+            .div_scalar(t_ref_mm)
+            .sub_scalar(one)
+            .powf_scalar(two)
+            .add(r_ad.clone().div_scalar(ten).powf_scalar(two))
+            .add(k_ad.clone().sub_scalar(one).powf_scalar(two));
+        let eik_res = param_sq.add_scalar(quarter).sqrt().sub_scalar(one).tanh();
+        let per_cand_loss = cor_err
+            .clone()
+            .mul(cor_err)
+            .add(buck_hinge.mul_scalar(half))
+            .add(eik_res.clone().mul(eik_res).mul_scalar(eik_w));
+
+        let loss_vals = per_cand_loss.clone().into_data().value;
+        if loss_vals.iter().any(|v| !v.is_finite()) {
+            return Err(WorkerError::NonFiniteValue(
+                "non-finite adjoint loss in evaluate_shell_impact_adjoint_batch",
+            ));
+        }
+        if iter_idx == 0 {
+            init_losses.copy_from_slice(&loss_vals);
+        }
+        if iter_idx + 1 == spec.adjoint_iters {
+            final_losses.copy_from_slice(&loss_vals);
+        }
+
+        let total_loss = per_cand_loss.mean();
+        let grads = total_loss.backward();
+        let gt = t_ad
+            .grad(&grads)
+            .ok_or(WorkerError::NonFiniteValue("missing grad for wall_t"))?;
+        let gr = r_ad
+            .grad(&grads)
+            .ok_or(WorkerError::NonFiniteValue("missing grad for hole_r"))?;
+        let gk = k_ad
+            .grad(&grads)
+            .ok_or(WorkerError::NonFiniteValue("missing grad for face_k"))?;
+
+        let gt_vals = gt.clone().into_data().value;
+        let gr_vals = gr.clone().into_data().value;
+        let gk_vals = gk.clone().into_data().value;
+        if gt_vals.iter().any(|v| !v.is_finite())
+            || gr_vals.iter().any(|v| !v.is_finite())
+            || gk_vals.iter().any(|v| !v.is_finite())
+        {
+            return Err(WorkerError::NonFiniteValue(
+                "non-finite adjoint gradient in evaluate_shell_impact_adjoint_batch",
+            ));
+        }
+
+        if iter_idx + 1 == spec.adjoint_iters {
+            last_grad_t.copy_from_slice(&gt_vals);
+            last_grad_r.copy_from_slice(&gr_vals);
+            last_grad_k.copy_from_slice(&gk_vals);
+        }
+
+        let next_t = t_ad.clone().inner().sub(gt.mul_scalar(lr));
+        let next_r = r_ad.clone().inner().sub(gr.mul_scalar(lr));
+        let next_k = k_ad.clone().inner().sub(gk.mul_scalar(lr));
+        t_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(next_t).require_grad();
+        r_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(next_r).require_grad();
+        k_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(next_k).require_grad();
+    }
+
+    let mut outcomes = Vec::with_capacity(b);
+    let mut cbf_safe_count = 0u32;
+    let mut compliant_primary_count = 0u32;
+    let mut grad_norm_sum = f64::from(0u8);
+    let mut sum_init = f64::from(0u8);
+    let mut sum_final = f64::from(0u8);
+    let dt_us_scale = f64::from(1000u16) * (f64::from(total_t) / f64::from(spec.contact_steps));
+
+    for (idx, c) in spec.candidates.iter().enumerate() {
+        let mut cor_temps = [0i64; 3];
+        for t_idx in 0..3 {
+            let v_reb = v_reb_vals[idx * 4 + t_idx].abs();
+            cor_temps[t_idx] = f32_to_q20(v_reb / v_pri);
+        }
+        let cor_pri_q20 = cor_temps[1];
+        let cor_sec_q20 = f32_to_q20(v_reb_vals[idx * 4 + 3].abs() / v_sec);
+        let dwell_steps = f64::from(contact_vals[idx * 4 + 1]);
+        let dwell_us = (dwell_steps * dt_us_scale).round() as u64;
+
+        let b_margin_q20 = buckling_margins_q20[idx];
+        let diss_pos = diss_pos_flags[idx];
+        let cbf_safe = diss_pos && b_margin_q20 > 0 && cor_pri_q20 <= METRIC_Q20_ONE;
+        if cbf_safe {
+            cbf_safe_count = cbf_safe_count.saturating_add(1);
+        }
+        let compliant = check_regime_cor_compliant(
+            c.regime_category_tag,
+            cor_pri_q20,
+            c.shell_mass_oz_q20,
+        );
+        if compliant {
+            compliant_primary_count = compliant_primary_count.saturating_add(1);
+        }
+
+        let gt = last_grad_t[idx];
+        let gr = last_grad_r[idx];
+        let gk = last_grad_k[idx];
+        let gnorm = f64::from((gt * gt + gr * gr + gk * gk).sqrt());
+        grad_norm_sum += gnorm;
+        let mi_cost = (gnorm / f64::from(q20_to_f32(c.shell_mass_oz_q20))) as f32;
+
+        let init_u = (f64::from(init_losses[idx]) * micro_scale).round() as u64;
+        let final_u = (f64::from(final_losses[idx]) * micro_scale).round() as u64;
+        sum_init += f64::from(init_losses[idx]);
+        sum_final += f64::from(final_losses[idx]);
+
+        outcomes.push(ShellImpactCandidateOutcome {
+            candidate_hash_u64: c.candidate_hash_u64,
+            buckling_margin_q20: b_margin_q20,
+            cor_primary_temps_q20: cor_temps,
+            cor_primary_q20: cor_pri_q20,
+            cor_secondary_q20: cor_sec_q20,
+            dwell_us,
+            cor_primary_compliant: compliant,
+            dissipation_positive: diss_pos,
+            cbf_safe,
+            grad_wall_t_q20: f32_to_q20(gt),
+            grad_hole_r_q20: f32_to_q20(gr),
+            grad_face_stiff_q20: f32_to_q20(gk),
+            mi_per_cost_q20: f32_to_q20(mi_cost),
+            adjoint_initial_loss_micro: init_u,
+            adjoint_final_loss_micro: final_u,
+            fto_exclusion_flags: c.fto_exclusion_flags,
+        });
+    }
+
+    let eval_count = u32::try_from(outcomes.len()).map_or(u32::MAX, |v| v);
+    let adjoint_grad_norm_micro = ((grad_norm_sum / (b as f64)) * micro_scale).round() as u64;
+
+    Ok(ShellImpactAdjointBatchOutcome {
+        evaluated_count: eval_count,
+        cbf_safe_count,
+        compliant_primary_count,
+        adjoint_grad_norm_micro,
+        adjoint_loss_decreased: sum_final < sum_init,
+        candidates: outcomes,
     })
 }
