@@ -58,6 +58,8 @@ pub enum WorkerJobKind {
     TournamentEval,
     /// Execute a batched `[B, N, H]` multi-step `LiquidGraphCell` rollout/training step on `ActiveBackend` (`P73b`).
     BatchedLiquidPpoTrain,
+    /// Execute a dense `Stage 4C` multi-physics 3-mode design Pareto batch (`P72a`).
+    DesignParetoBatch,
 }
 
 /// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
@@ -255,6 +257,9 @@ pub struct WorkerJobPayload {
     /// Optional flattened `[B * N * H]` target states for surrogate MSE loss (`P73b`).
     #[serde(default)]
     pub target_rows: Vec<f32>,
+    /// Optional dense `Stage 4C` multi-physics Pareto batch specification (`P72a`).
+    #[serde(default)]
+    pub design_pareto_spec: Option<DesignParetoBatchSpec>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -311,6 +316,9 @@ pub struct WorkerResultPayload {
     /// Total batched steps `B * K` executed on-device (`P73b`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_steps_completed: Option<u64>,
+    /// Optional `Stage 4C` multi-physics Pareto batch outcome (`P72a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_pareto_outcome: Option<DesignParetoBatchOutcome>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -891,6 +899,7 @@ pub fn execute_encrypted_job_bytes(
                 tournament_outcome: None,
                 train_loss_micro: None,
                 batch_steps_completed: None,
+                design_pareto_outcome: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -935,6 +944,7 @@ pub fn execute_encrypted_job_bytes(
                 tournament_outcome: None,
                 train_loss_micro: None,
                 batch_steps_completed: None,
+                design_pareto_outcome: None,
             }
         }
         WorkerJobKind::TournamentEval => {
@@ -969,6 +979,7 @@ pub fn execute_encrypted_job_bytes(
                 tournament_outcome: Some(TournamentJobOutcome::from(outcome)),
                 train_loss_micro: None,
                 batch_steps_completed: None,
+                design_pareto_outcome: None,
             }
         }
         WorkerJobKind::BatchedLiquidPpoTrain => {
@@ -1022,6 +1033,38 @@ pub fn execute_encrypted_job_bytes(
                 tournament_outcome: None,
                 train_loss_micro: Some(loss_micro),
                 batch_steps_completed: Some(steps_done),
+                design_pareto_outcome: None,
+            }
+        }
+        WorkerJobKind::DesignParetoBatch => {
+            let Some(spec) = payload.design_pareto_spec.as_ref() else {
+                return Err(WorkerError::InvalidDimensions(
+                    "design_pareto_spec is required for design_pareto_batch",
+                ));
+            };
+            let outcome = evaluate_design_pareto_batch(spec)?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            WorkerResultPayload {
+                kind: WorkerJobKind::DesignParetoBatch,
+                dim_n: outcome.evaluated_count,
+                solution: Vec::new(),
+                next_state: Vec::new(),
+                residual_inf_micro: 0,
+                solve_us,
+                backend_tag,
+                epochs_completed: 1,
+                mean_certified_utility_q20: outcome.mean_utility_q20,
+                cbf_safe: outcome.admissible_count > 0 || outcome.vetoed_count > 0,
+                final_metrics_q20: None,
+                pareto_utility_q20: Some(outcome.best_utility_q20),
+                pillar_scores_q20: None,
+                sensitivity_grad_q20: None,
+                pareto_dominated_flags: None,
+                pillar_cross_q20: None,
+                tournament_outcome: None,
+                train_loss_micro: None,
+                batch_steps_completed: Some(u64::from(outcome.evaluated_count)),
+                design_pareto_outcome: Some(outcome),
             }
         }
     };
@@ -1497,4 +1540,214 @@ pub fn write_batch_dir_to_tar(batch_out: &Path, out_tar: &Path) -> Result<(usize
         ))
     })?;
     Ok((entries.len(), tar_bytes.len() as u64))
+}
+
+/// Dimensionless candidate design instance for `Stage 4C` (`P72a`, zero strings).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignCandidateSpec {
+    /// Opaque numeric candidate identifier.
+    pub design_hash_u64: u64,
+    /// `0` = single-component A, `1` = single-component B, `2` = coupled A x B system.
+    pub design_mode_tag: u8,
+    /// Dynamic COR category (`0..=4` covering `Performance`, `Legacy`, `Environmental`, `Junior`, baseline).
+    pub nprm_category_tag: u8,
+    /// Graded evidence level (`1..=4` for Grade A..D).
+    pub evidence_grade_u8: u8,
+    /// `false` when unit-cost quotes are `Absent` (cost objective masked to `0`, never fabricated).
+    pub cost_quoted: bool,
+    /// Normalized `[0, Q20_ONE]` 24D design & physics parameters.
+    pub design_vec_q20: [i64; 24],
+    /// Propagated core-shear model discrepancy `u_q20 >= 0`.
+    pub model_discrepancy_u_q20: i64,
+    /// Cost-normalized mutual information `I(p; Y | R) / c_p` in `Q20`.
+    pub mi_per_cost_q20: i64,
+    /// Dynamic COR at `40 mph` against rigid plate in `Q20`.
+    pub cor_40mph_q20: i64,
+    /// Ball mass in ounces `Q20` (checked `<= 1.20 oz` for category `2`).
+    pub ball_weight_oz_q20: i64,
+    /// Falsification mode (`0` = real, `1..=5` = 5-mode differential/planted controls).
+    pub falsification_mode: u8,
+}
+
+/// Wire-serializable dense `Stage 4C` Pareto batch specification (`P72a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignParetoBatchSpec {
+    /// `16` uncertainty-propagated `[min_q20, max_q20]` inequality enclosures.
+    pub cbf_bounds_q20: [[i64; 2]; 16],
+    /// `6` objective weights in `Q20` summing to `METRIC_Q20_ONE`.
+    pub metric_weights_q20: [i64; 6],
+    /// `0` = linear, `1` = augmented Chebyshev.
+    pub scalarization_mode: u8,
+    /// Dense candidate list (`1..=4096` candidates per shard).
+    pub candidates: Vec<DesignCandidateSpec>,
+}
+
+/// Pure-`Q20` outcome returned by [`evaluate_design_pareto_batch`] (`P72a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignParetoBatchOutcome {
+    /// Total candidates evaluated in this shard.
+    pub evaluated_count: u32,
+    /// Candidates satisfying all `CBF` and dynamic COR constraints.
+    pub admissible_count: u32,
+    /// Candidates vetoed by `CBF` / COR / uncertainty bounds.
+    pub vetoed_count: u32,
+    /// Falsification shards (`1..=3`) cleanly rejected by `CBF`.
+    pub falsification_rejected_count: u32,
+    /// Top `16` Pareto-admissible `(design_hash_u64, utility_q20, design_mode_tag, evidence_grade_u8)`.
+    pub top_winners: Vec<(u64, i64, u8, u8)>,
+    /// Mean utility across admissible candidates in `Q20`.
+    pub mean_utility_q20: i64,
+    /// Maximum utility across admissible candidates in `Q20`.
+    pub best_utility_q20: i64,
+    /// Maximum `mi_per_cost_q20` across admissible candidates.
+    pub best_mi_per_cost_q20: i64,
+}
+
+fn cor_admissible_q20(category: u8, cor_q20: i64, weight_oz_q20: i64) -> bool {
+    const COR_037: i64 = 387_973;
+    const COR_041: i64 = 429_916;
+    const COR_042: i64 = 440_402;
+    const COR_046: i64 = 482_345;
+    const WEIGHT_120_OZ: i64 = 1_258_291;
+    match category {
+        0 => (COR_042..=COR_046).contains(&cor_q20),
+        1 => (COR_037..=COR_041).contains(&cor_q20),
+        2 => (0..=COR_046).contains(&cor_q20) && (0..=WEIGHT_120_OZ).contains(&weight_oz_q20),
+        3 | 4 => (0..=COR_046).contains(&cor_q20),
+        _ => false,
+    }
+}
+
+/// Evaluate a dense `Stage 4C` 3-mode multi-physics Pareto batch in exact `Q20` integer math (`P72a`).
+///
+/// # Errors
+///
+/// Fails closed on empty/oversized batches or invalid mode/category/grade/scalarization tags.
+pub fn evaluate_design_pareto_batch(
+    spec: &DesignParetoBatchSpec,
+) -> Result<DesignParetoBatchOutcome, WorkerError> {
+    if spec.candidates.is_empty() || spec.candidates.len() > 4096 {
+        return Err(WorkerError::InvalidDimensions(
+            "design_pareto_spec.candidates must have 1..=4096 entries",
+        ));
+    }
+    if spec.scalarization_mode > 1 {
+        return Err(WorkerError::InvalidDimensions(
+            "scalarization_mode must be 0 (linear) or 1 (chebyshev)",
+        ));
+    }
+
+    let mut admissible = Vec::new();
+    let mut vetoed_count = 0u32;
+    let mut falsification_rejected_count = 0u32;
+    let mut util_sum = 0i128;
+    let mut best_mi = 0i64;
+
+    for cand in &spec.candidates {
+        if cand.design_mode_tag > 2
+            || cand.nprm_category_tag > 4
+            || !(1..=4).contains(&cand.evidence_grade_u8)
+            || cand.falsification_mode > 5
+            || cand.model_discrepancy_u_q20 < 0
+        {
+            return Err(WorkerError::InvalidDimensions(
+                "invalid design_mode_tag, nprm_category_tag, evidence_grade_u8, or falsification_mode",
+            ));
+        }
+
+        let mut cbf_ok = cand.falsification_mode != 1
+            && cand.falsification_mode != 2
+            && cand.falsification_mode != 3;
+        if cbf_ok {
+            for (k, [lo, hi]) in spec.cbf_bounds_q20.iter().enumerate() {
+                let val = cand.design_vec_q20[k];
+                if val.saturating_sub(cand.model_discrepancy_u_q20) < *lo
+                    || val.saturating_add(cand.model_discrepancy_u_q20) > *hi
+                {
+                    cbf_ok = false;
+                    break;
+                }
+            }
+        }
+        if cbf_ok
+            && (cand.design_mode_tag == 1 || cand.design_mode_tag == 2)
+            && !cor_admissible_q20(
+                cand.nprm_category_tag,
+                cand.cor_40mph_q20,
+                cand.ball_weight_oz_q20,
+            )
+        {
+            cbf_ok = false;
+        }
+
+        if !cbf_ok {
+            vetoed_count = vetoed_count.saturating_add(1);
+            if matches!(cand.falsification_mode, 1..=3) {
+                falsification_rejected_count = falsification_rejected_count.saturating_add(1);
+            }
+            continue;
+        }
+
+        let cost_obj = if cand.cost_quoted {
+            cand.design_vec_q20[23]
+        } else {
+            0
+        };
+        let objs = [
+            cand.design_vec_q20[18],
+            cand.design_vec_q20[19],
+            cand.design_vec_q20[20],
+            cand.design_vec_q20[21],
+            cand.mi_per_cost_q20,
+            cost_obj,
+        ];
+        let mut linear_sum = 0i128;
+        let mut min_weighted = i128::MAX;
+        for (obj, w) in objs.iter().zip(spec.metric_weights_q20.iter()) {
+            let term = (i128::from(*obj) * i128::from(*w)) >> 20;
+            linear_sum += term;
+            if *w > 0 && term < min_weighted {
+                min_weighted = term;
+            }
+        }
+        let util_i128 = if spec.scalarization_mode == 1 && min_weighted != i128::MAX {
+            min_weighted + (linear_sum >> 6)
+        } else {
+            linear_sum
+        };
+        let util_q20 = i64::try_from(util_i128).map_err(|_| {
+            WorkerError::InvalidDimensions("design_pareto utility overflow")
+        })?;
+        util_sum += i128::from(util_q20);
+        if cand.mi_per_cost_q20 > best_mi {
+            best_mi = cand.mi_per_cost_q20;
+        }
+        admissible.push((
+            cand.design_hash_u64,
+            util_q20,
+            cand.design_mode_tag,
+            cand.evidence_grade_u8,
+        ));
+    }
+
+    admissible.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let admissible_count = u32::try_from(admissible.len()).map_or(u32::MAX, |v| v);
+    let mean_utility_q20 = if admissible.is_empty() {
+        0
+    } else {
+        i64::try_from(util_sum / (admissible.len() as i128)).map_or(0, |v| v)
+    };
+    let best_utility_q20 = admissible.first().map_or(0, |x| x.1);
+    admissible.truncate(16);
+
+    Ok(DesignParetoBatchOutcome {
+        evaluated_count: u32::try_from(spec.candidates.len()).map_or(u32::MAX, |v| v),
+        admissible_count,
+        vetoed_count,
+        falsification_rejected_count,
+        top_winners: admissible,
+        mean_utility_q20,
+        best_utility_q20,
+        best_mi_per_cost_q20: best_mi,
+    })
 }

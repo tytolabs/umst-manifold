@@ -53,6 +53,7 @@ fn run_self_test() -> Result<(), String> {
         batch_size_b: None,
         unroll_steps_k: None,
         target_rows: Vec::new(),
+        design_pareto_spec: None,
     };
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| format!("encode: {e}"))?;
     let job_env = pack_job_envelope(

@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use umst_algebra_burn::{generate_planted_noise_series_q20, TournamentEvalRefusal};
 use umst_colab_worker::{
     execute_encrypted_batch_dir, execute_encrypted_job_bytes, execute_encrypted_job_files,
-    watch_encrypted_dir, write_batch_dir_to_tar, TournamentJobSpec, WorkerError, WorkerJobKind,
-    WorkerJobPayload, WorkerResultPayload,
+    watch_encrypted_dir, write_batch_dir_to_tar, DesignCandidateSpec, DesignParetoBatchSpec,
+    TournamentJobSpec, WorkerError, WorkerJobKind, WorkerJobPayload, WorkerResultPayload,
 };
 use umst_math::pq_job_bundle::{
     pack_job_envelope, verify_and_unpack_result, PqJobBundleError, PqJobEnvelope, PqKemKeypair,
@@ -43,6 +43,7 @@ fn sample_linear_payload() -> WorkerJobPayload {
         batch_size_b: None,
         unroll_steps_k: None,
         target_rows: Vec::new(),
+        design_pareto_spec: None,
     }
 }
 
@@ -109,6 +110,7 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         batch_size_b: None,
         unroll_steps_k: None,
         target_rows: Vec::new(),
+        design_pareto_spec: None,
     };
     let liq_env = pack_job_envelope(
         11,
@@ -273,6 +275,7 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         batch_size_b: None,
         unroll_steps_k: None,
         target_rows: Vec::new(),
+        design_pareto_spec: None,
     };
     let sing_env = pack_job_envelope(
         23,
@@ -442,6 +445,7 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
         batch_size_b: None,
         unroll_steps_k: None,
         target_rows: Vec::new(),
+        design_pareto_spec: None,
     };
     let env = pack_job_envelope(
         40,
@@ -550,6 +554,7 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
         batch_size_b: None,
         unroll_steps_k: None,
         target_rows: Vec::new(),
+        design_pareto_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -693,6 +698,7 @@ fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
         batch_size_b: None,
         unroll_steps_k: None,
         target_rows: Vec::new(),
+        design_pareto_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -854,6 +860,7 @@ fn batched_liquid_ppo_train_executes_on_active_backend_and_computes_loss() {
         batch_size_b: Some(batch_b as u32),
         unroll_steps_k: Some(unroll_k as u32),
         target_rows,
+        design_pareto_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -900,4 +907,137 @@ fn write_batch_dir_to_tar_emits_clean_ustar_without_apple_double() {
     assert!(!String::from_utf8_lossy(&raw).contains("._shard_001"));
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_file(&out_tar);
+}
+
+#[test]
+fn design_pareto_batch_evaluates_3_modes_nprm_cor_and_falsification() {
+    let node0_kem = PqKemKeypair::generate();
+    let worker_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+
+    let mut base_vec = [524_288i64; 24];
+    base_vec[18] = 800_000;
+    base_vec[19] = 750_000;
+    base_vec[20] = 700_000;
+    base_vec[21] = 650_000;
+    base_vec[23] = 600_000;
+
+    let candidates = vec![
+        // Mode 0 (single-component A), Grade B, unquoted cost -> masked to 0
+        DesignCandidateSpec {
+            design_hash_u64: 101,
+            design_mode_tag: 0,
+            nprm_category_tag: 0,
+            evidence_grade_u8: 2,
+            cost_quoted: false,
+            design_vec_q20: base_vec,
+            model_discrepancy_u_q20: 10_000,
+            mi_per_cost_q20: 500_000,
+            cor_40mph_q20: 461_373,
+            ball_weight_oz_q20: 943_718,
+            falsification_mode: 0,
+        },
+        // Mode 1 (single-component B), Environmental (<= 0.46 COR & <= 1.20 oz), valid
+        DesignCandidateSpec {
+            design_hash_u64: 202,
+            design_mode_tag: 1,
+            nprm_category_tag: 2,
+            evidence_grade_u8: 1,
+            cost_quoted: true,
+            design_vec_q20: base_vec,
+            model_discrepancy_u_q20: 5_000,
+            mi_per_cost_q20: 700_000,
+            cor_40mph_q20: 450_000,
+            ball_weight_oz_q20: 1_200_000,
+            falsification_mode: 0,
+        },
+        // Mode 2 (coupled A x B), Performance COR out of range (0.50 > 0.46) -> vetoed
+        DesignCandidateSpec {
+            design_hash_u64: 303,
+            design_mode_tag: 2,
+            nprm_category_tag: 0,
+            evidence_grade_u8: 1,
+            cost_quoted: true,
+            design_vec_q20: base_vec,
+            model_discrepancy_u_q20: 5_000,
+            mi_per_cost_q20: 600_000,
+            cor_40mph_q20: 524_288,
+            ball_weight_oz_q20: 943_718,
+            falsification_mode: 0,
+        },
+        // Falsification mode 1 (white_noise) -> rejected
+        DesignCandidateSpec {
+            design_hash_u64: 404,
+            design_mode_tag: 0,
+            nprm_category_tag: 0,
+            evidence_grade_u8: 3,
+            cost_quoted: false,
+            design_vec_q20: base_vec,
+            model_discrepancy_u_q20: 5_000,
+            mi_per_cost_q20: 400_000,
+            cor_40mph_q20: 461_373,
+            ball_weight_oz_q20: 943_718,
+            falsification_mode: 1,
+        },
+    ];
+
+    let spec = DesignParetoBatchSpec {
+        cbf_bounds_q20: [[0, 1_048_576]; 16],
+        metric_weights_q20: [174_763, 174_763, 174_763, 174_763, 174_762, 174_762],
+        scalarization_mode: 1,
+        candidates,
+    };
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::DesignParetoBatch,
+        dim_n: 4,
+        matrix_row_major: Vec::new(),
+        rhs: Vec::new(),
+        state_rows: Vec::new(),
+        input_rows: Vec::new(),
+        input_dim: 0,
+        hidden_dim: 0,
+        dt_us: 0,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
+        design_pareto_spec: Some(spec),
+    };
+
+    let job_env = pack_job_envelope(
+        11,
+        "p72a-stage4c-001",
+        &serde_json::to_vec(&payload).expect("encode"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack");
+    let expected_sha = job_env.bundle_sha256();
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute design pareto batch");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("res env");
+    let unpacked =
+        verify_and_unpack_result(&res_env, &expected_sha, node0_kem.secret_key()).expect("unpack");
+    let res: WorkerResultPayload = serde_json::from_slice(&unpacked.plaintext).expect("decode");
+    let out = res.design_pareto_outcome.expect("outcome");
+    assert_eq!(out.evaluated_count, 4);
+    assert_eq!(out.admissible_count, 2);
+    assert_eq!(out.vetoed_count, 2);
+    assert_eq!(out.falsification_rejected_count, 1);
+    assert_eq!(out.top_winners[0].0, 202);
+    assert_eq!(out.best_mi_per_cost_q20, 700_000);
 }
