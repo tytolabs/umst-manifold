@@ -576,6 +576,76 @@ impl LiquidGraphCell {
     }
 }
 
+/// Law 1 (`Stage 4B-2`): Eikonal unit-gradient barrier regularizer `mean((||∇φ||_2 - 1)^2)`
+/// over central finite-difference probes `[B, D]` on any Burn [`Backend`] `B` (`NdArray`, `Wgpu`,
+/// or `Autodiff<Wgpu>`), failing closed on non-finite tensors, invalid `step_eps`, or when
+/// `max_defect` is exceeded (`P75a`).
+///
+/// # Errors
+/// Fails closed with [`LiquidPpoRefusal::DimensionMismatch`], [`LiquidPpoRefusal::NonFiniteTensor`],
+/// or [`LiquidPpoRefusal::CbfUnsafe`] if the Eikonal defect exceeds `max_defect`.
+pub fn eikonal_barrier_penalty_on<B: Backend<FloatElem = f32>>(
+    phi_pos: &Tensor<B, 2>,
+    phi_neg: &Tensor<B, 2>,
+    step_eps: f32,
+    max_defect: Option<f32>,
+) -> Result<Tensor<B, 1>, LiquidPpoRefusal> {
+    let zero_f32 = f32::from(0u8);
+    if !step_eps.is_finite() || step_eps <= zero_f32 {
+        return Err(LiquidPpoRefusal::NonFiniteTensor {
+            detail: "eikonal_barrier_penalty_on: step_eps must be finite and > 0".to_string(),
+        });
+    }
+    if let Some(limit) = max_defect {
+        if !limit.is_finite() || limit < zero_f32 {
+            return Err(LiquidPpoRefusal::NonFiniteTensor {
+                detail: "eikonal_barrier_penalty_on: max_defect must be finite and >= 0"
+                    .to_string(),
+            });
+        }
+    }
+    let [b_pos, d_pos] = phi_pos.dims();
+    let [b_neg, d_neg] = phi_neg.dims();
+    if b_pos == 0 || d_pos == 0 {
+        return Err(LiquidPpoRefusal::DimensionMismatch {
+            expected: 1,
+            actual: 0,
+        });
+    }
+    if b_pos != b_neg || d_pos != d_neg {
+        return Err(LiquidPpoRefusal::DimensionMismatch {
+            expected: b_pos.saturating_mul(d_pos),
+            actual: b_neg.saturating_mul(d_neg),
+        });
+    }
+
+    let one_f32 = f32::from(1u8);
+    let two_eps = f32::from(2u8) * step_eps;
+    let eps_stab =
+        one_f32 / (f32::from(1000u16) * f32::from(1000u16) * f32::from(1000u16));
+
+    let grad = phi_pos.clone().sub(phi_neg.clone()).div_scalar(two_eps);
+    let grad_norm_sq = grad.clone().mul(grad).sum_dim(1);
+    let grad_norm = grad_norm_sq.add_scalar(eps_stab).sqrt();
+    let residual = grad_norm.sub_scalar(one_f32);
+    let mean_defect = residual.clone().mul(residual).mean();
+
+    let defect_val = mean_defect.clone().into_data().value[0];
+    if !defect_val.is_finite() {
+        return Err(LiquidPpoRefusal::NonFiniteTensor {
+            detail: "eikonal_barrier_penalty_on: non-finite Eikonal defect".to_string(),
+        });
+    }
+    if let Some(limit) = max_defect {
+        if defect_val > limit {
+            return Err(LiquidPpoRefusal::CbfUnsafe {
+                violations: vec![format!("eikonal_defect_exceeded:{defect_val:.6}>{limit:.6}")],
+            });
+        }
+    }
+    Ok(mean_defect)
+}
+
 /// Cross-realm Clipped-Surrogate PPO policy over [`LiquidGraphCell`] certified by Layer 1
 /// exact-rational `SecondLaw` CBF invariants (`P49` + `P60`).
 #[derive(Debug, Clone)]
@@ -1462,5 +1532,75 @@ mod tests {
         assert_eq!(grad_vals.len(), b_batch * n * h);
         assert!(grad_vals.iter().all(|v| v.is_finite()));
         assert!(grad_vals.iter().any(|&v| v.abs() > 0.0));
+    }
+
+    fn eval_sdf_and_cliff_probes<B: Backend<FloatElem = f32>>(device: &B::Device) {
+        let eps = 1e-3f32;
+        // Unit-gradient SDF phi(x) = ||x||_2 at (3.0, 4.0) and (-5.0, 12.0): ||grad|| = 1.
+        let pts = [(3.0f32, 4.0f32), (-5.0f32, 12.0f32)];
+        let mut sdf_pos = Vec::new();
+        let mut sdf_neg = Vec::new();
+        for &(x0, x1) in &pts {
+            sdf_pos.push(((x0 + eps).powi(2) + x1.powi(2)).sqrt());
+            sdf_pos.push((x0.powi(2) + (x1 + eps).powi(2)).sqrt());
+            sdf_neg.push(((x0 - eps).powi(2) + x1.powi(2)).sqrt());
+            sdf_neg.push((x0.powi(2) + (x1 - eps).powi(2)).sqrt());
+        }
+        let t_pos: Tensor<B, 2> = Tensor::from_data(Data::new(sdf_pos, Shape::new([2, 2])), device);
+        let t_neg: Tensor<B, 2> = Tensor::from_data(Data::new(sdf_neg, Shape::new([2, 2])), device);
+        let unit_defect = eikonal_barrier_penalty_on(&t_pos, &t_neg, eps, Some(1e-2))
+            .expect("unit-gradient SDF must pass Eikonal gate")
+            .into_data()
+            .value[0];
+        assert!(unit_defect < 1e-5, "expected ~0 defect, got {unit_defect}");
+
+        // Steep CoupledBilinear cliff phi(x) = 10 * x0 * x1 at (1.0, 1.0): ||grad|| = sqrt(200),
+        // Eikonal defect = (sqrt(200) - 1)^2 ~= 172.7 > 10.0 -> must penalize and reject.
+        let cliff_pos = vec![10.0 * (1.0 + eps) * 1.0, 10.0 * 1.0 * (1.0 + eps)];
+        let cliff_neg = vec![10.0 * (1.0 - eps) * 1.0, 10.0 * 1.0 * (1.0 - eps)];
+        let c_pos: Tensor<B, 2> = Tensor::from_data(Data::new(cliff_pos, Shape::new([1, 2])), device);
+        let c_neg: Tensor<B, 2> = Tensor::from_data(Data::new(cliff_neg, Shape::new([1, 2])), device);
+        let raw_cliff_defect = eikonal_barrier_penalty_on(&c_pos, &c_neg, eps, None)
+            .expect("unbounded penalty returns defect")
+            .into_data()
+            .value[0];
+        assert!(raw_cliff_defect > 10.0, "cliff defect={raw_cliff_defect}");
+        assert!(matches!(
+            eikonal_barrier_penalty_on(&c_pos, &c_neg, eps, Some(10.0)),
+            Err(LiquidPpoRefusal::CbfUnsafe { .. })
+        ));
+    }
+
+    #[test]
+    fn eikonal_barrier_accepts_unit_sdf_and_rejects_steep_cliff_ndarray() {
+        let dev = <DefaultBackend as Backend>::Device::default();
+        eval_sdf_and_cliff_probes::<DefaultBackend>(&dev);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn eikonal_barrier_accepts_unit_sdf_and_rejects_steep_cliff_wgpu() {
+        use crate::{GpuBackend, GpuDevice};
+        let dev = GpuDevice::default();
+        eval_sdf_and_cliff_probes::<GpuBackend>(&dev);
+    }
+
+    #[cfg(all(feature = "gpu", feature = "autodiff"))]
+    #[test]
+    fn eikonal_barrier_autodiff_wgpu_produces_finite_grads() {
+        use crate::{GpuAutodiffBackend, GpuDevice};
+        let dev = GpuDevice::default();
+        let phi_pos: Tensor<GpuAutodiffBackend, 2> =
+            Tensor::from_data(Data::new(vec![1.01, 2.02, 3.01, 4.02], Shape::new([2, 2])), &dev)
+                .require_grad();
+        let phi_neg: Tensor<GpuAutodiffBackend, 2> =
+            Tensor::from_data(Data::new(vec![0.99, 1.98, 2.99, 3.98], Shape::new([2, 2])), &dev);
+        let penalty = eikonal_barrier_penalty_on(&phi_pos, &phi_neg, 1e-2, None)
+            .expect("autodiff eikonal penalty");
+        let grads = penalty.backward();
+        let g = phi_pos.grad(&grads).expect("phi_pos grad").into_data().value;
+        assert_eq!(g.len(), 4);
+        assert!(g.iter().all(|v| v.is_finite()));
+        assert!(g.iter().any(|&v| v.abs() > 0.0));
     }
 }

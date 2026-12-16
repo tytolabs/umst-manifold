@@ -18,9 +18,9 @@ pub mod tensor;
 pub mod tournament_eval;
 
 pub use liquid_ppo::{
-    cross_realm_adjacency_3x3, CachedOdeTrajectory, CrossRealmEpisode, LiquidGraphCell,
-    LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, RealmKind, SecondLawCbfState,
-    UcrsCausalTransition, CROSS_REALM_NODE_COUNT,
+    cross_realm_adjacency_3x3, eikonal_barrier_penalty_on, CachedOdeTrajectory, CrossRealmEpisode,
+    LiquidGraphCell, LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt, RealmKind,
+    SecondLawCbfState, UcrsCausalTransition, CROSS_REALM_NODE_COUNT,
 };
 pub use pareto_metric_q20::{
     evaluate_24d_pareto_trajectory, evaluate_24d_pareto_trajectory_with_mode,
