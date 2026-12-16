@@ -52,9 +52,9 @@ pub enum WorkerJobKind {
 /// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TournamentJobSpec {
-    /// Calculus family tag (`0..=9`).
+    /// Calculus family tag (`0..=19`).
     pub family_id: u8,
-    /// Relationship shape tag (`0..=11`).
+    /// Relationship shape tag (`0..=19`).
     pub shape_id: u8,
     /// `true` iff this shard is one of the `16` planted-noise falsification controls.
     pub is_planted_noise: bool,
@@ -99,9 +99,9 @@ impl TournamentJobSpec {
 /// Wire-serializable deterministic pure-`Q20` outcome for [`WorkerJobKind::TournamentEval`] (`P69`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TournamentJobOutcome {
-    /// Evaluated calculus family tag (`0..=9`).
+    /// Evaluated calculus family tag (`0..=19`).
     pub family_id: u8,
-    /// Evaluated relationship shape tag (`0..=11`).
+    /// Evaluated relationship shape tag (`0..=19`).
     pub shape_id: u8,
     /// Whether this shard was a planted-noise falsification control.
     pub is_planted_noise: bool,
@@ -131,8 +131,26 @@ pub struct TournamentJobOutcome {
     pub gol_l10_viability_q20: i64,
     /// `true` when `is_planted_noise` and out-of-sample skill is rejected.
     pub falsification_rejected: bool,
-    /// `true` iff all 4 hard physical/math invariants hold.
+    /// `true` iff all hard physical/math invariants hold.
     pub certified_admissible: bool,
+    /// Multi-horizon out-of-sample MAE in `Q20` at horizons `[1, 2, 4, 8, 16]` (`P69g`).
+    #[serde(default)]
+    pub multi_horizon_mae_q20: [i64; 5],
+    /// Discrete Noether energy-momentum conservation defect in `Q20` (`P69g`).
+    #[serde(default)]
+    pub noether_energy_momentum_defect_q20: i64,
+    /// Symmetric Positive Definite (SPD) 2x2 covariance cone defect in `Q20` (`P69g`).
+    #[serde(default)]
+    pub spd_cone_defect_q20: i64,
+    /// Eikonal unit-gradient defect `| ||grad phi|| - 1 |` in `Q20` (`P69g`).
+    #[serde(default)]
+    pub eikonal_unit_gradient_defect_q20: i64,
+    /// Kleisli functoriality defect `||F(g o f) - F(g) o F(f)||` in `Q20` (`P69g`).
+    #[serde(default)]
+    pub kleisli_functoriality_defect_q20: i64,
+    /// Exact `Q20` information-to-energy exchange `bits / J` (`P69g`).
+    #[serde(default)]
+    pub bits_per_joule_q20: i64,
 }
 
 impl From<TournamentEvalOutcome> for TournamentJobOutcome {
@@ -155,6 +173,12 @@ impl From<TournamentEvalOutcome> for TournamentJobOutcome {
             gol_l10_viability_q20: o.gol_l10_viability_q20,
             falsification_rejected: o.falsification_rejected,
             certified_admissible: o.certified_admissible,
+            multi_horizon_mae_q20: o.multi_horizon_mae_q20,
+            noether_energy_momentum_defect_q20: o.noether_energy_momentum_defect_q20,
+            spd_cone_defect_q20: o.spd_cone_defect_q20,
+            eikonal_unit_gradient_defect_q20: o.eikonal_unit_gradient_defect_q20,
+            kleisli_functoriality_defect_q20: o.kleisli_functoriality_defect_q20,
+            bits_per_joule_q20: o.bits_per_joule_q20,
         }
     }
 }

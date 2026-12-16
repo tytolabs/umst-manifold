@@ -598,25 +598,25 @@ fn tournament_eval_70_30_oos_invariants_16_falsification_shards_and_gol_l10() {
     let mut shape_fingerprints: BTreeSet<(i64, i64)> = BTreeSet::new();
     let mut family_fingerprints: BTreeSet<(i64, i64)> = BTreeSet::new();
 
-    // 1. Exhaustive 10 x 12 = 120 (CalculusFamily x RelationshipShape) grid
-    for fam in 0..10u8 {
-        let fam_enum = CalculusFamily::from_id(fam).expect("valid family 0..=9");
-        for shp in 0..12u8 {
-            let shp_enum = RelationshipShape::from_id(shp).expect("valid shape 0..=11");
+    // 1. Exhaustive 20 x 20 = 400 (CalculusFamily x RelationshipShape) converged grid
+    for fam in 0..20u8 {
+        let fam_enum = CalculusFamily::from_id(fam).expect("valid family 0..=19");
+        for shp in 0..20u8 {
+            let shp_enum = RelationshipShape::from_id(shp).expect("valid shape 0..=19");
             let k = canonical_param_count(fam_enum, shp_enum);
             assert!((2..=6).contains(&k), "canonical_param_count out of range: {k}");
             let spec = TournamentEvalSpec {
                 family_id: fam,
                 shape_id: shp,
                 is_planted_noise: false,
-                param_count: 0, // exercises canonical_param_count fallback
+                param_count: 0,
                 series_q20: structured.clone(),
                 adjacency_n: 4,
                 adjacency_edges: edges.clone(),
                 dissipation_series_q20: diss_series.clone(),
                 cbf_slack_series_q20: cbf_series.clone(),
                 visibility_q20: 600_000,
-                distinguishability_q20: 600_000, // (600k/1048k)^2 * 2 ~= 0.65 <= 1.0
+                distinguishability_q20: 600_000,
             };
             let out = evaluate_tournament_shard(&spec, &safe_cbf).expect("valid tournament shard");
             assert_eq!(out.train_samples, 42);
@@ -626,6 +626,13 @@ fn tournament_eval_70_30_oos_invariants_16_falsification_shards_and_gol_l10() {
             assert!(out.cbf_clf_min_slack_q20 >= 0);
             assert_eq!(out.admissible_manifold_vol_q20, 1_048_576);
             assert_eq!(out.complementarity_defect_q20, 0);
+            assert_eq!(out.spd_cone_defect_q20, 0);
+            assert!(out.noether_energy_momentum_defect_q20 >= 0);
+            assert!(out.eikonal_unit_gradient_defect_q20 >= 0);
+            assert!(out.kleisli_functoriality_defect_q20 >= 0);
+            assert_eq!(out.multi_horizon_mae_q20[0], out.oos_mae_q20);
+            assert!(out.multi_horizon_mae_q20.iter().all(|&m| m >= 0));
+            assert!(out.bits_per_joule_q20 >= 0);
             assert!(out.certified_admissible);
             assert!((0..=1_048_576).contains(&out.gol_l10_viability_q20));
             if fam == 0 {
@@ -642,22 +649,22 @@ fn tournament_eval_70_30_oos_invariants_16_falsification_shards_and_gol_l10() {
     assert!(best_mdl < i64::MAX);
     assert_eq!(
         shape_fingerprints.len(),
-        12,
-        "all 12 RelationshipShape variants must produce distinct predictions (zero collapsed branches)"
+        20,
+        "all 20 RelationshipShape variants must produce distinct predictions (zero collapsed branches)"
     );
     assert_eq!(
         family_fingerprints.len(),
-        10,
-        "all 10 CalculusFamily variants must produce distinct predictions"
+        20,
+        "all 20 CalculusFamily variants must produce distinct predictions"
     );
 
-    // 2. Falsification Mode A: 16 white-noise shards must be rejected (oos_r2 <= 1/8)
+    // 2. Falsification Mode 1: 16 white-noise shards must be rejected (oos_r2 <= 1/8)
     let mut rejected_count = 0usize;
     for seed_idx in 0..16u64 {
         let noise = generate_planted_noise_series_q20(100 + seed_idx, 60);
         let spec = TournamentEvalSpec {
-            family_id: (seed_idx % 10) as u8,
-            shape_id: (seed_idx % 12) as u8,
+            family_id: (seed_idx % 20) as u8,
+            shape_id: (seed_idx % 20) as u8,
             is_planted_noise: true,
             param_count: 0,
             series_q20: noise,
@@ -678,7 +685,7 @@ fn tournament_eval_70_30_oos_invariants_16_falsification_shards_and_gol_l10() {
         "at least 14/16 white-noise shards must be falsification-rejected, got {rejected_count}/16"
     );
 
-    // 3. Falsification Mode B: deterministic time-shuffled real series must be rejected
+    // 3. Falsification Mode 2: deterministic time-shuffled real series must be rejected
     let mut shuffled = structured.clone();
     let mut rng_state = 0x5069_6453_4855_4646u64;
     for i in (1..shuffled.len()).rev() {
@@ -687,15 +694,15 @@ fn tournament_eval_70_30_oos_invariants_16_falsification_shards_and_gol_l10() {
         shuffled.swap(i, j);
     }
     let shuffled_spec = TournamentEvalSpec {
-        family_id: 7, // KoopmanDmd
-        shape_id: 11, // MultiscaleHierarchical
+        family_id: 12, // SheafCohomologyLaplacian
+        shape_id: 17,  // TopologicalPercolation
         is_planted_noise: true,
         param_count: 0,
         series_q20: shuffled,
         adjacency_n: 4,
         adjacency_edges: edges.clone(),
-        dissipation_series_q20: diss_series,
-        cbf_slack_series_q20: cbf_series,
+        dissipation_series_q20: diss_series.clone(),
+        cbf_slack_series_q20: cbf_series.clone(),
         visibility_q20: 500_000,
         distinguishability_q20: 500_000,
     };
@@ -706,19 +713,19 @@ fn tournament_eval_70_30_oos_invariants_16_falsification_shards_and_gol_l10() {
         shuffled_out.oos_r2_q20
     );
 
-    // 4. Falsification Mode C: negative-dissipation D_t < 0 + CBF < 0 + V^2 + D^2 > 1 -> certified_admissible == false
+    // 4. Falsification Mode 3: negative-dissipation D_t < 0 + CBF < 0 + V^2 + D^2 > 1 -> certified_admissible == false
     let bad_phys = TournamentEvalSpec {
-        family_id: 9, // SecondLawBarrierProjected
-        shape_id: 7,  // CoupledBilinear
+        family_id: 9,  // SecondLawBarrierProjected
+        shape_id: 7,   // CoupledBilinear
         is_planted_noise: false,
         param_count: 0,
-        series_q20: structured,
+        series_q20: structured.clone(),
         adjacency_n: 4,
-        adjacency_edges: edges,
+        adjacency_edges: edges.clone(),
         dissipation_series_q20: vec![4_096, -1_024],
         cbf_slack_series_q20: vec![-512],
         visibility_q20: 900_000,
-        distinguishability_q20: 900_000, // V^2 + D^2 > 1
+        distinguishability_q20: 900_000,
     };
     let bad_out = evaluate_tournament_shard(&bad_phys, &safe_cbf).expect("bad phys eval");
     assert!(!bad_out.certified_admissible);
@@ -726,18 +733,84 @@ fn tournament_eval_70_30_oos_invariants_16_falsification_shards_and_gol_l10() {
     assert!(bad_out.cbf_clf_min_slack_q20 < 0);
     assert!(bad_out.complementarity_defect_q20 > 0);
 
-    // 5. Fail-closed boundary checks: family_id = 10, shape_id = 12, and unsafe CBF
+    // 5. Falsification Mode 4 (Maslov-Sneppen degree-preserving graph_rewired_null) & Mode 5 (time_reversed_control)
+    let rewired_edges = vec![[0, 3], [1, 2], [2, 0], [3, 1]]; // degree-preserving rewire on 4 nodes
+    let orig_graph_out = evaluate_tournament_shard(
+        &TournamentEvalSpec {
+            family_id: 12,
+            shape_id: 17,
+            is_planted_noise: false,
+            param_count: 0,
+            series_q20: structured.clone(),
+            adjacency_n: 4,
+            adjacency_edges: edges,
+            dissipation_series_q20: diss_series.clone(),
+            cbf_slack_series_q20: cbf_series.clone(),
+            visibility_q20: 600_000,
+            distinguishability_q20: 600_000,
+        },
+        &safe_cbf,
+    )
+    .expect("orig graph");
+    let rewired_out = evaluate_tournament_shard(
+        &TournamentEvalSpec {
+            family_id: 12,
+            shape_id: 17,
+            is_planted_noise: false,
+            param_count: 0,
+            series_q20: structured.clone(),
+            adjacency_n: 4,
+            adjacency_edges: rewired_edges.clone(),
+            dissipation_series_q20: diss_series.clone(),
+            cbf_slack_series_q20: cbf_series.clone(),
+            visibility_q20: 600_000,
+            distinguishability_q20: 600_000,
+        },
+        &safe_cbf,
+    )
+    .expect("rewired graph");
+    assert_ne!(
+        (orig_graph_out.oos_mae_q20, orig_graph_out.gol_l10_viability_q20),
+        (rewired_out.oos_mae_q20, rewired_out.gol_l10_viability_q20),
+        "graph-conditioned family/shape must distinguish real graph from Maslov-Sneppen rewired null"
+    );
+
+    let mut reversed = structured;
+    reversed.reverse();
+    let rev_out = evaluate_tournament_shard(
+        &TournamentEvalSpec {
+            family_id: 1,  // GenericJM
+            shape_id: 19,  // IrreversibleDamageRatchet
+            is_planted_noise: false,
+            param_count: 0,
+            series_q20: reversed,
+            adjacency_n: 4,
+            adjacency_edges: rewired_edges,
+            dissipation_series_q20: diss_series,
+            cbf_slack_series_q20: cbf_series,
+            visibility_q20: 600_000,
+            distinguishability_q20: 600_000,
+        },
+        &safe_cbf,
+    )
+    .expect("time-reversed control");
+    assert_ne!(
+        rev_out.oos_r2_q20, orig_graph_out.oos_r2_q20,
+        "time-reversed causal arrow control must yield distinct OOS skill"
+    );
+
+    // 6. Fail-closed boundary checks: family_id = 20, shape_id = 20, and unsafe CBF
     let mut bad_fam = bad_phys.clone();
-    bad_fam.family_id = 10;
+    bad_fam.family_id = 20;
     assert_eq!(
         evaluate_tournament_shard(&bad_fam, &safe_cbf),
-        Err(TournamentEvalRefusal::InvalidFamily { family_id: 10 })
+        Err(TournamentEvalRefusal::InvalidFamily { family_id: 20 })
     );
     let mut bad_shp = bad_phys.clone();
-    bad_shp.shape_id = 12;
+    bad_shp.shape_id = 20;
     assert_eq!(
         evaluate_tournament_shard(&bad_shp, &safe_cbf),
-        Err(TournamentEvalRefusal::InvalidShape { shape_id: 12 })
+        Err(TournamentEvalRefusal::InvalidShape { shape_id: 20 })
     );
     let unsafe_cbf = SecondLawCbfState::unsafe_with(vec!["thermal".to_string()]);
     assert!(matches!(

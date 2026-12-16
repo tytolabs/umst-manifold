@@ -14,7 +14,7 @@ use umst_algebra_burn::{
     RealmDynamicsKernel, RealmDynamicsRefusal, RealmKind, RealmRolloutOutcome, RelationshipShape,
     SecondLawCbfState, SimplexParetoWeightsQ20, TournamentEvalOutcome, TournamentEvalRefusal,
     TournamentEvalSpec, UcrsCausalTransition, UmstMultidimMetricVectorQ20, UmstRealm,
-    MAX_REALM_ROLLOUT_HORIZON, METRIC_Q20_ONE, UMST_METRIC_DIMS,
+    MAX_REALM_ROLLOUT_HORIZON, METRIC_Q20_ONE, TOURNAMENT_HORIZONS, UMST_METRIC_DIMS,
 };
 use umst_math::exact::Rational;
 
@@ -111,7 +111,11 @@ fn run_replay() -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
         Ok(k) => k,
         Err(_) => RealmDynamicsKernel::for_realm(realm),
     };
-    let horizon = if MAX_REALM_ROLLOUT_HORIZON >= 4 { 4 } else { 1 };
+    let horizon = if MAX_REALM_ROLLOUT_HORIZON >= TOURNAMENT_HORIZONS[2] {
+        TOURNAMENT_HORIZONS[2]
+    } else {
+        TOURNAMENT_HORIZONS[0]
+    };
     let roll: Result<RealmRolloutOutcome, RealmDynamicsRefusal> = rollout_realm_q20(
         &kernel,
         &tour_spec.series_q20,

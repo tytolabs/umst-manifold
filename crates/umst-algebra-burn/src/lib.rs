@@ -38,7 +38,7 @@ pub use tournament_eval::{
     canonical_param_count, evaluate_tournament_shard, generate_planted_noise_series_q20,
     CalculusFamily, RelationshipShape, TournamentEvalOutcome, TournamentEvalRefusal,
     TournamentEvalSpec, MIN_TOURNAMENT_SERIES_LEN, TOURNAMENT_FAMILY_COUNT,
-    TOURNAMENT_FALSIFICATION_SHARDS, TOURNAMENT_SHAPE_COUNT,
+    TOURNAMENT_FALSIFICATION_SHARDS, TOURNAMENT_HORIZONS, TOURNAMENT_SHAPE_COUNT,
 };
 
 pub use golden_harness::{
