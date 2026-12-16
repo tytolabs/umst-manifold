@@ -12,6 +12,7 @@ pub mod parity_rank;
 pub mod rank0;
 pub mod rank1;
 pub mod rank1_field_harness;
+pub mod realm_dynamics;
 pub mod surface_lift;
 pub mod tensor;
 pub mod tournament_eval;
@@ -28,6 +29,10 @@ pub use pareto_metric_q20::{
     HARD_CBF_DIM_INDICES, METRIC_Q20_ONE, SCALARIZATION_AUGMENTED_CHEBYSHEV, SCALARIZATION_LINEAR,
     UMST_METRIC_DIMS, UMST_METRIC_DIM_NAMES, UMST_METRIC_PILLARS, UMST_PILLAR_CROSS_LEN,
     UMST_PILLAR_NAMES,
+};
+pub use realm_dynamics::{
+    bits_per_joule_q20, rollout_realm_q20, RealmDynamicsKernel, RealmDynamicsRefusal,
+    RealmRolloutOutcome, UmstRealm, MAX_REALM_ROLLOUT_HORIZON,
 };
 pub use tournament_eval::{
     canonical_param_count, evaluate_tournament_shard, generate_planted_noise_series_q20,

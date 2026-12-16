@@ -337,7 +337,7 @@ const fn bound_q20(val: i128, limit: i128) -> i128 {
 }
 
 /// Precomputed exact `Q20` statistics fitted strictly on the `70%` training prefix (zero test leakage).
-struct TrainStatsQ20 {
+pub(crate) struct TrainStatsQ20 {
     mean_train: i64,
     max_train: i64,
     alpha_q20: i128,
@@ -359,7 +359,7 @@ struct TrainStatsQ20 {
 }
 
 impl TrainStatsQ20 {
-    fn fit(
+    pub(crate) fn fit(
         train: &[i64],
         mean_train: i64,
         dissipation: &[i64],
@@ -609,17 +609,17 @@ impl TrainStatsQ20 {
 }
 
 /// Causal lookback window at step `t` for [`predict_next_q20`].
-struct StepWindowQ20 {
-    prev4: i64,
-    prev3: i64,
-    prev2: i64,
-    prev1: i64,
-    diss_prev: i64,
-    cbf_prev: i64,
+pub(crate) struct StepWindowQ20 {
+    pub(crate) prev4: i64,
+    pub(crate) prev3: i64,
+    pub(crate) prev2: i64,
+    pub(crate) prev1: i64,
+    pub(crate) diss_prev: i64,
+    pub(crate) cbf_prev: i64,
 }
 
 /// Pure-`Q20` 10-family × 12-shape 1-step predictor trained strictly on the `70%` prefix.
-fn predict_next_q20(
+pub(crate) fn predict_next_q20(
     family: CalculusFamily,
     shape: RelationshipShape,
     stats: &TrainStatsQ20,

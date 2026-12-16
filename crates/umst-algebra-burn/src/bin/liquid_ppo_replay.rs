@@ -6,13 +6,15 @@ use std::process::ExitCode;
 
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
 use umst_algebra_burn::{
-    active_backend_name, canonical_param_count, cross_realm_adjacency_3x3,
+    active_backend_name, bits_per_joule_q20, canonical_param_count, cross_realm_adjacency_3x3,
     evaluate_24d_pareto_trajectory, evaluate_tournament_shard, extract_pareto_frontier_q20,
-    generate_planted_noise_series_q20, CachedOdeTrajectory, CalculusFamily, CrossRealmEpisode, DefaultBackend, LiquidPpoPolicy,
-    LiquidPpoRefusal, LiquidPpoUpdateReceipt, ParetoDominance, ParetoEvalOutcomeQ20,
-    ParetoFrontierReport, ParetoMetricRefusal, RealmKind, RelationshipShape, SecondLawCbfState,
-    SimplexParetoWeightsQ20, TournamentEvalOutcome, TournamentEvalRefusal, TournamentEvalSpec,
-    UcrsCausalTransition, UmstMultidimMetricVectorQ20, METRIC_Q20_ONE, UMST_METRIC_DIMS,
+    generate_planted_noise_series_q20, rollout_realm_q20, CachedOdeTrajectory, CalculusFamily,
+    CrossRealmEpisode, DefaultBackend, LiquidPpoPolicy, LiquidPpoRefusal, LiquidPpoUpdateReceipt,
+    ParetoDominance, ParetoEvalOutcomeQ20, ParetoFrontierReport, ParetoMetricRefusal,
+    RealmDynamicsKernel, RealmDynamicsRefusal, RealmKind, RealmRolloutOutcome, RelationshipShape,
+    SecondLawCbfState, SimplexParetoWeightsQ20, TournamentEvalOutcome, TournamentEvalRefusal,
+    TournamentEvalSpec, UcrsCausalTransition, UmstMultidimMetricVectorQ20, UmstRealm,
+    MAX_REALM_ROLLOUT_HORIZON, METRIC_Q20_ONE, UMST_METRIC_DIMS,
 };
 use umst_math::exact::Rational;
 
@@ -96,6 +98,37 @@ fn run_replay() -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
     };
     let _tour: Result<TournamentEvalOutcome, TournamentEvalRefusal> =
         evaluate_tournament_shard(&tour_spec, &cbf);
+    let realm = match UmstRealm::from_id(0) {
+        Ok(r) => r,
+        Err(_) => UmstRealm::CrossRealmUtility,
+    };
+    let (sec_fam, sec_shp) = realm.secondary_pair();
+    let kernel = match RealmDynamicsKernel::try_new(
+        realm,
+        realm.default_family(),
+        realm.default_shape(),
+    ) {
+        Ok(k) => k,
+        Err(_) => RealmDynamicsKernel::for_realm(realm),
+    };
+    let horizon = if MAX_REALM_ROLLOUT_HORIZON >= 4 { 4 } else { 1 };
+    let roll: Result<RealmRolloutOutcome, RealmDynamicsRefusal> = rollout_realm_q20(
+        &kernel,
+        &tour_spec.series_q20,
+        &tour_spec.dissipation_series_q20,
+        &tour_spec.cbf_slack_series_q20,
+        horizon,
+        &cbf,
+    );
+    let bpj: Result<i64, RealmDynamicsRefusal> =
+        bits_per_joule_q20(METRIC_Q20_ONE, METRIC_Q20_ONE, &cbf);
+    if let (Ok(r_out), Ok(b_out)) = (roll, bpj) {
+        if !r_out.cbf_safe || b_out <= 0 || sec_fam == CalculusFamily::KoopmanDmd && sec_shp == RelationshipShape::Linear {
+            return Err(LiquidPpoRefusal::CbfUnsafe {
+                violations: vec!["realm_dynamics_replay_check".to_string()],
+            });
+        }
+    }
     policy.update_from_cached_trajectory(&cached, &cbf)
 }
 
