@@ -101,7 +101,7 @@ gate-full = ["gate-server-bin"]
 serde = []
 # G.3 stub: `ros/trace_calibration` — η bound from `EmittedStepRecord` vs catalog `stepMI ≤ ln 2`.
 trace-calibration = ["ros2-contract"]
-# Downstream ergonomics hooks (declare + forward to consumers like `umst-concrete-cartridge`).
+# Downstream ergonomics hooks (declare + forward to material cartridge consumers).
 manifest-bridge = []
 manifold-manifest = []
 manifold-gate = []

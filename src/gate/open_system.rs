@@ -13,9 +13,11 @@ use super::core_gate::{
     core_gate, mass_conserved_between_densities, scalar_response_from_transition, CoreGateOutcome,
     ScalarConstitutiveResponse,
 };
-use super::material_gate::MaterialTransitionWitness;
+use super::material_gate::{MaterialConjuncts, MaterialTransitionWitness};
 use super::transition_proposal::{
-    transition_outcome, ThermodynamicStateSnapshot, ThermodynamicTransitionOutcome,
+    core_gate_from_states, transition_outcome, ComposedGateOutcome, CoreThermodynamicState,
+    CoreTransitionRefusal, MaterialGateRefusal, ThermodynamicStateSnapshot,
+    ThermodynamicTransitionOutcome,
 };
 use super::verdict::ConjunctVerdict;
 use umst_gate::material_gate::evaluate_material_conjuncts;
@@ -87,6 +89,41 @@ pub fn cbf_open_system_admissible(
 #[must_use]
 pub fn cbf_landauer_as_power_input(cbf: &ThermodynamicCBF, bits_resolved: f64) -> f64 {
     cbf.calculate_landauer_cost(bits_resolved)
+}
+
+/// Open-system transition evaluator parameterized by any `M: MaterialConjuncts`.
+///
+/// Composes the open-system Core gate (`𝒟 − P_input ≥ −ε`) with `material.evaluate(witness)`
+/// through [`ConjunctVerdict::compose`].
+///
+/// # Errors
+/// Returns [`MaterialGateRefusal::Core`] when Core inputs or `power_input` are malformed, or
+/// [`MaterialGateRefusal::Material`] when `material` refuses `witness`.
+pub fn transition_outcome_with_power_input_and_material<M: MaterialConjuncts>(
+    old_state: &CoreThermodynamicState,
+    new_state: &CoreThermodynamicState,
+    dt: f64,
+    power_input: f64,
+    tolerance: f64,
+    material: &M,
+    witness: &M::Witness,
+) -> Result<ComposedGateOutcome, MaterialGateRefusal<M::Refuse>> {
+    if !power_input.is_finite() {
+        return Err(MaterialGateRefusal::Core(
+            CoreTransitionRefusal::NonFinitePowerInput { power_input },
+        ));
+    }
+    let core = core_gate_from_states(old_state, new_state, dt, power_input, tolerance)
+        .map_err(MaterialGateRefusal::Core)?;
+    let material_verdict = material
+        .evaluate(witness)
+        .map_err(MaterialGateRefusal::Material)?;
+    let verdict = ConjunctVerdict::compose(core.verdict, material_verdict);
+    Ok(ComposedGateOutcome {
+        verdict,
+        core,
+        material_verdict,
+    })
 }
 
 /// Composed transition with optional open-system `P_input` on the Core leg.

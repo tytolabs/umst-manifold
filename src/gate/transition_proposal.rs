@@ -13,7 +13,10 @@ pub mod constants_registry_gate_census_fixture;
 use super::core_gate::{
     core_gate, mass_conserved_between_densities, scalar_response_from_transition, CoreGateOutcome,
 };
-use super::material_gate::{MaterialGateOutcome, MaterialTransitionWitness};
+use super::material_gate::{
+    compose_core_and_material_conjuncts, MaterialConjuncts, MaterialGateOutcome,
+    MaterialTransitionWitness,
+};
 use super::verdict::{AdmissibilityVerdict, ConjunctVerdict, GateRejectReason};
 use crate::core::material_transition::{
     intrinsic_strength_or_unmodelled_mpa, reaction_closure_free_energy_j_per_kg,
@@ -345,6 +348,204 @@ fn transition_snapshot_well_formed(s: &ThermodynamicStateSnapshot) -> bool {
         && s.strength.is_finite()
 }
 
+/// Pure Core thermodynamic state carrying only mass and Clausius–Duhem fields
+/// (no material-specific strength or reaction extent).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoreThermodynamicState {
+    /// Bulk density [kg/m³].
+    pub density: f64,
+    /// Absolute temperature [K].
+    pub temperature: f64,
+    /// Specific Helmholtz free energy [J/kg].
+    pub free_energy: f64,
+    /// Specific entropy [J/(kg·K)].
+    pub entropy: f64,
+}
+
+impl CoreThermodynamicState {
+    /// Whether all Core thermodynamic scalars are finite and temperature is strictly positive.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        self.density.is_finite()
+            && self.temperature.is_finite()
+            && self.temperature > 0.0
+            && self.free_energy.is_finite()
+            && self.entropy.is_finite()
+    }
+}
+
+/// Typed refusal when evaluating the Core thermodynamic gate on a transition step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CoreTransitionRefusal {
+    /// Old or new Core state had a non-finite field or non-positive temperature.
+    MalformedState,
+    /// Time step `dt` was non-finite or non-positive.
+    NonPositiveDt {
+        /// Offending `dt` value.
+        dt: f64,
+    },
+    /// Open-system power input was non-finite.
+    NonFinitePowerInput {
+        /// Offending power input value.
+        power_input: f64,
+    },
+    /// Tolerance was non-finite or negative.
+    InvalidTolerance {
+        /// Offending tolerance value.
+        tolerance: f64,
+    },
+}
+
+impl std::fmt::Display for CoreTransitionRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MalformedState => {
+                f.write_str("core thermodynamic state has non-finite field or non-positive temperature")
+            }
+            Self::NonPositiveDt { dt } => write!(f, "time step dt must be finite and > 0 (got {dt})"),
+            Self::NonFinitePowerInput { power_input } => {
+                write!(f, "open-system power_input must be finite (got {power_input})")
+            }
+            Self::InvalidTolerance { tolerance } => {
+                write!(f, "gate tolerance must be finite and >= 0 (got {tolerance})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CoreTransitionRefusal {}
+
+/// Typed refusal from a composed Core + [`MaterialConjuncts`] gate evaluation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MaterialGateRefusal<R> {
+    /// Core thermodynamic inputs were malformed.
+    Core(CoreTransitionRefusal),
+    /// Material conjunct evaluator refused its witness.
+    Material(R),
+}
+
+impl<R: std::fmt::Display> std::fmt::Display for MaterialGateRefusal<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Core(err) => write!(f, "core gate refusal: {err}"),
+            Self::Material(err) => write!(f, "material conjunct refusal: {err}"),
+        }
+    }
+}
+
+impl<R: std::fmt::Debug + std::fmt::Display> std::error::Error for MaterialGateRefusal<R> {}
+
+/// Outcome of composing the Core gate (`mass ∧ Clausius–Duhem`) with any [`MaterialConjuncts`]
+/// implementation through [`ConjunctVerdict::compose`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComposedGateOutcome {
+    /// Composed Core ∧ Material verdict (short-circuits on Core rejection).
+    pub verdict: ConjunctVerdict,
+    /// Core gate outcome (`mass ∧ Clausius–Duhem`).
+    pub core: CoreGateOutcome,
+    /// Material-specific conjunct verdict.
+    pub material_verdict: ConjunctVerdict,
+}
+
+impl ComposedGateOutcome {
+    /// Whether both Core and Material conjuncts accepted the transition.
+    #[must_use]
+    pub fn is_accepted(&self) -> bool {
+        self.verdict.is_accepted()
+    }
+}
+
+/// Evaluate only the Core gate (`mass ∧ Clausius–Duhem`) on pure [`CoreThermodynamicState`] inputs.
+///
+/// # Errors
+/// Returns [`CoreTransitionRefusal`] when states, `dt`, `power_input`, or `tolerance` are malformed.
+pub fn core_gate_from_states(
+    old_state: &CoreThermodynamicState,
+    new_state: &CoreThermodynamicState,
+    dt: f64,
+    power_input: f64,
+    tolerance: f64,
+) -> Result<CoreGateOutcome, CoreTransitionRefusal> {
+    if !old_state.is_well_formed() || !new_state.is_well_formed() {
+        return Err(CoreTransitionRefusal::MalformedState);
+    }
+    if !dt.is_finite() || dt <= 0.0 {
+        return Err(CoreTransitionRefusal::NonPositiveDt { dt });
+    }
+    if !power_input.is_finite() {
+        return Err(CoreTransitionRefusal::NonFinitePowerInput { power_input });
+    }
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(CoreTransitionRefusal::InvalidTolerance { tolerance });
+    }
+    let mass_conserved = mass_conserved_between_densities(old_state.density, new_state.density);
+    let response = scalar_response_from_transition(
+        old_state.density,
+        new_state.density,
+        old_state.free_energy,
+        new_state.free_energy,
+        dt,
+        power_input,
+    );
+    Ok(core_gate(&response, mass_conserved, tolerance))
+}
+
+/// Passive transition evaluator parameterized by any `M: MaterialConjuncts`.
+///
+/// Evaluates the frozen Core gate (`P_input = 0`) on [`CoreThermodynamicState`] and composes it
+/// with `material.evaluate(witness)` via [`ConjunctVerdict::compose`].
+///
+/// # Errors
+/// Returns [`MaterialGateRefusal::Core`] when Core inputs are malformed, or
+/// [`MaterialGateRefusal::Material`] when `material` refuses `witness`.
+pub fn transition_outcome_with_material<M: MaterialConjuncts>(
+    old_state: &CoreThermodynamicState,
+    new_state: &CoreThermodynamicState,
+    dt: f64,
+    tolerance: f64,
+    material: &M,
+    witness: &M::Witness,
+) -> Result<ComposedGateOutcome, MaterialGateRefusal<M::Refuse>> {
+    let core = core_gate_from_states(old_state, new_state, dt, 0.0, tolerance)
+        .map_err(MaterialGateRefusal::Core)?;
+    let material_verdict = material
+        .evaluate(witness)
+        .map_err(MaterialGateRefusal::Material)?;
+    let verdict = compose_core_and_material_conjuncts(core.verdict, material, witness)
+        .map_err(MaterialGateRefusal::Material)?;
+    Ok(ComposedGateOutcome {
+        verdict,
+        core,
+        material_verdict,
+    })
+}
+
+struct LegacyMaterialWitnessConjuncts {
+    tolerance: f64,
+}
+
+impl MaterialConjuncts for LegacyMaterialWitnessConjuncts {
+    type Witness = MaterialTransitionWitness;
+    type Refuse = std::convert::Infallible;
+
+    fn class(&self) -> umst_cartridge_api::material_class::MaterialClass {
+        umst_cartridge_api::material_class::MaterialClass::HydraulicBinderMix
+    }
+
+    fn conjuncts(
+        &self,
+    ) -> Result<
+        Vec<umst_cartridge_api::material_conjuncts::ConjunctSpec>,
+        umst_cartridge_api::material_conjuncts::ConjunctSpecRefusal,
+    > {
+        Ok(vec![])
+    }
+
+    fn evaluate(&self, witness: &Self::Witness) -> Result<ConjunctVerdict, Self::Refuse> {
+        Ok(evaluate_material_conjuncts(witness, self.tolerance).conjunct_verdict())
+    }
+}
+
 /// Pure transition evaluator: `(old, new, dt, ε) → outcome` with no filter state.
 ///
 /// **Composition:** [`core_gate`] (Mass + CD, `P_input=0`) ∧ consumer [`evaluate_material_conjuncts`] (strength + reaction).
@@ -376,30 +577,48 @@ pub fn transition_outcome(
         };
     }
 
-    let mass_conserved = mass_conserved_between_densities(old_state.density, new_state.density);
-
-    let response = scalar_response_from_transition(
-        old_state.density,
-        new_state.density,
-        old_state.free_energy,
-        new_state.free_energy,
+    let old_core = CoreThermodynamicState {
+        density: old_state.density,
+        temperature: old_state.temperature,
+        free_energy: old_state.free_energy,
+        entropy: old_state.entropy,
+    };
+    let new_core = CoreThermodynamicState {
+        density: new_state.density,
+        temperature: new_state.temperature,
+        free_energy: new_state.free_energy,
+        entropy: new_state.entropy,
+    };
+    let witness = MaterialTransitionWitness {
+        old_strength: old_state.strength,
+        new_strength: new_state.strength,
+        old_reaction_extent: old_state.reaction_extent,
+        new_reaction_extent: new_state.reaction_extent,
+    };
+    let material = evaluate_material_conjuncts(&witness, tolerance);
+    let legacy_conjuncts = LegacyMaterialWitnessConjuncts { tolerance };
+    match transition_outcome_with_material(
+        &old_core,
+        &new_core,
         dt,
-        0.0,
-    );
-    let core = core_gate(&response, mass_conserved, tolerance);
-
-    let material = evaluate_material_conjuncts(
-        &MaterialTransitionWitness {
-            old_strength: old_state.strength,
-            new_strength: new_state.strength,
-            old_reaction_extent: old_state.reaction_extent,
-            new_reaction_extent: new_state.reaction_extent,
-        },
         tolerance,
-    );
-
-    let verdict = ConjunctVerdict::compose(core.verdict, material.verdict);
-    transition_outcome_from_gate_witnesses(verdict, core, material)
+        &legacy_conjuncts,
+        &witness,
+    ) {
+        Ok(composed) => {
+            transition_outcome_from_gate_witnesses(composed.verdict, composed.core, material)
+        }
+        Err(MaterialGateRefusal::Core(_)) | Err(MaterialGateRefusal::Material(_)) => {
+            ThermodynamicTransitionOutcome {
+                verdict: ConjunctVerdict::Rejected(GateRejectReason::MalformedInput),
+                accepted: false,
+                dissipation: 0.0,
+                mass_conserved: false,
+                energy_positive: false,
+                reaction_extent_irreversible: false,
+            }
+        }
+    }
 }
 
 /// Pure transition predicate — explicit inputs → admissibility (no filter handle, no counters).

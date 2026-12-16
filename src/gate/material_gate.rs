@@ -1,7 +1,39 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: MIT
-//! Manifold shim — SSOT wire types and predicate in `umst-gate` (GLB rank 0).
+//! Manifold shim — SSOT wire types and predicate in `umst-gate` (GLB rank 0),
+//! plus generic [`MaterialConjuncts`] composition from `umst-cartridge-api`.
+
+pub use umst_cartridge_api::material_conjuncts::{
+    evaluate_composed_material_conjuncts, ConjunctSpec, ConjunctSpecRefusal, FormalParityAnchor,
+    MaterialConjuncts, SecondLawCase,
+};
 pub use umst_gate::material_gate::{MaterialGateOutcome, MaterialTransitionWitness};
+
+use super::verdict::ConjunctVerdict;
+
+/// Evaluate any material cartridge's conjunct cluster through the [`MaterialConjuncts`] contract.
+///
+/// # Errors
+/// Propagates `M::Refuse` when the material evaluator refuses `witness`.
+pub fn evaluate_material_conjuncts_generic<M: MaterialConjuncts>(
+    material: &M,
+    witness: &M::Witness,
+) -> Result<ConjunctVerdict, M::Refuse> {
+    material.evaluate(witness)
+}
+
+/// Compose the frozen Core verdict (`mass ∧ Clausius–Duhem`) with any [`MaterialConjuncts`]
+/// evaluation through [`ConjunctVerdict::compose`].
+///
+/// # Errors
+/// Propagates `M::Refuse` when the material evaluator refuses `witness`.
+pub fn compose_core_and_material_conjuncts<M: MaterialConjuncts>(
+    core: ConjunctVerdict,
+    material: &M,
+    witness: &M::Witness,
+) -> Result<ConjunctVerdict, M::Refuse> {
+    evaluate_composed_material_conjuncts(core, material, witness)
+}
 
 #[cfg(test)]
 mod tests {

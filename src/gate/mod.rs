@@ -67,18 +67,23 @@ pub use kleisli::{
 };
 pub use liquid_ppo::GateBurnLiquidPPOAgent;
 #[allow(deprecated)]
-pub use material_gate::{MaterialGateOutcome, MaterialTransitionWitness};
+pub use material_gate::{
+    compose_core_and_material_conjuncts, evaluate_material_conjuncts_generic, MaterialConjuncts,
+    MaterialGateOutcome, MaterialTransitionWitness,
+};
 pub use open_system::{
     active_matter_power_input, cbf_cd_matches_open_system_gate, cbf_landauer_as_power_input,
     cbf_open_system_admissible, landauer_power_input_joules, open_system_core_gate,
-    transition_outcome_with_power_input, ActiveMatterFixture,
+    transition_outcome_with_power_input, transition_outcome_with_power_input_and_material,
+    ActiveMatterFixture,
 };
 pub use optim::LPP_008_PROPOSED_HOME;
 pub use ppo_gateway::GateManifoldGateway;
 pub use route::{
-    canonical_core_gate_outcome, canonical_material_gate_outcome,
-    canonical_thermo_transition_admissible, canonical_transition_admissible,
-    canonical_transition_outcome,
+    canonical_core_gate_outcome, canonical_material_gate_outcome, canonical_material_verdict,
+    canonical_open_system_transition_with_material, canonical_thermo_transition_admissible,
+    canonical_transition_admissible, canonical_transition_outcome,
+    canonical_transition_outcome_with_material,
 };
 pub use semantic_cbf::{
     gate_semantic_hot, gate_semantic_hot_bundled, hot_gate_lookup_cold_witness,
@@ -92,10 +97,12 @@ pub use transition_eval_registry::{
     GateEvaluatorRegistry, ThermodynamicTransitionContext, TransitionEvaluator,
 };
 pub use transition_proposal::{
-    evaluate_transition, evaluate_transition_pure_with_params, evaluate_transition_with_params,
-    thermodynamic_transition_admissible, thermodynamic_transition_admissible_tol,
-    transition_outcome, ThermodynamicStateSnapshot, ThermodynamicTransitionOutcome,
-    TransitionFilter, TransitionScalars, TRANSITION_TOLERANCE,
+    core_gate_from_states, evaluate_transition, evaluate_transition_pure_with_params,
+    evaluate_transition_with_params, thermodynamic_transition_admissible,
+    thermodynamic_transition_admissible_tol, transition_outcome, transition_outcome_with_material,
+    ComposedGateOutcome, CoreThermodynamicState, CoreTransitionRefusal, MaterialGateRefusal,
+    ThermodynamicStateSnapshot, ThermodynamicTransitionOutcome, TransitionFilter,
+    TransitionScalars, TRANSITION_TOLERANCE,
 };
 pub use verdict::AdmissibilityVerdict;
 pub use web_route::{

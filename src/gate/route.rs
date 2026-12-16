@@ -10,12 +10,18 @@
 use super::core_gate::{
     core_gate, mass_conserved_between_densities, scalar_response_from_transition, CoreGateOutcome,
 };
-use super::material_gate::{MaterialGateOutcome, MaterialTransitionWitness};
+use super::material_gate::{
+    evaluate_material_conjuncts_generic, MaterialConjuncts, MaterialGateOutcome,
+    MaterialTransitionWitness,
+};
+use super::open_system::transition_outcome_with_power_input_and_material;
 use super::thermo_transition::{thermo_gate_transition_outcome, ThermodynamicState};
 use super::transition_proposal::{
-    transition_outcome, ThermodynamicStateSnapshot, ThermodynamicTransitionOutcome,
-    TRANSITION_TOLERANCE,
+    transition_outcome, transition_outcome_with_material, ComposedGateOutcome,
+    CoreThermodynamicState, MaterialGateRefusal, ThermodynamicStateSnapshot,
+    ThermodynamicTransitionOutcome, TRANSITION_TOLERANCE,
 };
+use super::verdict::ConjunctVerdict;
 use umst_gate::material_gate::evaluate_material_conjuncts;
 
 /// Canonical snapshot transition — composes Core + Material conjuncts (parity SSOT).
@@ -87,6 +93,54 @@ pub fn canonical_material_gate_outcome(
         },
         TRANSITION_TOLERANCE,
     )
+}
+
+/// Canonical passive transition parameterized by any `M: MaterialConjuncts`.
+///
+/// # Errors
+/// Propagates [`MaterialGateRefusal`] when Core inputs or `witness` are malformed.
+pub fn canonical_transition_outcome_with_material<M: MaterialConjuncts>(
+    old_state: &CoreThermodynamicState,
+    new_state: &CoreThermodynamicState,
+    dt_s: f64,
+    material: &M,
+    witness: &M::Witness,
+) -> Result<ComposedGateOutcome, MaterialGateRefusal<M::Refuse>> {
+    transition_outcome_with_material(old_state, new_state, dt_s, TRANSITION_TOLERANCE, material, witness)
+}
+
+/// Canonical open-system transition parameterized by any `M: MaterialConjuncts`.
+///
+/// # Errors
+/// Propagates [`MaterialGateRefusal`] when Core inputs, `power_input`, or `witness` are malformed.
+pub fn canonical_open_system_transition_with_material<M: MaterialConjuncts>(
+    old_state: &CoreThermodynamicState,
+    new_state: &CoreThermodynamicState,
+    dt_s: f64,
+    power_input: f64,
+    material: &M,
+    witness: &M::Witness,
+) -> Result<ComposedGateOutcome, MaterialGateRefusal<M::Refuse>> {
+    transition_outcome_with_power_input_and_material(
+        old_state,
+        new_state,
+        dt_s,
+        power_input,
+        TRANSITION_TOLERANCE,
+        material,
+        witness,
+    )
+}
+
+/// Canonical material-only conjunct evaluation for any `M: MaterialConjuncts`.
+///
+/// # Errors
+/// Propagates `M::Refuse` when `material` refuses `witness`.
+pub fn canonical_material_verdict<M: MaterialConjuncts>(
+    material: &M,
+    witness: &M::Witness,
+) -> Result<ConjunctVerdict, M::Refuse> {
+    evaluate_material_conjuncts_generic(material, witness)
 }
 
 /// Strength upper-bound conjunct (HTTP manifest / C-ABI parity).
