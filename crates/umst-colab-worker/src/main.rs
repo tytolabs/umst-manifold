@@ -13,7 +13,8 @@ use std::process::ExitCode;
 
 use umst_colab_worker::{
     execute_encrypted_batch_dir, execute_encrypted_job_bytes, execute_encrypted_job_files,
-    watch_encrypted_dir, WorkerJobKind, WorkerJobPayload, WorkerResultPayload,
+    watch_encrypted_dir, write_batch_dir_to_tar, WorkerJobKind, WorkerJobPayload,
+    WorkerResultPayload,
 };
 use umst_math::pq_job_bundle::{
     pack_job_envelope, verify_and_unpack_result, PqKemKeypair, PqResultEnvelope, PqSignKeypair,
@@ -49,6 +50,9 @@ fn run_self_test() -> Result<(), String> {
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
         tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
     };
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| format!("encode: {e}"))?;
     let job_env = pack_job_envelope(
@@ -101,6 +105,7 @@ fn main() -> ExitCode {
     let mut out_path: Option<PathBuf> = None;
     let mut batch_in: Option<PathBuf> = None;
     let mut batch_out: Option<PathBuf> = None;
+    let mut out_tar: Option<PathBuf> = None;
     let mut watch_in: Option<PathBuf> = None;
     let mut watch_out: Option<PathBuf> = None;
     let mut worker_sk_path: Option<PathBuf> = None;
@@ -127,6 +132,10 @@ fn main() -> ExitCode {
             }
             "--batch-out" if i + 1 < args.len() => {
                 batch_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--out-tar" if i + 1 < args.len() => {
+                out_tar = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--watch-in-dir" if i + 1 < args.len() => {
@@ -198,10 +207,25 @@ fn main() -> ExitCode {
         return match execute_encrypted_batch_dir(&b_in, &b_out, &w_sk, &d_pk, &n0_pk, max_wall_secs)
         {
             Ok(s) => {
-                println!(
-                    "BATCH-OK\tshards={}\tsolve_us={}\telapsed_ms={}",
-                    s.shards_processed, s.total_solve_us, s.elapsed_ms
-                );
+                if let Some(tar_path) = out_tar {
+                    match write_batch_dir_to_tar(&b_out, &tar_path) {
+                        Ok((tar_files, tar_bytes)) => {
+                            println!(
+                                "BATCH-OK\tshards={}\tsolve_us={}\telapsed_ms={}\ttar_files={}\ttar_bytes={}",
+                                s.shards_processed, s.total_solve_us, s.elapsed_ms, tar_files, tar_bytes
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("worker batch tar refused: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                } else {
+                    println!(
+                        "BATCH-OK\tshards={}\tsolve_us={}\telapsed_ms={}",
+                        s.shards_processed, s.total_solve_us, s.elapsed_ms
+                    );
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {

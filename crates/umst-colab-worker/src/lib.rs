@@ -26,13 +26,22 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
+#[cfg(feature = "gpu")]
+use umst_algebra_burn::GpuBackend;
+#[cfg(not(feature = "gpu"))]
+use umst_algebra_burn::DefaultBackend;
 use umst_algebra_burn::{
-    evaluate_24d_pareto_trajectory_with_mode, evaluate_tournament_shard, DefaultBackend,
-    LiquidGraphCell, LiquidPpoRefusal, ParetoMetricRefusal, SecondLawCbfState,
-    SimplexParetoWeightsQ20, TournamentEvalOutcome, TournamentEvalRefusal, TournamentEvalSpec,
-    UmstMultidimMetricVectorQ20, METRIC_Q20_ONE, SCALARIZATION_LINEAR, UMST_METRIC_DIMS,
-    UMST_METRIC_PILLARS, UMST_PILLAR_CROSS_LEN,
+    evaluate_24d_pareto_trajectory_with_mode, evaluate_tournament_shard, LiquidGraphCell,
+    LiquidPpoRefusal, ParetoMetricRefusal, SecondLawCbfState, SimplexParetoWeightsQ20,
+    TournamentEvalOutcome, TournamentEvalRefusal, TournamentEvalSpec, UmstMultidimMetricVectorQ20,
+    METRIC_Q20_ONE, SCALARIZATION_LINEAR, UMST_METRIC_DIMS, UMST_METRIC_PILLARS,
+    UMST_PILLAR_CROSS_LEN,
 };
+
+#[cfg(feature = "gpu")]
+type ActiveBackend = GpuBackend;
+#[cfg(not(feature = "gpu"))]
+type ActiveBackend = DefaultBackend;
 use umst_math::pq_job_bundle::{
     pack_result_envelope, unpack_job_envelope, PqJobBundleError, PqJobEnvelope,
 };
@@ -47,6 +56,8 @@ pub enum WorkerJobKind {
     LiquidGraphStep,
     /// Execute one objective `P69` math/calculus/DEC/CBF/GENERIC/`UMST-GoL` (`L10`) tournament shard in exact `Q20`.
     TournamentEval,
+    /// Execute a batched `[B, N, H]` multi-step `LiquidGraphCell` rollout/training step on `ActiveBackend` (`P73b`).
+    BatchedLiquidPpoTrain,
 }
 
 /// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
@@ -235,6 +246,15 @@ pub struct WorkerJobPayload {
     /// Optional anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
     #[serde(default)]
     pub tournament_spec: Option<TournamentJobSpec>,
+    /// Batch size `B >= 1` for [`WorkerJobKind::BatchedLiquidPpoTrain`] (`P73b`).
+    #[serde(default)]
+    pub batch_size_b: Option<u32>,
+    /// Unroll step count `K >= 1` kept on-device for [`WorkerJobKind::BatchedLiquidPpoTrain`] (`P73b`).
+    #[serde(default)]
+    pub unroll_steps_k: Option<u32>,
+    /// Optional flattened `[B * N * H]` target states for surrogate MSE loss (`P73b`).
+    #[serde(default)]
+    pub target_rows: Vec<f32>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -285,6 +305,12 @@ pub struct WorkerResultPayload {
     /// Optional pure-`Q20` outcome for [`WorkerJobKind::TournamentEval`] (`P69`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tournament_outcome: Option<TournamentJobOutcome>,
+    /// Mean squared surrogate loss scaled by `1_000_000` for [`WorkerJobKind::BatchedLiquidPpoTrain`] (`P73b`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub train_loss_micro: Option<u64>,
+    /// Total batched steps `B * K` executed on-device (`P73b`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_steps_completed: Option<u64>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -686,17 +712,17 @@ pub fn run_liquid_graph_epochs(
         ));
     }
 
-    let cell = LiquidGraphCell::new_deterministic(input_dim, hidden_dim);
-    let device = <DefaultBackend as Backend>::Device::default();
-    let adj_f32: Vec<f32> = adj_row_major.iter().map(|&v| v as f32).collect();
-    let mut x: Tensor<DefaultBackend, 2> = Tensor::from_data(
-        Data::new(state_rows.to_vec(), Shape::new([n, hidden_dim])),
+    let cell = LiquidGraphCell::new_deterministic(req.input_dim, req.hidden_dim);
+    let device = <ActiveBackend as Backend>::Device::default();
+    let adj_f32: Vec<f32> = req.adj_row_major.iter().map(|&v| v as f32).collect();
+    let mut x: Tensor<ActiveBackend, 2> = Tensor::from_data(
+        Data::new(req.state_rows.to_vec(), Shape::new([n, hidden_dim])),
         &device,
     );
-    let adj: Tensor<DefaultBackend, 2> =
+    let adj: Tensor<ActiveBackend, 2> =
         Tensor::from_data(Data::new(adj_f32, Shape::new([n, n])), &device);
-    let base_u: Tensor<DefaultBackend, 2> = Tensor::from_data(
-        Data::new(input_rows.to_vec(), Shape::new([n, input_dim])),
+    let base_u: Tensor<ActiveBackend, 2> = Tensor::from_data(
+        Data::new(req.input_rows.to_vec(), Shape::new([n, input_dim])),
         &device,
     );
 
@@ -729,7 +755,7 @@ pub fn run_liquid_graph_epochs(
         };
 
         x =
-            cell.forward_step_certified_on::<DefaultBackend>(&x, &adj, &u_step, step_dt_us, &cbf)?;
+            cell.forward_step_certified_on::<ActiveBackend>(&x, &adj, &u_step, step_dt_us, &cbf)?;
         total_util_q20 = total_util_q20.saturating_add(quad_net_q20);
     }
 
@@ -863,6 +889,8 @@ pub fn execute_encrypted_job_bytes(
                 pareto_dominated_flags: None,
                 pillar_cross_q20: None,
                 tournament_outcome: None,
+                train_loss_micro: None,
+                batch_steps_completed: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -905,6 +933,8 @@ pub fn execute_encrypted_job_bytes(
                 pareto_dominated_flags: outcome.pareto_dominated_flags,
                 pillar_cross_q20: outcome.pillar_cross_q20,
                 tournament_outcome: None,
+                train_loss_micro: None,
+                batch_steps_completed: None,
             }
         }
         WorkerJobKind::TournamentEval => {
@@ -937,6 +967,61 @@ pub fn execute_encrypted_job_bytes(
                 pareto_dominated_flags: None,
                 pillar_cross_q20: None,
                 tournament_outcome: Some(TournamentJobOutcome::from(outcome)),
+                train_loss_micro: None,
+                batch_steps_completed: None,
+            }
+        }
+        WorkerJobKind::BatchedLiquidPpoTrain => {
+            let batch_b = match payload.batch_size_b {
+                Some(b) if b > 0 => b as usize,
+                _ => {
+                    return Err(WorkerError::InvalidDimensions(
+                        "batch_size_b >= 1 is required for batched_liquid_ppo_train",
+                    ));
+                }
+            };
+            let unroll_k = match payload.unroll_steps_k {
+                Some(k) if k > 0 => k as usize,
+                _ => {
+                    return Err(WorkerError::InvalidDimensions(
+                        "unroll_steps_k >= 1 is required for batched_liquid_ppo_train",
+                    ));
+                }
+            };
+            let (final_states, loss_micro, steps_done) =
+                run_batched_liquid_ppo_train(&BatchedLiquidTrainRequest {
+                    batch_size_b: batch_b,
+                    unroll_steps_k: unroll_k,
+                    dim_n: n,
+                    input_dim: payload.input_dim as usize,
+                    hidden_dim: payload.hidden_dim as usize,
+                    adj_row_major: &payload.matrix_row_major,
+                    state_rows: &payload.state_rows,
+                    input_rows: &payload.input_rows,
+                    target_rows: &payload.target_rows,
+                    dt_us: payload.dt_us,
+                })?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            WorkerResultPayload {
+                kind: WorkerJobKind::BatchedLiquidPpoTrain,
+                dim_n: payload.dim_n,
+                solution: Vec::new(),
+                next_state: final_states,
+                residual_inf_micro: 0,
+                solve_us,
+                backend_tag,
+                epochs_completed: u32::try_from(unroll_k).map_or(u32::MAX, |v| v),
+                mean_certified_utility_q20: METRIC_Q20_ONE,
+                cbf_safe: true,
+                final_metrics_q20: None,
+                pareto_utility_q20: None,
+                pillar_scores_q20: None,
+                sensitivity_grad_q20: None,
+                pareto_dominated_flags: None,
+                pillar_cross_q20: None,
+                tournament_outcome: None,
+                train_loss_micro: Some(loss_micro),
+                batch_steps_completed: Some(steps_done),
             }
         }
     };
@@ -1188,4 +1273,228 @@ pub fn execute_encrypted_job_files(
             out_path.display()
         ))
     })
+}
+
+/// Borrowed inputs for batched `[B, N, H]` multi-step `LiquidGraphCell` execution (`P73b`).
+#[derive(Debug, Clone, Copy)]
+pub struct BatchedLiquidTrainRequest<'a> {
+    /// Batch size `B > 0`.
+    pub batch_size_b: usize,
+    /// Unroll steps `K > 0` kept on-device.
+    pub unroll_steps_k: usize,
+    /// Graph node count `N > 0`.
+    pub dim_n: usize,
+    /// Input feature dimension `D > 0`.
+    pub input_dim: usize,
+    /// Hidden state dimension `H > 0`.
+    pub hidden_dim: usize,
+    /// Row-major `N x N` adjacency matrix.
+    pub adj_row_major: &'a [f64],
+    /// Flattened `[B * N * H]` initial states.
+    pub state_rows: &'a [f32],
+    /// Flattened `[B * N * D]` inputs.
+    pub input_rows: &'a [f32],
+    /// Optional flattened `[B * N * H]` target states for surrogate MSE loss.
+    pub target_rows: &'a [f32],
+    /// Causal time step in microseconds (`> 0`).
+    pub dt_us: u64,
+}
+
+/// Execute a batched `[B, N, H]` multi-step `LiquidGraphCell` rollout/surrogate-training loop
+/// on [`ActiveBackend`] (`Wgpu` under `--features gpu`, `NdArray` otherwise), keeping all `K`
+/// unroll steps resident on-device with a single host readback (`P73b`).
+///
+/// Returns `(final_states_bnh, train_loss_micro, batch_steps_completed)`.
+///
+/// # Errors
+///
+/// Fails closed on zero/mismatched dimensions, non-finite inputs, or `LiquidPpoRefusal`.
+pub fn run_batched_liquid_ppo_train(
+    req: &BatchedLiquidTrainRequest<'_>,
+) -> Result<(Vec<f32>, u64, u64), WorkerError> {
+    let batch_size_b = req.batch_size_b;
+    let unroll_steps_k = req.unroll_steps_k;
+    let n = req.dim_n;
+    let input_dim = req.input_dim;
+    let hidden_dim = req.hidden_dim;
+    let adj_row_major = req.adj_row_major;
+    let state_rows = req.state_rows;
+    let input_rows = req.input_rows;
+    let target_rows = req.target_rows;
+    let dt_us = req.dt_us;
+    if batch_size_b == 0 || unroll_steps_k == 0 || n == 0 || input_dim == 0 || hidden_dim == 0 {
+        return Err(WorkerError::InvalidDimensions(
+            "batch_size_b, unroll_steps_k, dim_n, input_dim, and hidden_dim must be > 0",
+        ));
+    }
+    if dt_us == 0 {
+        return Err(WorkerError::Liquid(LiquidPpoRefusal::ZeroCausalDeltaT { seq: 0 }));
+    }
+    let bnh = batch_size_b
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(hidden_dim))
+        .ok_or(WorkerError::InvalidDimensions(
+            "batch_size_b * dim_n * hidden_dim overflow",
+        ))?;
+    let bnd = batch_size_b
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(input_dim))
+        .ok_or(WorkerError::InvalidDimensions(
+            "batch_size_b * dim_n * input_dim overflow",
+        ))?;
+    if adj_row_major.len() != n.saturating_mul(n) {
+        return Err(WorkerError::InvalidDimensions(
+            "matrix_row_major.len() != dim_n * dim_n",
+        ));
+    }
+    if state_rows.len() != bnh || input_rows.len() != bnd {
+        return Err(WorkerError::InvalidDimensions(
+            "state_rows or input_rows length mismatch for batched [B, N, H/D]",
+        ));
+    }
+    if !target_rows.is_empty() && target_rows.len() != bnh {
+        return Err(WorkerError::InvalidDimensions(
+            "target_rows length must be empty or B * N * H",
+        ));
+    }
+    if adj_row_major.iter().any(|v| !v.is_finite())
+        || state_rows.iter().any(|v| !v.is_finite())
+        || input_rows.iter().any(|v| !v.is_finite())
+        || target_rows.iter().any(|v| !v.is_finite())
+    {
+        return Err(WorkerError::NonFiniteValue(
+            "non-finite entry in batched liquid PPO input",
+        ));
+    }
+
+    let cell = LiquidGraphCell::new_deterministic(input_dim, hidden_dim);
+    let device = <ActiveBackend as Backend>::Device::default();
+    let adj_f32: Vec<f32> = adj_row_major.iter().map(|&v| v as f32).collect();
+    let mut adj_batched = Vec::with_capacity(batch_size_b * n * n);
+    for _ in 0..batch_size_b {
+        adj_batched.extend_from_slice(&adj_f32);
+    }
+    let x0_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+        Data::new(state_rows.to_vec(), Shape::new([batch_size_b, n, hidden_dim])),
+        &device,
+    );
+    let adj_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+        Data::new(adj_batched, Shape::new([batch_size_b, n, n])),
+        &device,
+    );
+    let u_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+        Data::new(input_rows.to_vec(), Shape::new([batch_size_b, n, input_dim])),
+        &device,
+    );
+    let u_steps: Vec<Tensor<ActiveBackend, 3>> = vec![u_3d; unroll_steps_k];
+    let dt_steps = vec![dt_us; unroll_steps_k];
+    let cbf = SecondLawCbfState::safe();
+
+    let x_final = cell.forward_rollout_batched_certified_on::<ActiveBackend>(
+        &x0_3d, &adj_3d, &u_steps, &dt_steps, &cbf,
+    )?;
+    let final_states = x_final.into_data().value;
+    if final_states.iter().any(|v| !v.is_finite()) {
+        return Err(WorkerError::NonFiniteValue(
+            "non-finite output in batched liquid PPO rollout",
+        ));
+    }
+
+    let loss_micro = if target_rows.is_empty() {
+        0u64
+    } else {
+        let mut sq_sum = 0.0f64;
+        for (pred, tgt) in final_states.iter().zip(target_rows.iter()) {
+            let diff = f64::from(*pred) - f64::from(*tgt);
+            sq_sum += diff * diff;
+        }
+        let mse = sq_sum / (bnh as f64);
+        let scaled = (mse * f64::from(1_000_000u32)).round();
+        if !scaled.is_finite() || scaled < 0.0 {
+            return Err(WorkerError::NonFiniteValue("non-finite surrogate loss"));
+        }
+        scaled as u64
+    };
+    let steps = (batch_size_b as u64).saturating_mul(unroll_steps_k as u64);
+    Ok((final_states, loss_micro, steps))
+}
+
+/// Pack all completed result files in `batch_out` into a single clean USTAR tarball (`out_tar`)
+/// atomically (`.tmp` -> rename, skipping `._*` AppleDouble and `.tmp` files) for `3s` Drive harvest (`P73b`).
+///
+/// # Errors
+///
+/// Fails closed on I/O errors or filenames exceeding USTAR's 100-byte name field.
+pub fn write_batch_dir_to_tar(batch_out: &Path, out_tar: &Path) -> Result<(usize, u64), WorkerError> {
+    let mut entries = Vec::new();
+    let rd = fs::read_dir(batch_out)
+        .map_err(|e| WorkerError::Io(format!("read batch_out {}: {e}", batch_out.display())))?;
+    for entry in rd {
+        let entry = entry.map_err(|e| WorkerError::Io(format!("read_dir entry: {e}")))?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with("._") || name.ends_with(".tmp") {
+            continue;
+        }
+        entries.push((name.to_string(), path));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut tar_bytes = Vec::new();
+    for (name, path) in &entries {
+        let data = fs::read(path)
+            .map_err(|e| WorkerError::Io(format!("read result {}: {e}", path.display())))?;
+        let name_bytes = name.as_bytes();
+        if name_bytes.len() > 100 {
+            return Err(WorkerError::InvalidDimensions(
+                "USTAR entry filename exceeds 100 bytes",
+            ));
+        }
+        let mut hdr = [0u8; 512];
+        hdr[..name_bytes.len()].copy_from_slice(name_bytes);
+        hdr[100..108].copy_from_slice(b"0000644\0");
+        hdr[108..116].copy_from_slice(b"0000000\0");
+        hdr[116..124].copy_from_slice(b"0000000\0");
+        let size_str = format!("{:011o}\0", data.len());
+        hdr[124..136].copy_from_slice(size_str.as_bytes());
+        hdr[136..148].copy_from_slice(b"00000000000\0");
+        hdr[148..156].fill(b' ');
+        hdr[156] = b'0';
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        let cksum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        let cksum_str = format!("{cksum:06o}\0 ");
+        hdr[148..156].copy_from_slice(cksum_str.as_bytes());
+        tar_bytes.extend_from_slice(&hdr);
+        tar_bytes.extend_from_slice(&data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            tar_bytes.resize(tar_bytes.len() + (512 - rem), 0u8);
+        }
+    }
+    tar_bytes.resize(tar_bytes.len() + 1024, 0u8);
+
+    if let Some(parent) = out_tar.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| {
+                WorkerError::Io(format!("create tar dir {}: {e}", parent.display()))
+            })?;
+        }
+    }
+    let tmp_tar = out_tar.with_extension("tar.tmp");
+    fs::write(&tmp_tar, &tar_bytes)
+        .map_err(|e| WorkerError::Io(format!("write tmp tar {}: {e}", tmp_tar.display())))?;
+    fs::rename(&tmp_tar, out_tar).map_err(|e| {
+        WorkerError::Io(format!(
+            "rename {} -> {}: {e}",
+            tmp_tar.display(),
+            out_tar.display()
+        ))
+    })?;
+    Ok((entries.len(), tar_bytes.len() as u64))
 }

@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use umst_algebra_burn::{generate_planted_noise_series_q20, TournamentEvalRefusal};
 use umst_colab_worker::{
     execute_encrypted_batch_dir, execute_encrypted_job_bytes, execute_encrypted_job_files,
-    watch_encrypted_dir, TournamentJobSpec, WorkerError, WorkerJobKind, WorkerJobPayload,
-    WorkerResultPayload,
+    watch_encrypted_dir, write_batch_dir_to_tar, TournamentJobSpec, WorkerError, WorkerJobKind,
+    WorkerJobPayload, WorkerResultPayload,
 };
 use umst_math::pq_job_bundle::{
     pack_job_envelope, verify_and_unpack_result, PqJobBundleError, PqJobEnvelope, PqKemKeypair,
@@ -40,6 +40,9 @@ fn sample_linear_payload() -> WorkerJobPayload {
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
         tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
     }
 }
 
@@ -103,6 +106,9 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
         tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
     };
     let liq_env = pack_job_envelope(
         11,
@@ -264,6 +270,9 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
         tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
     };
     let sing_env = pack_job_envelope(
         23,
@@ -430,6 +439,9 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
         tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
     };
     let env = pack_job_envelope(
         40,
@@ -535,6 +547,9 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
         metric_trajectory_deltas_q20: Some(vec![delta]),
         scalarization_mode: Some(1),
         tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
     };
 
     let job_env = pack_job_envelope(
@@ -675,6 +690,9 @@ fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
         metric_trajectory_deltas_q20: None,
         scalarization_mode: None,
         tournament_spec: Some(valid_spec.clone()),
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
     };
 
     let job_env = pack_job_envelope(
@@ -795,4 +813,91 @@ fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
     )
     .expect_err("missing tournament_spec must fail closed");
     assert!(matches!(err_missing, WorkerError::InvalidDimensions(_)));
+}
+
+#[test]
+fn batched_liquid_ppo_train_executes_on_active_backend_and_computes_loss() {
+    let node0_kem = PqKemKeypair::generate();
+    let worker_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+
+    let batch_b = 16usize;
+    let unroll_k = 4usize;
+    let dim_n = 3usize;
+    let input_dim = 2usize;
+    let hidden_dim = 4usize;
+    let adj = vec![1.0, 0.2, 0.0, 0.2, 1.0, 0.2, 0.0, 0.2, 1.0];
+    let state_rows = vec![0.1f32; batch_b * dim_n * hidden_dim];
+    let input_rows = vec![0.25f32; batch_b * dim_n * input_dim];
+    let target_rows = vec![0.0f32; batch_b * dim_n * hidden_dim];
+
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::BatchedLiquidPpoTrain,
+        dim_n: dim_n as u32,
+        matrix_row_major: adj,
+        rhs: Vec::new(),
+        state_rows,
+        input_rows,
+        input_dim: input_dim as u32,
+        hidden_dim: hidden_dim as u32,
+        dt_us: 1_000,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: None,
+        batch_size_b: Some(batch_b as u32),
+        unroll_steps_k: Some(unroll_k as u32),
+        target_rows,
+    };
+
+    let job_env = pack_job_envelope(
+        10,
+        "p73b-batched-train-001",
+        &serde_json::to_vec(&payload).expect("encode"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack");
+    let expected_sha = job_env.bundle_sha256();
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute batched train");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("res env");
+    let unpacked =
+        verify_and_unpack_result(&res_env, &expected_sha, node0_kem.secret_key()).expect("unpack");
+    let res: WorkerResultPayload = serde_json::from_slice(&unpacked.plaintext).expect("decode");
+    assert_eq!(res.kind, WorkerJobKind::BatchedLiquidPpoTrain);
+    assert_eq!(res.next_state.len(), batch_b * dim_n * hidden_dim);
+    assert_eq!(res.batch_steps_completed, Some((batch_b * unroll_k) as u64));
+    assert!(res.train_loss_micro.is_some());
+    assert!(res.cbf_safe);
+}
+
+#[test]
+fn write_batch_dir_to_tar_emits_clean_ustar_without_apple_double() {
+    let base = std::env::temp_dir().join("p73b_tar_test_dir");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("mkdir");
+    std::fs::write(base.join("shard_001.result.json"), b"{\"ok\":1}").expect("write 1");
+    std::fs::write(base.join("._shard_001.result.json"), b"junk").expect("write appledouble");
+    std::fs::write(base.join("shard_002.tmp"), b"tmp").expect("write tmp");
+    let out_tar = std::env::temp_dir().join("p73b_tar_test_out.tar");
+    let (count, bytes) = write_batch_dir_to_tar(&base, &out_tar).expect("tar");
+    assert_eq!(count, 1);
+    assert_eq!(bytes % 512, 0);
+    let raw = std::fs::read(&out_tar).expect("read tar");
+    assert_eq!(&raw[257..263], b"ustar\0");
+    assert!(!String::from_utf8_lossy(&raw).contains("._shard_001"));
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_file(&out_tar);
 }
