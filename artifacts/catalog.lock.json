@@ -2,24 +2,24 @@
   "version": 2,
   "role": "manifold_runtime_lock",
   "upstream_repo": "umst-formal-double-slit",
-  "upstream_catalog_digest_hex": "ddde666562ae54c93cf29107a916b96be1146b8534e0dc3ac4c0fbf5f977d9cd",
-  "module_count": 240,
-  "module_graph_edge_count": 708,
+  "upstream_catalog_digest_hex": "4fb59851fdf3871734988ae1d486d0dab7bd4212cc59d5a7fea481a2c2ad08a9",
+  "module_count": 282,
+  "module_graph_edge_count": 812,
   "composition_rule": "cross_repo_merge_v1_primary_wins_basename",
-  "composed_catalog_digest_hex": "ddde666562ae54c93cf29107a916b96be1146b8534e0dc3ac4c0fbf5f977d9cd",
-  "composed_primary_fiber_fingerprint_hex": "6491f69840490d9b200f2e7cf55368bc2de400c05fd18ba990b7846fbc01dac7",
+  "composed_catalog_digest_hex": "4fb59851fdf3871734988ae1d486d0dab7bd4212cc59d5a7fea481a2c2ad08a9",
+  "composed_primary_fiber_fingerprint_hex": "7a01113e17eed22ffb0dba1e6cd6f44b75ac520006c319e39758e2a004ad0b05",
   "fiber_pins": [
     {
       "repo": "umst-formal-double-slit",
-      "catalog_digest_hex": "8fad801db6c7c91e95e10a2875a85d2d8848e89f69489aee82b1b97574534e6e",
-      "module_count": 54,
+      "catalog_digest_hex": "e5f89bbdff437cfeec26df59f3ba1bc76bf54e811169036cdb9dfa31221d9bd0",
+      "module_count": 55,
       "lock_role": "lean_catalog_lock",
       "catalog_path": "artifacts/catalog.json"
     },
     {
       "repo": "umst-formal",
-      "catalog_digest_hex": "38c087c88ea7c4b512c32f18bd210b046400538e33484101fa19a013a800c711",
-      "module_count": 187,
+      "catalog_digest_hex": "22ca1702d6e7d2fe952288adc1bf937159900dd9d9063780fb271e9e5c20a1fc",
+      "module_count": 228,
       "lock_role": "lean_catalog_lock",
       "catalog_path": "artifacts/catalog.json"
     },
@@ -50,5 +50,5 @@
       }
     ]
   },
-  "notes": "Catalog bump: umst-formal be28749 + double-slit cb943a1 exports; merged 240 modules / 708 edges. UCRS fiber pin unchanged (preview). scripts/bump_catalog_lock.py"
+  "notes": "Catalog bump: umst-formal 1c93620 + double-slit 6bdcc92 exports; merged 282 modules / 812 edges. UCRS fiber pin unchanged (preview). scripts/bump_catalog_lock.py"
 }

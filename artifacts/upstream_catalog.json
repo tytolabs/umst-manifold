@@ -10,6 +10,36 @@
   "secondary_repo": "umst-formal",
   "modules": [
     {
+      "path": "AdaptiveSeamLensLaws.lean",
+      "content_sha256": "03c4ae3f971cf242cfa2a38513339d1d11f151357515a1d0b9d22311c52729c8",
+      "declarations": {
+        "def": [
+          "lensGet",
+          "lensPut"
+        ],
+        "theorem": [
+          "lens_getPut",
+          "lens_putGet",
+          "proj_mem_ker",
+          "lens_roundTrip_secondLaw",
+          "seam_oneInequality",
+          "seam_creates_no_energy",
+          "seam_refused",
+          "quad_antisymm_zero",
+          "generic_energy_rate",
+          "generic_entropy_rate_nonneg",
+          "generic_step_secondLaw"
+        ]
+      },
+      "import_lines": [
+        "Convex.PassiveRoute",
+        "Mathlib.Data.Matrix.Basic",
+        "OneInequalitySecondLaw"
+      ],
+      "module": "AdaptiveSeamLensLaws",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Adjoint.lean",
       "content_sha256": "c854a86c18e2a9d63fac7ce64733921aa7999852412b3136a0c34b643c3362dc",
       "declarations": {
@@ -30,6 +60,29 @@
       "repo": "umst-formal"
     },
     {
+      "path": "BacklogRatchet.lean",
+      "content_sha256": "e455e4e40266362664f1b9501d4c2183417a3db02cab191e639bb5d686da9d8b",
+      "declarations": {
+        "def": [
+          "Admits",
+          "Conserves"
+        ],
+        "theorem": [
+          "step_nonincreasing",
+          "chain_dissipation",
+          "chain_nonincreasing",
+          "admits_compose",
+          "conservation_compose"
+        ],
+        "inductive": [
+          "Chain"
+        ]
+      },
+      "import_lines": [],
+      "module": "BacklogRatchet",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Behavior/SDFCanonical.lean",
       "content_sha256": "b80fbf49bde2e78cee64178ae89a1a683c20f3cf3ce8a5b0d024cd626e858768",
       "declarations": {
@@ -46,6 +99,39 @@
       },
       "import_lines": [],
       "module": "Behavior.SDFCanonical",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "BoardNaturalIso.lean",
+      "content_sha256": "2222ad0008b5decaf49dba3a7b5a602c76019914c5f1f3506187399c89ca0723",
+      "declarations": {
+        "structure": [
+          "SchemaInstance",
+          "BoardView",
+          "DevView",
+          "LeftInvEncoding"
+        ],
+        "def": [
+          "mapEntries",
+          "toBoard",
+          "toDev",
+          "mapBoard",
+          "mapDev",
+          "latest",
+          "inducedEdge"
+        ],
+        "theorem": [
+          "natural_iso",
+          "latest_is_projection",
+          "decode_encode_id",
+          "encode_decode_on_image",
+          "edge_map_commutes"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Tactic"
+      ],
+      "module": "BoardNaturalIso",
       "repo": "umst-formal"
     },
     {
@@ -742,6 +828,37 @@
       "repo": "umst-formal"
     },
     {
+      "path": "ClassicalDPI.lean",
+      "content_sha256": "40d8c13a7e94589b41fe5ba8ac3b7875e191eb9599fe3d9139ef6c02b2d13712",
+      "declarations": {
+        "def": [
+          "\u03c6",
+          "colFun",
+          "column",
+          "summary"
+        ],
+        "theorem": [
+          "\u03c6_zero",
+          "scale_\u03c6",
+          "logSum_two",
+          "colFun_zero",
+          "eq_zero_of_sum_eq_zero",
+          "colFun_add_le",
+          "colFun_sum_le",
+          "mutualInformation_eq_add_colSum",
+          "marginalX_summary",
+          "column_summary",
+          "mutualInformation_summary_le"
+        ]
+      },
+      "import_lines": [
+        "InfoTheory",
+        "Mathlib.Analysis.SpecialFunctions.Log.NegMulLog"
+      ],
+      "module": "ClassicalDPI",
+      "repo": "umst-formal"
+    },
+    {
       "path": "ClassicalMeasurementCost.lean",
       "content_sha256": "28ca96862d045b3d50848a2afc4b491d30b022fc7a4b6ba8b97d8d689a209349",
       "declarations": {
@@ -894,8 +1011,31 @@
       "repo": "umst-formal"
     },
     {
+      "path": "Composite/Sandwich.lean",
+      "content_sha256": "572392804dd5953dac7f102256ce4b2df9d77041990d3330c75a38564d2963ea",
+      "declarations": {
+        "def": [
+          "antiderivSq",
+          "bendingRigidity",
+          "shearStiffness",
+          "psi"
+        ],
+        "theorem": [
+          "face_integral",
+          "shear_energy_equivalent",
+          "passive_bounds"
+        ]
+      },
+      "import_lines": [
+        "Constants.SecondLawElastic",
+        "Convex.PassiveRoute"
+      ],
+      "module": "Composite.Sandwich",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Composition/GsmMonoid.lean",
-      "content_sha256": "26759d3a379b298ed1c672365e2655f44238fe6666a5f5d1f8abc8bdeeaff0fd",
+      "content_sha256": "768abb2fa822ae7c982593ae7b911e7377e3a0860f531da419d4284e254ad7cb",
       "declarations": {
         "theorem": [
           "potential_ext",
@@ -1093,6 +1233,37 @@
         "Mathlib.Topology.MetricSpace.Basic"
       ],
       "module": "Concrete.EnrichedAdmissibility",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "Concrete/FractureAT2.lean",
+      "content_sha256": "aa7a3a25560bb00c56968981f3b15cfba2e5d01eba745b1de287490c4b039bba",
+      "declarations": {
+        "def": [
+          "degradation",
+          "stored",
+          "crackSpent",
+          "total",
+          "damageTarget",
+          "damageUpdate"
+        ],
+        "theorem": [
+          "damageTarget_mem",
+          "total_vertex",
+          "at2_damage_update",
+          "at2_energy_nonincreasing",
+          "at2_balance_eq_total",
+          "crackSpent_nonneg",
+          "at2_degradation_release_nonneg",
+          "at2_griffith_iff",
+          "at2_damage_step_secondLaw",
+          "at2_loading_refused"
+        ]
+      },
+      "import_lines": [
+        "Convex.PassiveRoute"
+      ],
+      "module": "Concrete.FractureAT2",
       "repo": "umst-formal"
     },
     {
@@ -1661,8 +1832,38 @@
       "repo": "umst-formal"
     },
     {
+      "path": "ConditionalInformation.lean",
+      "content_sha256": "1fbb7a992287890398695b515f304083cd25dd6424b6d46009a98f24386c25bf",
+      "declarations": {
+        "theorem": [
+          "mutualInformation_congr",
+          "mutualInformation_nonneg",
+          "chain_rule",
+          "conditionalMutualInformation_nonneg",
+          "earlier_withReadout",
+          "earlierJoint_readout_mass",
+          "readout_conditional_zero",
+          "mutualInformation_le_entropy",
+          "turn_product_cyclic_work_nonpos"
+        ],
+        "def": [
+          "earlier",
+          "earlierJoint",
+          "conditionalMutualInformation",
+          "withReadout"
+        ]
+      },
+      "import_lines": [
+        "ClassicalDPI",
+        "ClassicalMeasurementCost",
+        "PredictionFeedback"
+      ],
+      "module": "ConditionalInformation",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Constants/Bounds.lean",
-      "content_sha256": "d3bc78de1a7595bac66ba31cf44694755477f41162931be7a84b3a30df72c52f",
+      "content_sha256": "54750af955e09d96961f7f3b05dbadd8793f6b557bac1598eb26cb0220900e65",
       "declarations": {
         "def": [
           "elasticModulusPositive_lower",
@@ -1689,7 +1890,8 @@
           "fractureToughnessNonneg_lower",
           "nortonCoefficientNonneg_lower",
           "parabolicRateConstantNonneg_lower",
-          "frictionalBondPrefactorNonneg_lower"
+          "frictionalBondPrefactorNonneg_lower",
+          "reactionRateConstantNonneg_lower"
         ],
         "theorem": [
           "permittivityNonneg_admits",
@@ -1703,6 +1905,7 @@
         "Constants.SecondLawDissipation",
         "Constants.SecondLawElastic",
         "Constants.SecondLawElectromagnetic",
+        "Constants.SecondLawPoroContinuum",
         "Constants.SecondLawSolidInelastic",
         "ConvexPhiChannels"
       ],
@@ -1710,8 +1913,74 @@
       "repo": "umst-formal"
     },
     {
+      "path": "Constants/Evidence.lean",
+      "content_sha256": "a73952863c6ce0921241aae86d980d1ff24fd89d637779c13e195f00913cc21d",
+      "declarations": {
+        "structure": [
+          "ParityRowId",
+          "FollowUp",
+          "StampDigest"
+        ],
+        "inductive": [
+          "BoundedValue",
+          "Evidence"
+        ]
+      },
+      "import_lines": [],
+      "module": "Constants.Evidence",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "Constants/Integers.lean",
+      "content_sha256": "b1bd24bcdc2bddc10b977bbc47efa7ed9b461bdf697f75a49ffbb20889d2dfa4",
+      "declarations": {
+        "def": [
+          "pqMlkemQ",
+          "pqMlkemN",
+          "pqMlkemZeta",
+          "pqMldsaQ",
+          "pqMldsaN",
+          "pqMldsaZeta",
+          "pqMlkemMontLog2R",
+          "pqMlkemMontQinv",
+          "pqMlkemMontR",
+          "pqMlkemMontR2",
+          "pqMlkemBarrettShift",
+          "pqMlkemBarrettV",
+          "pqMldsaMontLog2R",
+          "pqMldsaMontQinv",
+          "pqMldsaMontR",
+          "pqMldsaMontR2",
+          "pqMldsaReduce32Shift",
+          "pqMlkemNttScale",
+          "pqMlkemNttScaleMont",
+          "pqMldsaNttScale",
+          "pqMldsaNttScaleMont",
+          "pqSuiteMlkem768",
+          "pqSuiteMlkem1024",
+          "pqSuiteMldsa65",
+          "pqSuiteMldsa87",
+          "pqSuiteSha384",
+          "pqSuiteSha512",
+          "pqSuiteAes256",
+          "pqSuiteLms",
+          "pqSuitePreStandardDilithium3",
+          "pqSuiteClassicalX25519",
+          "pqSuiteHybridX25519Mlkem768",
+          "pqSuiteHybridSecp384r1Mlkem1024",
+          "pqClassicalDeprecatedAfterYear",
+          "pqClassicalDisallowedAfterYear",
+          "pqMlkem768K",
+          "pqMlkem1024K"
+        ]
+      },
+      "import_lines": [],
+      "module": "Constants.Integers",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Constants/SI.lean",
-      "content_sha256": "bbefa3a73b365b153e0ced82b5590049b1fc11aacf5980bec9ee1711788c7268",
+      "content_sha256": "0b73de25ffd72a02dded25fdeb08fda9b2292b7a4185e1abe6bd6850b9c39bda",
       "declarations": {
         "def": [
           "caesiumHyperfineFrequency",
@@ -1737,11 +2006,18 @@
           "comptonWavelength",
           "vacuumPermittivity",
           "vacuumPermeability",
+          "standardGravity",
+          "wgs84SemiMajorAxis",
+          "wgs84InverseFlattening",
+          "wgs84GM",
+          "wgs84AngularVelocity",
           "nonEvaporableWater",
           "chemicalShrinkage",
           "gelWater",
           "waterDensity",
           "cementDensity",
+          "structuralSteelDensity",
+          "aluminiumAlloyDensity",
           "criticalWcSealed",
           "criticalWcSpace",
           "densityRatio",
@@ -1759,7 +2035,9 @@
           "hydrationHeatC3AtoAFm",
           "hydrationHeatC3AtoAFt",
           "hydrationHeatC4AF",
-          "hydrationHeatDefault"
+          "hydrationHeatDefault",
+          "logTwoEnclosureLower",
+          "logTwoEnclosureUpper"
         ],
         "theorem": [
           "gasConstant_value",
@@ -1833,7 +2111,7 @@
     },
     {
       "path": "Constants/SecondLawDissipation.lean",
-      "content_sha256": "e715431b4568b83aa3d7461722e15a9320b36d54e76cd0a08a7830997bf1729e",
+      "content_sha256": "1b823fde63b443a87274133ab3ba49a290ee7adff321e920f8a78942511283bc",
       "declarations": {
         "theorem": [
           "dissipation_coefficient_nonneg",
@@ -1843,6 +2121,7 @@
         ]
       },
       "import_lines": [
+        "Convex.PassiveRoute",
         "Process"
       ],
       "module": "Constants.SecondLawDissipation",
@@ -1850,7 +2129,7 @@
     },
     {
       "path": "Constants/SecondLawElastic.lean",
-      "content_sha256": "827ef321ffc412b6e64fc2732a5d2e3f8ecdad862cd6640c37a9ea4493160bae",
+      "content_sha256": "da6ac3b6beef0cc93d765977eb15fc1ea39f32a72ba2265408b43f8e0ffdfb59",
       "declarations": {
         "theorem": [
           "takes",
@@ -1869,6 +2148,7 @@
         ]
       },
       "import_lines": [
+        "Convex.PassiveRoute",
         "Process"
       ],
       "module": "Constants.SecondLawElastic",
@@ -1964,6 +2244,29 @@
       "repo": "umst-formal"
     },
     {
+      "path": "Convex/PassiveRoute.lean",
+      "content_sha256": "42fa3ebaa99d141c43b83c63eecc52f77344a0dee7ba8938a298cf357a94d1a2",
+      "declarations": {
+        "structure": [
+          "PassiveBalance"
+        ],
+        "theorem": [
+          "passive_secondLaw_iff",
+          "passiveBalance_released",
+          "dissipation_nonneg_of_secondLaw",
+          "step_dissipation_nonneg",
+          "relaxation_stored_nonneg",
+          "passive_inequality_secondLaw",
+          "passive_refused_of_neg"
+        ]
+      },
+      "import_lines": [
+        "Process"
+      ],
+      "module": "Convex.PassiveRoute",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Convex/PhiGrammar.lean",
       "content_sha256": "c7b0036bcf5c8a112fc0b7b9ec28558f9fc0a807076ffa20edfef2958ea839e3",
       "declarations": {
@@ -2013,7 +2316,7 @@
     },
     {
       "path": "ConvexPhiChannels.lean",
-      "content_sha256": "cc0efa96000e6e317eea26c508093dda0027b8b92a64bf570c85686e13cc09db",
+      "content_sha256": "922e9425bcc1ef335cbe531f46f96213ac8bd829af74d3efd97ab0d822f38a01",
       "declarations": {
         "structure": [
           "GsmMultiPotential",
@@ -2044,7 +2347,7 @@
     },
     {
       "path": "ConvexPhiDissipation.lean",
-      "content_sha256": "256309c298beeb34daf489d88243252c05be73069f8794ecbb838493c97cd4b2",
+      "content_sha256": "17cc67e371b57b34408c628c72a74f6e05d5bec0580dfa87143baca9b9453afc",
       "declarations": {
         "structure": [
           "GsmDissipationPotential",
@@ -2064,10 +2367,78 @@
         ]
       },
       "import_lines": [
+        "Convex.PassiveRoute",
         "Mathlib.Analysis.Convex.Deriv",
         "Process"
       ],
       "module": "ConvexPhiDissipation",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "Coordination/AgentColimit.lean",
+      "content_sha256": "58133a184cc0fe5d30738e272cd902371c3277de2dbf681ffaa2d4bed7b8384b",
+      "declarations": {
+        "def": [
+          "Knows",
+          "glue"
+        ],
+        "theorem": [
+          "knows_refl",
+          "knows_trans",
+          "glue_knows_left",
+          "glue_knows_right",
+          "glue_universal",
+          "knows_glue_iff",
+          "factors_knows",
+          "knows_iff_factors",
+          "knows_iff_ker_le",
+          "ker_glue_iff",
+          "ker_glue"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Data.Setoid.Basic",
+        "Mathlib.Logic.Function.Basic"
+      ],
+      "module": "Coordination.AgentColimit",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "Coordination/CooperationSaving.lean",
+      "content_sha256": "990e0032b74347ca3eae686d183dd75fd79449e7d6b9e798794dde13b4be669f",
+      "declarations": {
+        "def": [
+          "swapJoint",
+          "flattenJoint",
+          "separateFloor",
+          "gluedFloor",
+          "savingFloor",
+          "netCooperationSaving"
+        ],
+        "theorem": [
+          "swapJoint_marginalX",
+          "swapJoint_marginalY",
+          "swapJoint_entropy",
+          "swapJoint_mutualInformation",
+          "mutualInformation_le_entropyY",
+          "shannonEntropy_flattenJoint",
+          "joint_erasure_sub_additive",
+          "savingFloor_pos_iff",
+          "glued_floor_saving",
+          "joint_erasure_secondLaw",
+          "coordinationSaving_secondLaw",
+          "cooperation_amortised",
+          "exchange_cost_ge_enclosure"
+        ]
+      },
+      "import_lines": [
+        "ConditionalInformation",
+        "CostOfInformation",
+        "InfoTheory",
+        "Process",
+        "UnfoldTermination"
+      ],
+      "module": "Coordination.CooperationSaving",
       "repo": "umst-formal"
     },
     {
@@ -2108,7 +2479,7 @@
     },
     {
       "path": "CoordinationCost.lean",
-      "content_sha256": "03e2dc5a4b3e8feb7c3653416b2048bf7a58bc35ae565f7c474e03300b9763c7",
+      "content_sha256": "82975e63b66c5fe9e35db47b0e9a5d2a8a407603a1051f365e93a4887b4134f3",
       "declarations": {
         "def": [
           "mutualInformationBits",
@@ -2191,7 +2562,7 @@
     },
     {
       "path": "CoordinationCostP6.lean",
-      "content_sha256": "48de80fe0c4735a14e51184bdbf38d0261c5c9f4697e82c4383779357243a4ef",
+      "content_sha256": "899c5663fc41f9e34483065f83bb0befbd499b2873ee4e6860af11f1efc87e43",
       "declarations": {
         "structure": [
           "EpistemicMiDeficitDraft",
@@ -2348,6 +2719,64 @@
       "repo": "umst-formal"
     },
     {
+      "path": "Core/PrimeLog.lean",
+      "content_sha256": "120da6e19a50371647e133666ff1e781b3fe1ffb5c1f516d35db9a957ff23894",
+      "declarations": {
+        "structure": [
+          "PrimeTerm",
+          "EnclosedTerm"
+        ],
+        "def": [
+          "prodReal",
+          "logLinearSum",
+          "primeExponent",
+          "signedLo",
+          "signedHi",
+          "encloseLo",
+          "encloseHi",
+          "encloseWidth"
+        ],
+        "theorem": [
+          "prime_exponent_canonical",
+          "log_rat_eq_sum",
+          "log_rat_enclosure",
+          "decision_sound"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.NumberTheory.Padics.PadicVal.Basic"
+      ],
+      "module": "Core.PrimeLog",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "Core/RealBridge.lean",
+      "content_sha256": "6c6ec6923222f0ef315c585accc214478623b14f8db94c0c39eff34fea71c692",
+      "declarations": {
+        "def": [
+          "toReal"
+        ],
+        "theorem": [
+          "coreAdmissible_iff_secondLaw_generic",
+          "cand_secondLaw_generic",
+          "erase_cert_sound",
+          "erase_cert_refutes",
+          "feedback_cert_sound",
+          "jointFreeEnergy_toReal"
+        ]
+      },
+      "import_lines": [
+        "Constants.SI",
+        "CostOfInformation",
+        "Excitement",
+        "Process",
+        "UnfoldTermination"
+      ],
+      "module": "Core.RealBridge",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Core/Scalar.lean",
       "content_sha256": "92fe0660be43b61dd16b15f06f7f2ce5c5379b5acea78a95d230b676c86a6d6f",
       "declarations": {
@@ -2452,22 +2881,28 @@
     },
     {
       "path": "Crypto/Collision.lean",
-      "content_sha256": "40576e0cd08edb71a9b4d7f7aff3d35cd7fb3afc7658eef9d2ed5e9f3096ee2a",
+      "content_sha256": "76c6cbf1089266c2f5a370566de633c6ee15ef5649f196c848a179f75d636bfc",
       "declarations": {
         "structure": [
           "Scheme"
         ],
         "theorem": [
+          "collision_exists_of_card_lt"
+        ],
+        "def": [
           "SHA3Resistance"
         ]
       },
-      "import_lines": [],
+      "import_lines": [
+        "Crypto.CryptoHypothesis",
+        "Mathlib.Data.Fintype.Card"
+      ],
       "module": "Crypto.Collision",
       "repo": "umst-formal"
     },
     {
       "path": "Crypto/Composability.lean",
-      "content_sha256": "682aae98fdd1ec5a7d53feb23ccb91d73f9d922288758bad3d433c6741c83a3c",
+      "content_sha256": "87e50af8566c6c5b914cc9bb3b415c1283c0fd8ca50d27ccb0971a065ef1096b",
       "declarations": {
         "structure": [
           "Spec"
@@ -2482,11 +2917,17 @@
     },
     {
       "path": "Crypto/CryptoHypothesis.lean",
-      "content_sha256": "b4283fbed50ca1adb55e2705622a410f834f7c7b579e0e97ef14419fb040e307",
+      "content_sha256": "ff7972225a8a8b7c310ea649b6cec061c204fa255c735d47d88353eff605a3b6",
       "declarations": {
         "structure": [
           "Record",
-          "BridgeRecord"
+          "BridgeRecord",
+          "Absent",
+          "Hypothesis"
+        ],
+        "inductive": [
+          "Game",
+          "Kind"
         ]
       },
       "import_lines": [],
@@ -2495,16 +2936,14 @@
     },
     {
       "path": "Crypto/EUF_CMA.lean",
-      "content_sha256": "09f37e990865d29bd71e8d1ec02a7342050cea5b4c901e25a5d768f51c9b8cde",
+      "content_sha256": "3a3a7fad9d6baf680b4a97d47dbe3295c9ee482b200e1ee09fd997f411e98d95",
       "declarations": {
         "def": [
-          "hypothesisMeta"
+          "hypothesisMeta",
+          "MLDSAUnforgeability"
         ],
         "structure": [
           "Scheme"
-        ],
-        "theorem": [
-          "MLDSAUnforgeability"
         ]
       },
       "import_lines": [
@@ -2515,7 +2954,7 @@
     },
     {
       "path": "Crypto/LWE.lean",
-      "content_sha256": "238903f09737035bbcf36a348ebf650abfbb3f5ee60e77102b126db322f6f1e4",
+      "content_sha256": "3acef29a4130efde8825db85af6759c1de4a893bbbbec57bc23f63f8b1dd2018",
       "declarations": {
         "def": [
           "hypothesisMeta"
@@ -2535,7 +2974,7 @@
     },
     {
       "path": "Crypto/SanitizePatternCoverage.lean",
-      "content_sha256": "06f6f7da6194d921d199588fbd6119422bb9e51dcbedc4141ebf6280b84adc22",
+      "content_sha256": "6c7e76237b2c22edb00e48d4d46c9f5882aeadaae2fb8dea298f4827a2565abf",
       "declarations": {
         "structure": [
           "Spec"
@@ -2550,7 +2989,7 @@
     },
     {
       "path": "Crypto/SideChannel.lean",
-      "content_sha256": "29b305ef11831b95a946d0e5382742389c6654ba91fa170166ececebd7e8f3f5",
+      "content_sha256": "fa55f4a0dc21da4d793d3d7e0f0d23f50ebfff4704d62b883b9ad1762fcf59b4",
       "declarations": {
         "def": [
           "bridgeMeta"
@@ -2567,6 +3006,30 @@
         "Mathlib.Data.Real.Basic"
       ],
       "module": "Crypto.SideChannel",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "Culture/CarryingCapacity.lean",
+      "content_sha256": "f2bc215bcd065a2482b3bba102834ddc138bc1a56e4d285ae6dcc3e1eca78d5f",
+      "declarations": {
+        "def": [
+          "liveTicks"
+        ],
+        "theorem": [
+          "liveTicks_le_length",
+          "liveTicks_le",
+          "deathCost_le",
+          "meanLive_le",
+          "meanLive_le_of_enclosure",
+          "log_two_mem_enclosure",
+          "deathCost_le_of_secondLaw"
+        ]
+      },
+      "import_lines": [
+        "CostOfInformation",
+        "Mathlib.Data.Complex.ExponentialBounds"
+      ],
+      "module": "Culture.CarryingCapacity",
       "repo": "umst-formal"
     },
     {
@@ -3068,6 +3531,30 @@
       "repo": "umst-formal"
     },
     {
+      "path": "EvidenceFormMeet.lean",
+      "content_sha256": "5bdc284e64d70ec698f8a04b244204e071030726d07b1a470707d83b6e0c54f9",
+      "declarations": {
+        "inductive": [
+          "EvidenceForm"
+        ],
+        "def": [
+          "rank",
+          "meet"
+        ],
+        "theorem": [
+          "bounded_below_derived",
+          "bounded_above_cited",
+          "bounded_above_measured",
+          "meet_idempotent",
+          "meet_commutative",
+          "meet_associative"
+        ]
+      },
+      "import_lines": [],
+      "module": "EvidenceFormMeet",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Excitement.lean",
       "content_sha256": "1109990c5af9e1e28780bac9832fc25cb622ee429fea6943c416d1a5c52d5dc9",
       "declarations": {
@@ -3198,6 +3685,54 @@
       "repo": "umst-formal"
     },
     {
+      "path": "FFU/Models.lean",
+      "content_sha256": "6381f30f2010f509752723002d860587273a2f7eebd6808ca8dbb2d635f2f7fd",
+      "declarations": {
+        "theorem": [
+          "ffu_offline_complete",
+          "fm_selected_no_worse",
+          "fm_evidence_return"
+        ]
+      },
+      "import_lines": [
+        "FFU.Unit"
+      ],
+      "module": "FFU.Models",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "FFU/Unit.lean",
+      "content_sha256": "5e9380a099a1fe2b02af57799ca15a568b0cabce69aaf1ce2525b21bcd0cc147",
+      "declarations": {
+        "inductive": [
+          "SpineId"
+        ],
+        "structure": [
+          "EvidenceRecord",
+          "FrugalUnit"
+        ],
+        "def": [
+          "admissibleUnit"
+        ],
+        "theorem": [
+          "unit_step_descends",
+          "unit_step_admissible",
+          "unit_dispatch_licensed",
+          "unit_lucky_no_dignity",
+          "empty_return_inadmissible"
+        ]
+      },
+      "import_lines": [
+        "Core.Gate",
+        "Dignity",
+        "Excitement",
+        "ExcitementProofs",
+        "Origin"
+      ],
+      "module": "FFU.Unit",
+      "repo": "umst-formal"
+    },
+    {
       "path": "FiberedActivation.lean",
       "content_sha256": "4af00884148df2c26e7604081d33072e087852e80d82a595fc41f88dd01cbad5",
       "declarations": {
@@ -3222,6 +3757,61 @@
       "repo": "umst-formal"
     },
     {
+      "path": "FluctuationTheorem.lean",
+      "content_sha256": "d6f06137522b79cf2f849c279f6459d513f412e8d02726e727bbd1154de3c4f0",
+      "declarations": {
+        "def": [
+          "Path",
+          "Path.last",
+          "weight",
+          "partition",
+          "freeEnergy",
+          "deltaF",
+          "pathProb",
+          "work",
+          "tiltedForward",
+          "quench",
+          "meanWork",
+          "step",
+          "asFeedback"
+        ],
+        "instance": [
+          "Path.fintype"
+        ],
+        "theorem": [
+          "sum_path_succ",
+          "weight_pos",
+          "partition_pos",
+          "pathProb_nonneg",
+          "sum_pathProb",
+          "weight_tilt",
+          "gibbs_tilt_stage",
+          "tilted_sum",
+          "tiltedForward_eq",
+          "jarzynski",
+          "partition_ratio_eq_exp",
+          "integral_fluctuation",
+          "jensen_bridge",
+          "mean_work_ge_deltaF",
+          "cyclic_mean_work_nonneg",
+          "jarzynski_oneInequality",
+          "jarzynski_secondLaw_feedback",
+          "jarzynski_secondLaw_uncorrelated",
+          "jarzynski_secondLaw_transition"
+        ],
+        "structure": [
+          "Protocol",
+          "BathProtocol"
+        ]
+      },
+      "import_lines": [
+        "OneInequalitySecondLaw",
+        "Process"
+      ],
+      "module": "FluctuationTheorem",
+      "repo": "umst-formal"
+    },
+    {
       "path": "FormalFoundations.lean",
       "content_sha256": "129f7802674c4cf77d69e993d6ce617fee6647e5953d7c012647800060ab7f24",
       "declarations": {},
@@ -3233,6 +3823,109 @@
         "PrimeSpectralCategory"
       ],
       "module": "FormalFoundations",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "FreeEnergyLandscape.lean",
+      "content_sha256": "d22477e2ef6d7f53bb76276cfc00dfd3283c9c8062a72f37c3a1b3b0cd892531",
+      "declarations": {
+        "structure": [
+          "Environment",
+          "Landscape",
+          "Hom"
+        ],
+        "def": [
+          "Hom.toStep",
+          "idHom",
+          "compose",
+          "tensor",
+          "unit",
+          "tensorHom",
+          "isStore",
+          "isTrigger",
+          "isEngine",
+          "isHeatPump",
+          "isCatalyst",
+          "PSD"
+        ],
+        "theorem": [
+          "hom_oneInequality",
+          "admissible_iff",
+          "hom_uphill_refused",
+          "comp_id_left",
+          "comp_id_right",
+          "comp_assoc",
+          "tensor_unit_left",
+          "tensor_unit_right",
+          "tensor_assoc",
+          "tensor_symm",
+          "store_trigger_dual",
+          "loop_dissipates_input",
+          "transducer_bound",
+          "propagation_iff"
+        ]
+      },
+      "import_lines": [
+        "OneInequalitySecondLaw"
+      ],
+      "module": "FreeEnergyLandscape",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "FreeFall.lean",
+      "content_sha256": "7e49691aa4e7863dcdad1d22b2c24c33f6a4c9fc88ed9651bc2de11970c984c9",
+      "declarations": {
+        "def": [
+          "fallWork",
+          "fallDissipation",
+          "fallStep",
+          "impactStep",
+          "reboundStep"
+        ],
+        "theorem": [
+          "freeFall_gravity_lower_bound",
+          "freeFallRebound_chain_oneInequality",
+          "freeFallRebound_height_le",
+          "freeFallRebound_restitution"
+        ]
+      },
+      "import_lines": [
+        "ConvexPhiChannels",
+        "OneInequalitySecondLaw"
+      ],
+      "module": "FreeFall",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "GSetFold.lean",
+      "content_sha256": "7f1d33e4b87d1ab1bb31876c058e68fda13724b8a2eb6f8314b6639b7a0cd4c4",
+      "declarations": {
+        "abbrev": [
+          "Row",
+          "State"
+        ],
+        "def": [
+          "insertRow",
+          "fold",
+          "ids",
+          "pending"
+        ],
+        "theorem": [
+          "foldl_insertRow",
+          "fold_eq_toFinset",
+          "mem_fold",
+          "fold_order_free",
+          "fold_preserves_validity",
+          "pending_resolves_monotone",
+          "fold_append_join"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Data.Finset.Basic",
+        "Mathlib.Data.Finset.Image",
+        "Mathlib.Tactic"
+      ],
+      "module": "GSetFold",
       "repo": "umst-formal"
     },
     {
@@ -3275,6 +3968,32 @@
         "Process"
       ],
       "module": "Generic.EntropyProduction",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "HomogenisationBounds.lean",
+      "content_sha256": "f6c8f7741b692ee34d6db0e909c5d3c46ae4878415fa030d5be268ed983dcc20",
+      "declarations": {
+        "def": [
+          "voigtMean",
+          "reussDenom",
+          "reussMean"
+        ],
+        "theorem": [
+          "reussDenom_pos",
+          "reussMean_pos",
+          "voigt_reuss_gap_identity",
+          "reuss_le_voigt",
+          "hill_bounds_bracket",
+          "hill_effective_passive_secondLaw"
+        ]
+      },
+      "import_lines": [
+        "Convex.PassiveRoute",
+        "Mathlib.Tactic",
+        "Process"
+      ],
+      "module": "HomogenisationBounds",
       "repo": "umst-formal"
     },
     {
@@ -3373,6 +4092,71 @@
       "repo": "umst-formal"
     },
     {
+      "path": "KleisliSaga.lean",
+      "content_sha256": "ffefbd02e676375761c955c0a43331efcacc4c7285350ddf7b957aedd514db61",
+      "declarations": {
+        "inductive": [
+          "StageResult"
+        ],
+        "def": [
+          "bindStage",
+          "kleisliComp",
+          "runStages",
+          "runSaga"
+        ],
+        "theorem": [
+          "short_circuit_first_refusal",
+          "runSaga_refusal_restores",
+          "act_then_undo_is_id"
+        ],
+        "structure": [
+          "SagaStep"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Tactic"
+      ],
+      "module": "KleisliSaga",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "LaminateAbd.lean",
+      "content_sha256": "0c8f2f8260c55ab7b1ee889cf9e02d75c30bb7965e0d3fcb44c4080c4a0f6b14",
+      "declarations": {
+        "structure": [
+          "HalfPly"
+        ],
+        "def": [
+          "twiceBUpper",
+          "twiceBLower",
+          "twicePsi"
+        ],
+        "theorem": [
+          "twiceB_pair_cancels",
+          "abd_symmetric_B_zero",
+          "abd_symmetric_odd_B_zero",
+          "twicePsi_zero",
+          "cross_symm",
+          "twicePsi_add",
+          "cross_smul",
+          "twicePsi_smul",
+          "twicePsi_chord_gap",
+          "abd_block_symm",
+          "abd_chord_convex",
+          "laminate_psi_chord_convex"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Algebra.Order.Field.Basic",
+        "Mathlib.Data.Matrix.Block",
+        "Mathlib.Data.Matrix.Mul",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Ring"
+      ],
+      "module": "LaminateAbd",
+      "repo": "umst-formal"
+    },
+    {
       "path": "LandauerEinsteinBridge.lean",
       "content_sha256": "d38279ef976a53f59613bf89d7460c820f88ca5f5c584e05e2eba1141243e681",
       "declarations": {
@@ -3413,7 +4197,7 @@
     },
     {
       "path": "LandauerExtension.lean",
-      "content_sha256": "141246315b8ffb9b303bf1741ac036264cfe442c46f9b61e1a770a24d698ac6c",
+      "content_sha256": "f2e112c8fa46bd806d46c2357c287891460b19631b0f607c377aecc2c1af542d",
       "declarations": {
         "theorem": [
           "landauerBound_temp_scaling",
@@ -3482,6 +4266,110 @@
         "Mathlib.Data.Complex.ExponentialBounds"
       ],
       "module": "LandauerLaw",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "LearningLoopLaws.lean",
+      "content_sha256": "92b4a6548700a87829a42cc559f87eb1493a9d7d5eb076db899f0e68a8533ea6",
+      "declarations": {
+        "inductive": [
+          "Level",
+          "ClaimStatus",
+          "Outcome"
+        ],
+        "def": [
+          "Level.rank",
+          "Evidence.le",
+          "completeLevel",
+          "levelOf",
+          "Outcome.le",
+          "Counts.zero",
+          "Counts.combine",
+          "Counts.fold",
+          "keySum",
+          "posterior",
+          "clamp",
+          "scaledW",
+          "sumW",
+          "sumScaled",
+          "ppoStep",
+          "ArmsOk",
+          "bump",
+          "apportioned",
+          "FloorsOk",
+          "BumpsPositive",
+          "countedBits",
+          "verdictKey",
+          "lastKey",
+          "wilsonVar",
+          "wilsonCentre",
+          "wilsonWeight",
+          "leAll",
+          "anyLt",
+          "dominates",
+          "paretoFront"
+        ],
+        "structure": [
+          "Evidence"
+        ],
+        "theorem": [
+          "completeLevel_monotone",
+          "levelOf_monotone",
+          "combine_assoc",
+          "combine_comm",
+          "zero_combine",
+          "combine_zero",
+          "foldl_combine",
+          "fold_nil",
+          "fold_cons",
+          "fold_append",
+          "fold_perm",
+          "posterior_perm",
+          "posterior_mean_mem",
+          "barrier_step_nonneg",
+          "barrier_floor",
+          "barrier_forward_invariant",
+          "barrier_floor_tendsto_zero",
+          "clamp_mem",
+          "scaled_move",
+          "sumScaled_mem",
+          "sum_map_div",
+          "ppoStep_simplex",
+          "ppoStep_ratio",
+          "apportion_sum",
+          "apportion_close",
+          "apportion_missing_lt",
+          "countedBits_le",
+          "countedBits_cost",
+          "verified_bit_costs_landauer",
+          "verdictKey_lt_of_seq_lt",
+          "verdictKey_inj",
+          "verdict_reducer_order_free",
+          "le_lastKey",
+          "lastKey_acc",
+          "lastKey_append",
+          "verdict_reducer_replay_idempotent",
+          "binomial_enclosure_contains_bound",
+          "dominates_irrefl",
+          "mem_paretoFront",
+          "paretoFront_antichain",
+          "paretoFront_perm",
+          "pareto_front_exact_perm_invariant"
+        ],
+        "abbrev": [
+          "Counts",
+          "Arm",
+          "Part",
+          "bitErasurePrior"
+        ]
+      },
+      "import_lines": [
+        "CostOfInformation",
+        "Economic.StochasticBurdenExpectation",
+        "Mathlib.Algebra.Order.Field.Basic",
+        "Mathlib.Tactic"
+      ],
+      "module": "LearningLoopLaws",
       "repo": "umst-formal"
     },
     {
@@ -3584,17 +4472,25 @@
     },
     {
       "path": "Memory/MergeSafe.lean",
-      "content_sha256": "6b68fb1771c689b0261a2789d4e30f760c97f59182cc36212f45bc6306486fbf",
+      "content_sha256": "de178526c1bf8e6a0344e3ddee1b17b437021c758aeb28b181aa1294a71eb9aa",
       "declarations": {
         "structure": [
           "MemoryEntry"
         ],
         "def": [
-          "mergeSafePred"
+          "mergeSafePred",
+          "mergeEntries"
         ],
         "theorem": [
           "mergeSafePred_intro",
-          "MergeSafe"
+          "MergeSafe",
+          "merge_ok",
+          "merge_refuses_content_mismatch",
+          "merge_refuses_theorem_mismatch",
+          "mergeSafePred_iff"
+        ],
+        "inductive": [
+          "MergeRefusal"
         ]
       },
       "import_lines": [],
@@ -3603,7 +4499,7 @@
     },
     {
       "path": "Memory/TierDisjoint.lean",
-      "content_sha256": "5c6d84e04637e6ee7e4db2fe63506e5aa9bdf5db34712bbead66ff3b1a26ead4",
+      "content_sha256": "404c999981c6ce101bc0e5768da1413e3446c8efb0793a51ffb81df03cc51ccc",
       "declarations": {
         "inductive": [
           "MemoryTier"
@@ -3612,13 +4508,16 @@
           "MemoryEntry"
         ],
         "def": [
+          "entries",
           "in_shared_tier",
-          "operator_attested_promotion_from_local",
-          "entries"
+          "promotes",
+          "operator_attested_promotion_from_local"
         ],
         "theorem": [
           "PairwiseDisjoint",
-          "local_shared_disjoint_under_promotion"
+          "local_shared_disjoint_under_promotion",
+          "ephemeral_federated_refused",
+          "device_federated_needs_attestation"
         ]
       },
       "import_lines": [
@@ -3718,6 +4617,201 @@
         "MedianConvergence"
       ],
       "module": "OrderStatisticsBand",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "Origin.lean",
+      "content_sha256": "6e3446fe834368b5826ce5ead1015eb5c6aa689052a55d151cab9ab276aea51d",
+      "declarations": {
+        "structure": [
+          "ReadReg",
+          "FieldReg",
+          "RegisteredPrior",
+          "EnvContext",
+          "ForecastInvoice",
+          "Forecast"
+        ],
+        "def": [
+          "lookupRead",
+          "lookupField",
+          "lookupPrior",
+          "ForecastInvoice.toDualLedger",
+          "HasRegisteredOrigin",
+          "Accurate",
+          "licensedToDispatch",
+          "Lucky"
+        ],
+        "theorem": [
+          "lookupRead_empty",
+          "lookupField_empty",
+          "lookupPrior_empty",
+          "origin_empty_of_empty_ctx",
+          "not_hasRegisteredOrigin_of_empty_ctx",
+          "lucky_not_licensed",
+          "lucky_cannot_raise_dignity",
+          "lucky_dignity_step_unchanged",
+          "origin_invoice_dualLedger_nonneg"
+        ],
+        "inductive": [
+          "Grounded",
+          "Origin"
+        ]
+      },
+      "import_lines": [
+        "Core.Gate",
+        "Dignity",
+        "DualLedger"
+      ],
+      "module": "Origin",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "OverlapRelations.lean",
+      "content_sha256": "b76a7dfe00d2fe90b19275c3fc6acfb685eeef5213c3909a18e67abe0f531259",
+      "declarations": {
+        "def": [
+          "Duplicate",
+          "Composes",
+          "FunctionalOverlap"
+        ],
+        "theorem": [
+          "duplicate_equivalence",
+          "composes_preorder",
+          "functional_overlap_symmetric"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Data.Rat.Init",
+        "Mathlib.Tactic"
+      ],
+      "module": "OverlapRelations",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "OwnershipFlow.lean",
+      "content_sha256": "f00e19f3085ad6ed20a7f18adfe4a58f4e8ecbe2b2cc88303dc73a7226dff37c",
+      "declarations": {
+        "inductive": [
+          "Own",
+          "WitnessEdge",
+          "Val",
+          "Term",
+          "HasLabel",
+          "Ty",
+          "Var",
+          "Tm",
+          "Lab",
+          "Ground",
+          "GroundCtx",
+          "LAgree"
+        ],
+        "def": [
+          "join",
+          "ownTrustAlgebra",
+          "witnessOwn",
+          "assign",
+          "extend",
+          "addV",
+          "pairV",
+          "fstV",
+          "sndV",
+          "ifzV",
+          "eval",
+          "Ty.denote",
+          "Env",
+          "Var.lookup",
+          "ifzN",
+          "Tm.eval",
+          "VRel",
+          "EnvRel",
+          "Var.lookupRel",
+          "Lab.fundamental",
+          "Ground.ofEq",
+          "LAgree.envRel",
+          "outputHistory",
+          "outputJoint",
+          "evidenceJoin",
+          "ownMeet",
+          "gradeLe",
+          "derive",
+          "gradeJoin",
+          "joinOver"
+        ],
+        "theorem": [
+          "join_idempotent",
+          "join_commutative",
+          "join_associative",
+          "bg_unit",
+          "cross_owner_join_top",
+          "le_trans",
+          "le_antisymm",
+          "le_join_left",
+          "le_join_right",
+          "join_least",
+          "join_monotone",
+          "order_chain",
+          "own_trust_algebra",
+          "dep_monotone",
+          "dep_no_cross_owner",
+          "dep_bg_closure",
+          "witness_edges_monotone",
+          "witness_solver_closure_bg",
+          "assign_preserves_content_and_class",
+          "noninterference",
+          "noninterference_bg",
+          "noninterference_lambda",
+          "curry_to_background",
+          "noninterference_zero_information",
+          "background_feedback_extracts_no_work",
+          "evidence_product_lattice",
+          "label_inference_least"
+        ],
+        "structure": [
+          "Assignment"
+        ]
+      },
+      "import_lines": [
+        "ConditionalInformation",
+        "Crypto.Composability",
+        "EvidenceFormMeet",
+        "Mathlib.Logic.Relation",
+        "Process"
+      ],
+      "module": "OwnershipFlow",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "PredictionFeedback.lean",
+      "content_sha256": "372a21e9cb2873f75618eff628a3114671835f024c3c4448a6f9765710379af7",
+      "declarations": {
+        "structure": [
+          "Turn"
+        ],
+        "def": [
+          "Turn.process",
+          "Turn.Admissible",
+          "Turn.against"
+        ],
+        "theorem": [
+          "turn_admissible_iff",
+          "turn_work_le",
+          "turn_cyclic_work_le",
+          "turn_pair_work_le",
+          "summary_admitted_receipts",
+          "receipts_refused_summary",
+          "summary_admitted_receipts_of_summary",
+          "gated_error_sum_le"
+        ],
+        "abbrev": [
+          "Decision"
+        ]
+      },
+      "import_lines": [
+        "ClassicalDPI",
+        "Process",
+        "SeparationBound"
+      ],
+      "module": "PredictionFeedback",
       "repo": "umst-formal"
     },
     {
@@ -3891,6 +4985,21 @@
       "repo": "umst-formal"
     },
     {
+      "path": "Research/SandwichFaceIntegral.lean",
+      "content_sha256": "a79a8e6a8892be957c0a58ba0bf93cbe7eff393ef62cadd749de01bede819767",
+      "declarations": {
+        "theorem": [
+          "face_integral_interval"
+        ]
+      },
+      "import_lines": [
+        "Composite.Sandwich",
+        "Mathlib.Analysis.SpecialFunctions.Integrals"
+      ],
+      "module": "Research.SandwichFaceIntegral",
+      "repo": "umst-formal"
+    },
+    {
       "path": "RhoEstimator.lean",
       "content_sha256": "ccce912866496b269f21cf7763ade0adecbe27692a65789cc9354fc9a1086fa4",
       "declarations": {
@@ -3919,6 +5028,34 @@
         "Mathlib.Tactic"
       ],
       "module": "RhoEstimator",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "SelfHealingLaws.lean",
+      "content_sha256": "55adf0e06d7e70dd85ea97e1c55e4f95bcf4cb57e58da2b8181cd41185a4eaf5",
+      "declarations": {
+        "def": [
+          "refusesClass",
+          "composedAdmit",
+          "defects"
+        ],
+        "theorem": [
+          "composedAdmit_iff",
+          "defects_snoc",
+          "admitted_is_no_instance",
+          "gated_class_stays_gated",
+          "recurrence_refutes_gate",
+          "recurrence_in_history_refutes_gate",
+          "repair_spend_ge_enclosure",
+          "repairs_compose_spend"
+        ]
+      },
+      "import_lines": [
+        "LearningLoopLaws",
+        "Mathlib.Tactic",
+        "UnfoldTermination"
+      ],
+      "module": "SelfHealingLaws",
       "repo": "umst-formal"
     },
     {
@@ -4056,6 +5193,35 @@
       "repo": "umst-formal"
     },
     {
+      "path": "ShapeAdmissibleRegion.lean",
+      "content_sha256": "a69d919c7f8cb235d2c2eb60a5953d4e15e323a3c25a501a73e1904fd3a313b3",
+      "declarations": {
+        "def": [
+          "secondLawResidual",
+          "inFRepSolid",
+          "frepIntersect",
+          "frepUnion"
+        ],
+        "theorem": [
+          "residual_sublevel_admissible",
+          "passive_residual_secondLaw",
+          "frep_intersect_iff_conjunction",
+          "frep_union_iff_disjunction",
+          "sdf_lipschitz_and_boundary"
+        ],
+        "structure": [
+          "SignedDistance"
+        ]
+      },
+      "import_lines": [
+        "Convex.PassiveRoute",
+        "Mathlib.Tactic",
+        "Process"
+      ],
+      "module": "ShapeAdmissibleRegion",
+      "repo": "umst-formal"
+    },
+    {
       "path": "Solver/CombinatorLaws.lean",
       "content_sha256": "2fcddcf01d35f1dc07f73237f497f606de81b44bb59d866bb5f73ce1e2fc3fba",
       "declarations": {
@@ -4091,6 +5257,220 @@
       },
       "import_lines": [],
       "module": "Solver.ProblemSize",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "SupersessionDag.lean",
+      "content_sha256": "802dc4727be898d73f3f1e1b150ba1f248d4d8becf67943c1cceaa3d0085330d",
+      "declarations": {
+        "inductive": [
+          "Reachable"
+        ],
+        "theorem": [
+          "reachable_rank_lt",
+          "acyclic",
+          "monotone_on_comparable",
+          "mem_le_maxId",
+          "compensation_is_new_node"
+        ],
+        "structure": [
+          "PartialStamp"
+        ],
+        "def": [
+          "Comparable",
+          "StampLe",
+          "maxId",
+          "compensationNodeId"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Tactic"
+      ],
+      "module": "SupersessionDag",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "UMST/GateSoundnessBounds.lean",
+      "content_sha256": "5b880977353411c23e1cff85f4e4ec1316aca1a2be87517b657d995620e326c9",
+      "declarations": {
+        "theorem": [
+          "zero_recurrence_bound",
+          "concordance_bound",
+          "ville_finite_horizon",
+          "ville_level",
+          "likelihood_ratio_supermartingale"
+        ],
+        "def": [
+          "cross"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Tactic"
+      ],
+      "module": "UMST.GateSoundnessBounds",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "UncertaintyRelation.lean",
+      "content_sha256": "7c19d595fecfe815937703e3aa2a406c89d49ccf67ec767952e685aa96722598",
+      "declarations": {
+        "theorem": [
+          "two_mul_div_le_log",
+          "log_mean_bound",
+          "entropyProduction_nonneg",
+          "tur_biasedWalk",
+          "tur_biasedWalk_ratio"
+        ],
+        "structure": [
+          "BiasedWalk"
+        ],
+        "def": [
+          "meanCurrent",
+          "varCurrent",
+          "entropyProduction"
+        ]
+      },
+      "import_lines": [
+        "Mathlib.Analysis.SpecialFunctions.Log.Deriv"
+      ],
+      "module": "UncertaintyRelation",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "UnfoldKleisli.lean",
+      "content_sha256": "07f396937f6229669fb6d2ca4fa430b6104a9ba76244cfd1fa0d59854751ccf0",
+      "declarations": {
+        "structure": [
+          "Spend",
+          "Interval"
+        ],
+        "def": [
+          "zero",
+          "add",
+          "Honest",
+          "toStep",
+          "unit",
+          "bind",
+          "kcomp",
+          "HonestT",
+          "landauerSpend",
+          "Mem",
+          "add",
+          "sym"
+        ],
+        "theorem": [
+          "add_assoc",
+          "zero_add",
+          "add_zero",
+          "add_comm",
+          "honest_zero",
+          "honest_add",
+          "honest_iff_oneInequality",
+          "toStep_add",
+          "honest_add_of_chain",
+          "unit_bind",
+          "bind_unit",
+          "bind_assoc",
+          "kcomp_assoc",
+          "bind_inner_refusal",
+          "bind_error",
+          "bind_spend",
+          "bind_honest",
+          "honest_sum",
+          "landauerSpend_honest",
+          "bind_honest_of_secondLaw",
+          "mem_add",
+          "mem_sum_sym",
+          "error_chain"
+        ],
+        "abbrev": [
+          "Thermo"
+        ]
+      },
+      "import_lines": [
+        "CostOfInformation",
+        "OneInequalitySecondLaw"
+      ],
+      "module": "UnfoldKleisli",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "UnfoldLaxDiscretisation.lean",
+      "content_sha256": "fbc771c83fb13aad3c69d2d27240de7ab696909a8233a770d374d2183ea58258",
+      "declarations": {
+        "structure": [
+          "DiscretisationGrade"
+        ],
+        "def": [
+          "toSpend",
+          "HonestGrade",
+          "composeGrade",
+          "addGrade"
+        ],
+        "theorem": [
+          "lax_compose_assoc",
+          "lax_grade_honest_compose",
+          "lax_defect_bound",
+          "refinement_commutes_within_tolerance",
+          "discretised_selection_descends",
+          "event_ledger_order_free"
+        ]
+      },
+      "import_lines": [
+        "UnfoldKleisli"
+      ],
+      "module": "UnfoldLaxDiscretisation",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "UnfoldProxStepLaws.lean",
+      "content_sha256": "4c3a820d41650f966df9fa476d48e503b8d2fd91c673436b1b94ca645c57e921",
+      "declarations": {
+        "def": [
+          "incremental",
+          "IsProxStep",
+          "proxStep"
+        ],
+        "theorem": [
+          "prox_step_le",
+          "prox_step_deltaF_le",
+          "prox_step_refused",
+          "prox_step_stationary_le",
+          "prox_dissipation_rate_nonneg",
+          "prox_step_oneInequality",
+          "prox_step_passive_secondLaw"
+        ]
+      },
+      "import_lines": [
+        "Convex.PassiveRoute",
+        "OneInequalitySecondLaw"
+      ],
+      "module": "UnfoldProxStepLaws",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "UnfoldTermination.lean",
+      "content_sha256": "046cd73d42f7d59b52d685982b2833e1276bdcee499b16f48ac6fda9216f2f29",
+      "declarations": {
+        "theorem": [
+          "steps_mul_le",
+          "steps_le_div",
+          "steps_le_floor",
+          "ln2Lower_lt_log_two",
+          "log_two_mem_enclosure",
+          "erase_spend_ge_enclosure",
+          "unfold_terminates_of_secondLaw"
+        ],
+        "def": [
+          "ln2Lower"
+        ]
+      },
+      "import_lines": [
+        "Constants.SI",
+        "Mathlib.Data.Complex.ExponentialBounds",
+        "UnfoldKleisli"
+      ],
+      "module": "UnfoldTermination",
       "repo": "umst-formal"
     },
     {
@@ -4762,7 +6142,7 @@
     },
     {
       "path": "Urge/CryptoCompose.lean",
-      "content_sha256": "0bec1a4d2523f76d578708378bff6d295419b761d01cff5b9357f7a8f2fde232",
+      "content_sha256": "0d7820011ad3adbae99895b690a4ce1d3fe6139dcdd5b61dbfeac287ad8be1ad",
       "declarations": {
         "inductive": [
           "CryptoIdentityClass",
@@ -4772,11 +6152,11 @@
         ],
         "def": [
           "identityContentAddressed",
-          "refuseEgoffCopyPasteTag",
+          "refuseCopyPasteTag",
           "refuseSecondArgmin",
           "cryptoConjunctAdmits",
           "evaluateCryptoComposeOperation",
-          "refuseEgoffCopyPaste",
+          "refuseCopyPaste",
           "refuseHostIdAsRid",
           "refuseUnsignedTransition",
           "witnessFromCryptoSnapshot",
@@ -4800,9 +6180,9 @@
           "CryptoHistoryMove"
         ],
         "theorem": [
-          "cryptoComposeEgoffCopyPasteRefused",
+          "cryptoComposeCopyPasteRefused",
           "cryptoComposeMorphismOkWhenNotCopyPaste",
-          "cryptoComposeFixtureEgoffCopyPasteRefused",
+          "cryptoComposeFixtureCopyPasteRefused",
           "cryptoComposeFixtureApplyMorphismOk",
           "cryptoComposeFixtureWitnessPreservesUcrs",
           "cryptoComposePositiveRefuseNotSilent",
@@ -5354,7 +6734,7 @@
     },
     {
       "path": "Urge/HilbertPersist.lean",
-      "content_sha256": "795063b9a183e87f374d2f7a3b6e014190f62e7391a7e6b3832f0b6efa03f0b0",
+      "content_sha256": "c8ff2c320d068456b3c37d57984e2344b908f18233403b093ad3390adbb996a3",
       "declarations": {
         "inductive": [
           "HilbertPersistRole",
@@ -5378,28 +6758,31 @@
           "refuseKnowingFiberFuse",
           "witnessFromPersistSnapshot",
           "applyPersistHilbertMorphism",
-          "defaultPersistHilbertBits",
-          "persistHilbertSide",
-          "persistHilbertMask",
-          "persistHilbertCoords",
-          "persistCurveIndex",
-          "computePersistHilbertIndex",
-          "persistFixtureState",
-          "persistFixtureUcrs",
-          "persistFixtureMergeSafe",
-          "persistFixtureIndex",
-          "persistFixtureSnapshot",
-          "persistFixtureConjunct"
+          "side",
+          "cells",
+          "d2xy",
+          "xy2d",
+          "manhattan",
+          "d2xyChecked",
+          "xy2dChecked",
+          "persistGridMix",
+          "persistKey",
+          "computePersistHilbertIndex"
         ],
         "theorem": [
-          "persistHilbert_fuse_occupancy_refused",
-          "persistHilbert_morphism_ok_when_not_fuse",
-          "persistFixture_apply_morphism_ok",
-          "persistFixture_apply_fuse_refused",
-          "persistFixture_witness_preserves_ucrs",
-          "persistFixture_witness_preserves_index",
-          "persistFixture_index_bits",
-          "hilbertPersist_positive_refuse_not_silent"
+          "grid_pos",
+          "d2xy_quarters",
+          "d2xy_lt",
+          "xy2d_lt",
+          "d2xy_xy2d",
+          "xy2d_d2xy",
+          "d2xy_first",
+          "d2xy_last",
+          "d2xy_adjacent",
+          "d2xyChecked_refuses",
+          "xy2dChecked_refuses",
+          "persistKey_decodes",
+          "persistKey_collides"
         ]
       },
       "import_lines": [
@@ -6444,28 +7827,36 @@
     },
     {
       "path": "Urge/ProvenancePreserve.lean",
-      "content_sha256": "aa2b4ce021f0b740ff785ebe97e3972cb4a337cef7fa4ed1cd2f06319c6a9252",
+      "content_sha256": "a19767b73b0cd427c2462e27fc5dfd7bd468173805f65e1e69437905347439de",
       "declarations": {
         "abbrev": [
           "Transition"
         ],
-        "structure": [
-          "Provenance"
+        "inductive": [
+          "LandauerWitness"
         ],
         "def": [
+          "witnessMove",
           "genesisProvenance",
           "preserves",
           "postProvenance"
         ],
+        "structure": [
+          "Provenance"
+        ],
         "theorem": [
           "preserves_chain_append",
           "preserves_witness_retained",
+          "witness_is_second_law",
+          "witness_prices_erasure",
           "postProvenance_preserves"
         ]
       },
       "import_lines": [
+        "CostOfInformation",
         "Excitement",
         "LandauerLaw",
+        "UnfoldTermination",
         "Urge.AdmitKleisli"
       ],
       "module": "Urge.ProvenancePreserve",
@@ -7261,6 +8652,53 @@
         "Web"
       ],
       "module": "Web.WebMat",
+      "repo": "umst-formal"
+    },
+    {
+      "path": "WorkKept.lean",
+      "content_sha256": "ea3cc74eb4e21ff0271a3bb5b24e1adc85a152e04818d8ca437f4d976ef232ee",
+      "declarations": {
+        "def": [
+          "gradeLe",
+          "Dominates",
+          "join",
+          "Route.added",
+          "Route.apply",
+          "applyAll",
+          "barrier",
+          "Account.workIn",
+          "Account.deltaF",
+          "Account.dissipation",
+          "Account.chain",
+          "Route.account",
+          "Route.step"
+        ],
+        "structure": [
+          "Attempt",
+          "Account"
+        ],
+        "theorem": [
+          "dominance_partial_order",
+          "family_join_semilattice",
+          "route_barrier_invariant",
+          "route_account_one_inequality",
+          "route_step_oneInequality",
+          "hodge_gradient_consistent",
+          "workFlow_curl_free_and_monotone"
+        ],
+        "inductive": [
+          "Route"
+        ]
+      },
+      "import_lines": [
+        "EvidenceFormMeet",
+        "GSetFold",
+        "Mathlib.Data.Finset.Card",
+        "Mathlib.Tactic",
+        "OneInequalitySecondLaw",
+        "OwnershipFlow"
+      ],
+      "module": "WorkKept",
       "repo": "umst-formal"
     },
     {
@@ -8522,6 +9960,25 @@
       "repo": "umst-formal-double-slit"
     },
     {
+      "path": "Learning/EvidenceCost.lean",
+      "content_sha256": "6ebc5c2107113bd7dba92467d0fdd32c42ec67324d87823e37e3e7524191ca7f",
+      "declarations": {
+        "theorem": [
+          "landauerBitEnergy_pos'",
+          "evidenceBits_cost_ge",
+          "evidenceBitsPerJoule_le",
+          "pathEvidencePerJoule_le",
+          "pathEvidence_cost_ge_max"
+        ]
+      },
+      "import_lines": [
+        "CostOfInformation",
+        "KnowingFibreLaw"
+      ],
+      "module": "Learning.EvidenceCost",
+      "repo": "umst-formal-double-slit"
+    },
+    {
       "path": "LindbladDynamics.lean",
       "content_sha256": "86d28550c82cec19bdcac6001eeacfdb1358fb0e54ad17a1e0dfb9b01095961e",
       "declarations": {
@@ -9069,7 +10526,7 @@
     },
     {
       "path": "lakefile.lean",
-      "content_sha256": "948c47589af97d71854fee1ae4dbd3b4860f526fbe2aeb60516c245242465eed",
+      "content_sha256": "744c674763b82ed44290fb69828cb558fde05f350e3b10a20a84d5f3c263f896",
       "declarations": {},
       "import_lines": [
         "Lake"
@@ -9079,6 +10536,21 @@
     }
   ],
   "module_graph_edges": [
+    {
+      "from": "AdaptiveSeamLensLaws",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
+    },
+    {
+      "from": "AdaptiveSeamLensLaws",
+      "import": "Mathlib.Data.Matrix.Basic",
+      "to_approx": "Mathlib.Data.Matrix.Basic"
+    },
+    {
+      "from": "AdaptiveSeamLensLaws",
+      "import": "OneInequalitySecondLaw",
+      "to_approx": "OneInequalitySecondLaw"
+    },
     {
       "from": "Adjoint",
       "import": "Mathlib.Analysis.Normed.Algebra.MatrixExponential",
@@ -9096,6 +10568,11 @@
     },
     {
       "from": "Adjoint",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "BoardNaturalIso",
       "import": "Mathlib.Tactic",
       "to_approx": "Mathlib.Tactic"
     },
@@ -9275,6 +10752,16 @@
       "to_approx": "Process"
     },
     {
+      "from": "ClassicalDPI",
+      "import": "InfoTheory",
+      "to_approx": "InfoTheory"
+    },
+    {
+      "from": "ClassicalDPI",
+      "import": "Mathlib.Analysis.SpecialFunctions.Log.NegMulLog",
+      "to_approx": "Mathlib.Analysis.SpecialFunctions.Log.NegMulLog"
+    },
+    {
       "from": "ClassicalMeasurementCost",
       "import": "InfoTheory",
       "to_approx": "InfoTheory"
@@ -9313,6 +10800,16 @@
       "from": "Compat.Gate",
       "import": "Core.Gate",
       "to_approx": "Core.Gate"
+    },
+    {
+      "from": "Composite.Sandwich",
+      "import": "Constants.SecondLawElastic",
+      "to_approx": "Constants.SecondLawElastic"
+    },
+    {
+      "from": "Composite.Sandwich",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
     },
     {
       "from": "Composition.GsmMonoid",
@@ -9373,6 +10870,11 @@
       "from": "Concrete.EnrichedAdmissibility",
       "import": "Mathlib.Topology.MetricSpace.Basic",
       "to_approx": "Mathlib.Topology.MetricSpace.Basic"
+    },
+    {
+      "from": "Concrete.FractureAT2",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
     },
     {
       "from": "Concrete.GaloisGate",
@@ -9580,6 +11082,21 @@
       "to_approx": "Mathlib.Tactic"
     },
     {
+      "from": "ConditionalInformation",
+      "import": "ClassicalDPI",
+      "to_approx": "ClassicalDPI"
+    },
+    {
+      "from": "ConditionalInformation",
+      "import": "ClassicalMeasurementCost",
+      "to_approx": "ClassicalMeasurementCost"
+    },
+    {
+      "from": "ConditionalInformation",
+      "import": "PredictionFeedback",
+      "to_approx": "PredictionFeedback"
+    },
+    {
       "from": "Constants.Bounds",
       "import": "Constants.SI",
       "to_approx": "Constants.SI"
@@ -9598,6 +11115,11 @@
       "from": "Constants.Bounds",
       "import": "Constants.SecondLawElectromagnetic",
       "to_approx": "Constants.SecondLawElectromagnetic"
+    },
+    {
+      "from": "Constants.Bounds",
+      "import": "Constants.SecondLawPoroContinuum",
+      "to_approx": "Constants.SecondLawPoroContinuum"
     },
     {
       "from": "Constants.Bounds",
@@ -9641,8 +11163,18 @@
     },
     {
       "from": "Constants.SecondLawDissipation",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
+    },
+    {
+      "from": "Constants.SecondLawDissipation",
       "import": "Process",
       "to_approx": "Process"
+    },
+    {
+      "from": "Constants.SecondLawElastic",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
     },
     {
       "from": "Constants.SecondLawElastic",
@@ -9685,6 +11217,11 @@
       "to_approx": "Constants.SecondLawDissipation"
     },
     {
+      "from": "Convex.PassiveRoute",
+      "import": "Process",
+      "to_approx": "Process"
+    },
+    {
       "from": "Convex.PhiGrammar",
       "import": "ConvexPhiChannels",
       "to_approx": "ConvexPhiChannels"
@@ -9716,6 +11253,11 @@
     },
     {
       "from": "ConvexPhiDissipation",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
+    },
+    {
+      "from": "ConvexPhiDissipation",
       "import": "Mathlib.Analysis.Convex.Deriv",
       "to_approx": "Mathlib.Analysis.Convex.Deriv"
     },
@@ -9723,6 +11265,41 @@
       "from": "ConvexPhiDissipation",
       "import": "Process",
       "to_approx": "Process"
+    },
+    {
+      "from": "Coordination.AgentColimit",
+      "import": "Mathlib.Data.Setoid.Basic",
+      "to_approx": "Mathlib.Data.Setoid.Basic"
+    },
+    {
+      "from": "Coordination.AgentColimit",
+      "import": "Mathlib.Logic.Function.Basic",
+      "to_approx": "Mathlib.Logic.Function.Basic"
+    },
+    {
+      "from": "Coordination.CooperationSaving",
+      "import": "ConditionalInformation",
+      "to_approx": "ConditionalInformation"
+    },
+    {
+      "from": "Coordination.CooperationSaving",
+      "import": "CostOfInformation",
+      "to_approx": "CostOfInformation"
+    },
+    {
+      "from": "Coordination.CooperationSaving",
+      "import": "InfoTheory",
+      "to_approx": "InfoTheory"
+    },
+    {
+      "from": "Coordination.CooperationSaving",
+      "import": "Process",
+      "to_approx": "Process"
+    },
+    {
+      "from": "Coordination.CooperationSaving",
+      "import": "UnfoldTermination",
+      "to_approx": "UnfoldTermination"
     },
     {
       "from": "CoordinationContract",
@@ -9775,6 +11352,41 @@
       "to_approx": "Mathlib.Tactic"
     },
     {
+      "from": "Core.PrimeLog",
+      "import": "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+      "to_approx": "Mathlib.Analysis.SpecialFunctions.Log.Basic"
+    },
+    {
+      "from": "Core.PrimeLog",
+      "import": "Mathlib.NumberTheory.Padics.PadicVal.Basic",
+      "to_approx": "Mathlib.NumberTheory.Padics.PadicVal.Basic"
+    },
+    {
+      "from": "Core.RealBridge",
+      "import": "Constants.SI",
+      "to_approx": "Constants.SI"
+    },
+    {
+      "from": "Core.RealBridge",
+      "import": "CostOfInformation",
+      "to_approx": "CostOfInformation"
+    },
+    {
+      "from": "Core.RealBridge",
+      "import": "Excitement",
+      "to_approx": "Excitement"
+    },
+    {
+      "from": "Core.RealBridge",
+      "import": "Process",
+      "to_approx": "Process"
+    },
+    {
+      "from": "Core.RealBridge",
+      "import": "UnfoldTermination",
+      "to_approx": "UnfoldTermination"
+    },
+    {
       "from": "Core.Scalar",
       "import": "Mathlib.Algebra.Order.Field.Rat",
       "to_approx": "Mathlib.Algebra.Order.Field.Rat"
@@ -9820,6 +11432,16 @@
       "to_approx": "Mathlib.Data.Real.Basic"
     },
     {
+      "from": "Crypto.Collision",
+      "import": "Crypto.CryptoHypothesis",
+      "to_approx": "Crypto.CryptoHypothesis"
+    },
+    {
+      "from": "Crypto.Collision",
+      "import": "Mathlib.Data.Fintype.Card",
+      "to_approx": "Mathlib.Data.Fintype.Card"
+    },
+    {
       "from": "Crypto.EUF_CMA",
       "import": "Crypto.CryptoHypothesis",
       "to_approx": "Crypto.CryptoHypothesis"
@@ -9838,6 +11460,16 @@
       "from": "Crypto.SideChannel",
       "import": "Mathlib.Data.Real.Basic",
       "to_approx": "Mathlib.Data.Real.Basic"
+    },
+    {
+      "from": "Culture.CarryingCapacity",
+      "import": "CostOfInformation",
+      "to_approx": "CostOfInformation"
+    },
+    {
+      "from": "Culture.CarryingCapacity",
+      "import": "Mathlib.Data.Complex.ExponentialBounds",
+      "to_approx": "Mathlib.Data.Complex.ExponentialBounds"
     },
     {
       "from": "DEC",
@@ -10120,9 +11752,49 @@
       "to_approx": "Mathlib.Data.Prod.Lex"
     },
     {
+      "from": "FFU.Models",
+      "import": "FFU.Unit",
+      "to_approx": "FFU.Unit"
+    },
+    {
+      "from": "FFU.Unit",
+      "import": "Core.Gate",
+      "to_approx": "Core.Gate"
+    },
+    {
+      "from": "FFU.Unit",
+      "import": "Dignity",
+      "to_approx": "Dignity"
+    },
+    {
+      "from": "FFU.Unit",
+      "import": "Excitement",
+      "to_approx": "Excitement"
+    },
+    {
+      "from": "FFU.Unit",
+      "import": "ExcitementProofs",
+      "to_approx": "ExcitementProofs"
+    },
+    {
+      "from": "FFU.Unit",
+      "import": "Origin",
+      "to_approx": "Origin"
+    },
+    {
       "from": "FiberedActivation",
       "import": "Concrete.Activation",
       "to_approx": "Concrete.Activation"
+    },
+    {
+      "from": "FluctuationTheorem",
+      "import": "OneInequalitySecondLaw",
+      "to_approx": "OneInequalitySecondLaw"
+    },
+    {
+      "from": "FluctuationTheorem",
+      "import": "Process",
+      "to_approx": "Process"
     },
     {
       "from": "FormalFoundations",
@@ -10150,6 +11822,36 @@
       "to_approx": "PrimeSpectralCategory"
     },
     {
+      "from": "FreeEnergyLandscape",
+      "import": "OneInequalitySecondLaw",
+      "to_approx": "OneInequalitySecondLaw"
+    },
+    {
+      "from": "FreeFall",
+      "import": "ConvexPhiChannels",
+      "to_approx": "ConvexPhiChannels"
+    },
+    {
+      "from": "FreeFall",
+      "import": "OneInequalitySecondLaw",
+      "to_approx": "OneInequalitySecondLaw"
+    },
+    {
+      "from": "GSetFold",
+      "import": "Mathlib.Data.Finset.Basic",
+      "to_approx": "Mathlib.Data.Finset.Basic"
+    },
+    {
+      "from": "GSetFold",
+      "import": "Mathlib.Data.Finset.Image",
+      "to_approx": "Mathlib.Data.Finset.Image"
+    },
+    {
+      "from": "GSetFold",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
       "from": "Generic.EntropyProduction",
       "import": "Mathlib.Analysis.Calculus.Deriv.Comp",
       "to_approx": "Mathlib.Analysis.Calculus.Deriv.Comp"
@@ -10171,6 +11873,21 @@
     },
     {
       "from": "Generic.EntropyProduction",
+      "import": "Process",
+      "to_approx": "Process"
+    },
+    {
+      "from": "HomogenisationBounds",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
+    },
+    {
+      "from": "HomogenisationBounds",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "HomogenisationBounds",
       "import": "Process",
       "to_approx": "Process"
     },
@@ -10215,6 +11932,36 @@
       "to_approx": "Mathlib.Tactic"
     },
     {
+      "from": "KleisliSaga",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "LaminateAbd",
+      "import": "Mathlib.Algebra.Order.Field.Basic",
+      "to_approx": "Mathlib.Algebra.Order.Field.Basic"
+    },
+    {
+      "from": "LaminateAbd",
+      "import": "Mathlib.Data.Matrix.Block",
+      "to_approx": "Mathlib.Data.Matrix.Block"
+    },
+    {
+      "from": "LaminateAbd",
+      "import": "Mathlib.Data.Matrix.Mul",
+      "to_approx": "Mathlib.Data.Matrix.Mul"
+    },
+    {
+      "from": "LaminateAbd",
+      "import": "Mathlib.Tactic.Linarith",
+      "to_approx": "Mathlib.Tactic.Linarith"
+    },
+    {
+      "from": "LaminateAbd",
+      "import": "Mathlib.Tactic.Ring",
+      "to_approx": "Mathlib.Tactic.Ring"
+    },
+    {
       "from": "LandauerEinsteinBridge",
       "import": "Mathlib.Analysis.SpecialFunctions.Log.Basic",
       "to_approx": "Mathlib.Analysis.SpecialFunctions.Log.Basic"
@@ -10248,6 +11995,26 @@
       "from": "LandauerLaw",
       "import": "Mathlib.Data.Complex.ExponentialBounds",
       "to_approx": "Mathlib.Data.Complex.ExponentialBounds"
+    },
+    {
+      "from": "LearningLoopLaws",
+      "import": "CostOfInformation",
+      "to_approx": "CostOfInformation"
+    },
+    {
+      "from": "LearningLoopLaws",
+      "import": "Economic.StochasticBurdenExpectation",
+      "to_approx": "Economic.StochasticBurdenExpectation"
+    },
+    {
+      "from": "LearningLoopLaws",
+      "import": "Mathlib.Algebra.Order.Field.Basic",
+      "to_approx": "Mathlib.Algebra.Order.Field.Basic"
+    },
+    {
+      "from": "LearningLoopLaws",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
     },
     {
       "from": "MaterialClass",
@@ -10328,6 +12095,71 @@
       "from": "OrderStatisticsBand",
       "import": "MedianConvergence",
       "to_approx": "MedianConvergence"
+    },
+    {
+      "from": "Origin",
+      "import": "Core.Gate",
+      "to_approx": "Core.Gate"
+    },
+    {
+      "from": "Origin",
+      "import": "Dignity",
+      "to_approx": "Dignity"
+    },
+    {
+      "from": "Origin",
+      "import": "DualLedger",
+      "to_approx": "DualLedger"
+    },
+    {
+      "from": "OverlapRelations",
+      "import": "Mathlib.Data.Rat.Init",
+      "to_approx": "Mathlib.Data.Rat.Init"
+    },
+    {
+      "from": "OverlapRelations",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "OwnershipFlow",
+      "import": "ConditionalInformation",
+      "to_approx": "ConditionalInformation"
+    },
+    {
+      "from": "OwnershipFlow",
+      "import": "Crypto.Composability",
+      "to_approx": "Crypto.Composability"
+    },
+    {
+      "from": "OwnershipFlow",
+      "import": "EvidenceFormMeet",
+      "to_approx": "EvidenceFormMeet"
+    },
+    {
+      "from": "OwnershipFlow",
+      "import": "Mathlib.Logic.Relation",
+      "to_approx": "Mathlib.Logic.Relation"
+    },
+    {
+      "from": "OwnershipFlow",
+      "import": "Process",
+      "to_approx": "Process"
+    },
+    {
+      "from": "PredictionFeedback",
+      "import": "ClassicalDPI",
+      "to_approx": "ClassicalDPI"
+    },
+    {
+      "from": "PredictionFeedback",
+      "import": "Process",
+      "to_approx": "Process"
+    },
+    {
+      "from": "PredictionFeedback",
+      "import": "SeparationBound",
+      "to_approx": "SeparationBound"
     },
     {
       "from": "PrimeSpectralCategory",
@@ -10420,6 +12252,16 @@
       "to_approx": "Mathlib.Tactic"
     },
     {
+      "from": "Research.SandwichFaceIntegral",
+      "import": "Composite.Sandwich",
+      "to_approx": "Composite.Sandwich"
+    },
+    {
+      "from": "Research.SandwichFaceIntegral",
+      "import": "Mathlib.Analysis.SpecialFunctions.Integrals",
+      "to_approx": "Mathlib.Analysis.SpecialFunctions.Integrals"
+    },
+    {
       "from": "RhoEstimator",
       "import": "Mathlib.Analysis.SpecialFunctions.Log.Base",
       "to_approx": "Mathlib.Analysis.SpecialFunctions.Log.Base"
@@ -10433,6 +12275,21 @@
       "from": "RhoEstimator",
       "import": "Mathlib.Tactic",
       "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "SelfHealingLaws",
+      "import": "LearningLoopLaws",
+      "to_approx": "LearningLoopLaws"
+    },
+    {
+      "from": "SelfHealingLaws",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "SelfHealingLaws",
+      "import": "UnfoldTermination",
+      "to_approx": "UnfoldTermination"
     },
     {
       "from": "SemanticEconomicModules",
@@ -10513,6 +12370,76 @@
       "from": "SeparationBound",
       "import": "Mathlib.Tactic.Ring",
       "to_approx": "Mathlib.Tactic.Ring"
+    },
+    {
+      "from": "ShapeAdmissibleRegion",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
+    },
+    {
+      "from": "ShapeAdmissibleRegion",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "ShapeAdmissibleRegion",
+      "import": "Process",
+      "to_approx": "Process"
+    },
+    {
+      "from": "SupersessionDag",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "UMST.GateSoundnessBounds",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "UncertaintyRelation",
+      "import": "Mathlib.Analysis.SpecialFunctions.Log.Deriv",
+      "to_approx": "Mathlib.Analysis.SpecialFunctions.Log.Deriv"
+    },
+    {
+      "from": "UnfoldKleisli",
+      "import": "CostOfInformation",
+      "to_approx": "CostOfInformation"
+    },
+    {
+      "from": "UnfoldKleisli",
+      "import": "OneInequalitySecondLaw",
+      "to_approx": "OneInequalitySecondLaw"
+    },
+    {
+      "from": "UnfoldLaxDiscretisation",
+      "import": "UnfoldKleisli",
+      "to_approx": "UnfoldKleisli"
+    },
+    {
+      "from": "UnfoldProxStepLaws",
+      "import": "Convex.PassiveRoute",
+      "to_approx": "Convex.PassiveRoute"
+    },
+    {
+      "from": "UnfoldProxStepLaws",
+      "import": "OneInequalitySecondLaw",
+      "to_approx": "OneInequalitySecondLaw"
+    },
+    {
+      "from": "UnfoldTermination",
+      "import": "Constants.SI",
+      "to_approx": "Constants.SI"
+    },
+    {
+      "from": "UnfoldTermination",
+      "import": "Mathlib.Data.Complex.ExponentialBounds",
+      "to_approx": "Mathlib.Data.Complex.ExponentialBounds"
+    },
+    {
+      "from": "UnfoldTermination",
+      "import": "UnfoldKleisli",
+      "to_approx": "UnfoldKleisli"
     },
     {
       "from": "Urge.AdmitKleisli",
@@ -11336,6 +13263,11 @@
     },
     {
       "from": "Urge.ProvenancePreserve",
+      "import": "CostOfInformation",
+      "to_approx": "CostOfInformation"
+    },
+    {
+      "from": "Urge.ProvenancePreserve",
       "import": "Excitement",
       "to_approx": "Excitement"
     },
@@ -11343,6 +13275,11 @@
       "from": "Urge.ProvenancePreserve",
       "import": "LandauerLaw",
       "to_approx": "LandauerLaw"
+    },
+    {
+      "from": "Urge.ProvenancePreserve",
+      "import": "UnfoldTermination",
+      "to_approx": "UnfoldTermination"
     },
     {
       "from": "Urge.ProvenancePreserve",
@@ -11588,6 +13525,36 @@
       "from": "Web.WebMat",
       "import": "Web",
       "to_approx": "Web"
+    },
+    {
+      "from": "WorkKept",
+      "import": "EvidenceFormMeet",
+      "to_approx": "EvidenceFormMeet"
+    },
+    {
+      "from": "WorkKept",
+      "import": "GSetFold",
+      "to_approx": "GSetFold"
+    },
+    {
+      "from": "WorkKept",
+      "import": "Mathlib.Data.Finset.Card",
+      "to_approx": "Mathlib.Data.Finset.Card"
+    },
+    {
+      "from": "WorkKept",
+      "import": "Mathlib.Tactic",
+      "to_approx": "Mathlib.Tactic"
+    },
+    {
+      "from": "WorkKept",
+      "import": "OneInequalitySecondLaw",
+      "to_approx": "OneInequalitySecondLaw"
+    },
+    {
+      "from": "WorkKept",
+      "import": "OwnershipFlow",
+      "to_approx": "OwnershipFlow"
     },
     {
       "from": "experiments.CementThermo.cement_thermo_minimiser_unique_strict",
@@ -12205,6 +14172,16 @@
       "to_approx": "InfoEntropy"
     },
     {
+      "from": "Learning.EvidenceCost",
+      "import": "CostOfInformation",
+      "to_approx": "CostOfInformation"
+    },
+    {
+      "from": "Learning.EvidenceCost",
+      "import": "KnowingFibreLaw",
+      "to_approx": "KnowingFibreLaw"
+    },
+    {
       "from": "LindbladDynamics",
       "import": "Mathlib.Analysis.SpecialFunctions.Exp",
       "to_approx": "Mathlib.Analysis.SpecialFunctions.Exp"
@@ -12620,5 +14597,5 @@
       "to_approx": "Lake"
     }
   ],
-  "digest": "ddde666562ae54c93cf29107a916b96be1146b8534e0dc3ac4c0fbf5f977d9cd"
+  "digest": "4fb59851fdf3871734988ae1d486d0dab7bd4212cc59d5a7fea481a2c2ad08a9"
 }
