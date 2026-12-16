@@ -28,6 +28,7 @@ default = []
 ndarray = ["burn/ndarray"]
 wgpu = ["burn/wgpu", "burn/autotune"]
 gpu = ["wgpu"]
+autodiff = ["burn/autodiff"]
 
 [dev-dependencies]
 

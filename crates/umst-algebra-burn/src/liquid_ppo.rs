@@ -428,6 +428,152 @@ impl LiquidGraphCell {
         }
         Ok(x_next)
     }
+
+    /// Execute a Layer-1-CBF-certified batched continuous-time Neural-ODE rollout over
+    /// `[B, N, H]` trajectories on any Burn [`Backend`] `B` (`NdArray`, `Wgpu`, or
+    /// `Autodiff<Wgpu>`), keeping all `K` steps resident on-device with zero per-step
+    /// host readbacks (`P73a`).
+    ///
+    /// # Errors
+    /// Fails closed on [`LiquidPpoRefusal::CbfUnsafe`], empty rollout, mismatched step
+    /// slices, `dt_us == 0`, dimension mismatch, or non-finite terminal tensor.
+    pub fn forward_rollout_batched_certified_on<B: Backend<FloatElem = f32>>(
+        &self,
+        x0: &Tensor<B, 3>,
+        adj: &Tensor<B, 3>,
+        u_steps: &[Tensor<B, 3>],
+        dt_us_steps: &[u64],
+        cbf: &SecondLawCbfState,
+    ) -> Result<Tensor<B, 3>, LiquidPpoRefusal> {
+        if !cbf.cbf_safe {
+            return Err(LiquidPpoRefusal::CbfUnsafe {
+                violations: cbf.violations.clone(),
+            });
+        }
+        self.forward_rollout_batched_on::<B>(x0, adj, u_steps, dt_us_steps)
+    }
+
+    /// Execute a `K`-step batched exponential-Euler Neural-ODE rollout (`[B, N, H]`)
+    /// entirely on-device without per-step `into_data()` synchronization (`P73a`).
+    ///
+    /// # Errors
+    /// Returns [`LiquidPpoRefusal::ZeroCausalDeltaT`], [`LiquidPpoRefusal::DimensionMismatch`],
+    /// or [`LiquidPpoRefusal::NonFiniteTensor`].
+    pub fn forward_rollout_batched_on<B: Backend<FloatElem = f32>>(
+        &self,
+        x0: &Tensor<B, 3>,
+        adj: &Tensor<B, 3>,
+        u_steps: &[Tensor<B, 3>],
+        dt_us_steps: &[u64],
+    ) -> Result<Tensor<B, 3>, LiquidPpoRefusal> {
+        if u_steps.is_empty() {
+            return Err(LiquidPpoRefusal::DimensionMismatch {
+                expected: 1,
+                actual: 0,
+            });
+        }
+        if u_steps.len() != dt_us_steps.len() {
+            return Err(LiquidPpoRefusal::DimensionMismatch {
+                expected: u_steps.len(),
+                actual: dt_us_steps.len(),
+            });
+        }
+        for &dt_us in dt_us_steps {
+            if dt_us == 0 {
+                return Err(LiquidPpoRefusal::ZeroCausalDeltaT { seq: 0 });
+            }
+        }
+        let [b_batch, n, h] = x0.dims();
+        let [ab, an0, an1] = adj.dims();
+        if b_batch == 0 || n == 0 || h != self.hidden_dim {
+            return Err(LiquidPpoRefusal::DimensionMismatch {
+                expected: self.hidden_dim,
+                actual: h,
+            });
+        }
+        if ab != b_batch || an0 != n || an1 != n {
+            return Err(LiquidPpoRefusal::DimensionMismatch {
+                expected: b_batch,
+                actual: ab,
+            });
+        }
+        for u in u_steps {
+            let [ub, un, ud] = u.dims();
+            if ub != b_batch || un != n || ud != self.input_dim {
+                return Err(LiquidPpoRefusal::DimensionMismatch {
+                    expected: self.input_dim,
+                    actual: ud,
+                });
+            }
+        }
+
+        let device = x0.device();
+        let h_dim = self.hidden_dim;
+        let d_dim = self.input_dim;
+
+        // Upload weights ONCE per batched K-step rollout and broadcast across batch dim `B`.
+        let w_in_b: Tensor<B, 3> = Tensor::<B, 3>::from_data(
+            Data::new(self.w_in.clone(), Shape::new([1, d_dim, h_dim])),
+            &device,
+        )
+        .repeat(0, b_batch);
+        let w_self_b: Tensor<B, 3> = Tensor::<B, 3>::from_data(
+            Data::new(self.w_self.clone(), Shape::new([1, h_dim, h_dim])),
+            &device,
+        )
+        .repeat(0, b_batch);
+        let w_msg_b: Tensor<B, 3> = Tensor::<B, 3>::from_data(
+            Data::new(self.w_msg.clone(), Shape::new([1, h_dim, h_dim])),
+            &device,
+        )
+        .repeat(0, b_batch);
+        let w_tau_b: Tensor<B, 3> = Tensor::<B, 3>::from_data(
+            Data::new(self.w_tau.clone(), Shape::new([1, h_dim, h_dim])),
+            &device,
+        )
+        .repeat(0, b_batch);
+        let b_tau_b: Tensor<B, 3> = Tensor::<B, 3>::from_data(
+            Data::new(self.b_tau.clone(), Shape::new([1, 1, h_dim])),
+            &device,
+        )
+        .repeat(0, b_batch)
+        .repeat(1, n);
+
+        let one_f32 = f32::from(1u8);
+        let half_f32 = f32::from(1u8) / f32::from(2u8);
+        let tau_min = f32::from(1u8) / f32::from(100u8);
+        let us_per_sec = f32::from(1000u16) * f32::from(1000u16);
+
+        let mut x = x0.clone();
+        for (u, &dt_us) in u_steps.iter().zip(dt_us_steps.iter()) {
+            let self_x = x.clone().matmul(w_self_b.clone());
+            let msg_x = adj.clone().matmul(x.clone()).matmul(w_msg_b.clone());
+            let in_u = u.clone().matmul(w_in_b.clone());
+            let drive = self_x.add(msg_x).add(in_u).tanh();
+
+            let raw_tau = x.clone().matmul(w_tau_b.clone()).add(b_tau_b.clone());
+            let abs_tau = raw_tau.clone().abs();
+            let relu_part = raw_tau.add(abs_tau.clone()).mul_scalar(half_f32);
+            let log_part = abs_tau.neg().exp().add_scalar(one_f32).log();
+            let tau = relu_part.add(log_part).add_scalar(tau_min);
+
+            let dt_s = (dt_us as f32) / us_per_sec;
+            let decay = tau.clone().recip().mul_scalar(-dt_s).exp();
+            let one_minus_decay = decay.clone().neg().add_scalar(one_f32);
+            let steady = tau.mul(drive);
+            x = x.mul(decay).add(one_minus_decay.mul(steady));
+        }
+
+        // Single host readback check after the full K-step on-device unroll.
+        let check_vals = x.clone().into_data().value;
+        if check_vals.iter().any(|v| !v.is_finite()) {
+            return Err(LiquidPpoRefusal::NonFiniteTensor {
+                detail: "LiquidGraphCell::forward_rollout_batched produced non-finite state"
+                    .to_string(),
+            });
+        }
+        Ok(x)
+    }
 }
 
 /// Cross-realm Clipped-Surrogate PPO policy over [`LiquidGraphCell`] certified by Layer 1
@@ -1098,5 +1244,223 @@ impl LiquidPpoPolicy {
         let receipt = self.update_from_cached_trajectory(&rolled, cbf)?;
         self.cached_trajectory = Some(rolled);
         Ok(receipt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DefaultBackend;
+
+    #[test]
+    fn batched_rollout_matches_sequential_forward_step_ndarray() {
+        let cell = LiquidGraphCell::new_deterministic(4, 6);
+        let cbf = SecondLawCbfState::safe();
+        let dev = <DefaultBackend as Backend>::Device::default();
+
+        let b_batch = 3usize;
+        let n = 3usize;
+        let d = 4usize;
+        let h = 6usize;
+        let k_steps = 4usize;
+
+        let x0_vec: Vec<f32> = (0..(b_batch * n * h))
+            .map(|i| ((i % 11) as f32 - 5.0) * 0.05)
+            .collect();
+        let adj_single = vec![0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0];
+        let mut adj_vec = Vec::with_capacity(b_batch * n * n);
+        for _ in 0..b_batch {
+            adj_vec.extend_from_slice(&adj_single);
+        }
+
+        let x0_3d: Tensor<DefaultBackend, 3> =
+            Tensor::from_data(Data::new(x0_vec.clone(), Shape::new([b_batch, n, h])), &dev);
+        let adj_3d: Tensor<DefaultBackend, 3> =
+            Tensor::from_data(Data::new(adj_vec, Shape::new([b_batch, n, n])), &dev);
+
+        let dt_steps = vec![20_000u64, 35_000, 15_000, 25_000];
+        let mut u_steps_3d = Vec::with_capacity(k_steps);
+        let mut u_vecs = Vec::with_capacity(k_steps);
+        for step in 0..k_steps {
+            let u_vec: Vec<f32> = (0..(b_batch * n * d))
+                .map(|i| (((i + step * 3) % 7) as f32 - 3.0) * 0.1)
+                .collect();
+            u_steps_3d.push(Tensor::from_data(
+                Data::new(u_vec.clone(), Shape::new([b_batch, n, d])),
+                &dev,
+            ));
+            u_vecs.push(u_vec);
+        }
+
+        let batched = cell
+            .forward_rollout_batched_certified_on(&x0_3d, &adj_3d, &u_steps_3d, &dt_steps, &cbf)
+            .expect("batched rollout must succeed");
+        let batched_vals = batched.into_data().value;
+
+        let adj_2d: Tensor<DefaultBackend, 2> =
+            Tensor::from_data(Data::new(adj_single, Shape::new([n, n])), &dev);
+        for b in 0..b_batch {
+            let x_slice = &x0_vec[b * n * h..(b + 1) * n * h];
+            let mut x_2d: Tensor<DefaultBackend, 2> =
+                Tensor::from_data(Data::new(x_slice.to_vec(), Shape::new([n, h])), &dev);
+            for (step, &dt) in dt_steps.iter().enumerate() {
+                let u_slice = &u_vecs[step][b * n * d..(b + 1) * n * d];
+                let u_2d: Tensor<DefaultBackend, 2> =
+                    Tensor::from_data(Data::new(u_slice.to_vec(), Shape::new([n, d])), &dev);
+                x_2d = cell
+                    .forward_step_certified_on(&x_2d, &adj_2d, &u_2d, dt, &cbf)
+                    .expect("sequential step must succeed");
+            }
+            let seq_vals = x_2d.into_data().value;
+            let got_slice = &batched_vals[b * n * h..(b + 1) * n * h];
+            for (g, s) in got_slice.iter().zip(seq_vals.iter()) {
+                assert!((g - s).abs() < 1e-5, "mismatch: got={g}, seq={s}");
+            }
+        }
+    }
+
+    #[test]
+    fn batched_rollout_refuses_unsafe_cbf_and_zero_dt() {
+        let cell = LiquidGraphCell::new_deterministic(2, 4);
+        let dev = <DefaultBackend as Backend>::Device::default();
+        let x0: Tensor<DefaultBackend, 3> =
+            Tensor::from_data(Data::new(vec![0.0; 2 * 2 * 4], Shape::new([2, 2, 4])), &dev);
+        let adj: Tensor<DefaultBackend, 3> =
+            Tensor::from_data(Data::new(vec![0.0; 2 * 2 * 2], Shape::new([2, 2, 2])), &dev);
+        let u: Tensor<DefaultBackend, 3> =
+            Tensor::from_data(Data::new(vec![0.1; 2 * 2 * 2], Shape::new([2, 2, 2])), &dev);
+
+        let unsafe_cbf = SecondLawCbfState {
+            cbf_safe: false,
+            violations: vec!["dissipation_negative".to_string()],
+            ..SecondLawCbfState::safe()
+        };
+        assert!(matches!(
+            cell.forward_rollout_batched_certified_on(&x0, &adj, &[u.clone()], &[1000], &unsafe_cbf),
+            Err(LiquidPpoRefusal::CbfUnsafe { .. })
+        ));
+        assert!(matches!(
+            cell.forward_rollout_batched_certified_on(
+                &x0,
+                &adj,
+                &[u],
+                &[0],
+                &SecondLawCbfState::safe()
+            ),
+            Err(LiquidPpoRefusal::ZeroCausalDeltaT { .. })
+        ));
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn batched_rollout_wgpu_b256_matches_ndarray() {
+        use crate::{GpuBackend, GpuDevice};
+        let cell = LiquidGraphCell::new_deterministic(4, 8);
+        let cbf = SecondLawCbfState::safe();
+        let b_batch = 256usize;
+        let n = 3usize;
+        let d = 4usize;
+        let h = 8usize;
+        let k_steps = 8usize;
+
+        let x0_vec: Vec<f32> = (0..(b_batch * n * h))
+            .map(|i| ((i % 13) as f32 - 6.0) * 0.03)
+            .collect();
+        let adj_single = [0.0f32, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0];
+        let mut adj_vec = Vec::with_capacity(b_batch * n * n);
+        for _ in 0..b_batch {
+            adj_vec.extend_from_slice(&adj_single);
+        }
+        let dt_steps = vec![20_000u64; k_steps];
+
+        let cpu_dev = <DefaultBackend as Backend>::Device::default();
+        let x0_cpu: Tensor<DefaultBackend, 3> =
+            Tensor::from_data(Data::new(x0_vec.clone(), Shape::new([b_batch, n, h])), &cpu_dev);
+        let adj_cpu: Tensor<DefaultBackend, 3> =
+            Tensor::from_data(Data::new(adj_vec.clone(), Shape::new([b_batch, n, n])), &cpu_dev);
+        let u_cpu: Vec<Tensor<DefaultBackend, 3>> = (0..k_steps)
+            .map(|s| {
+                let v: Vec<f32> = (0..(b_batch * n * d))
+                    .map(|i| (((i + s) % 9) as f32 - 4.0) * 0.05)
+                    .collect();
+                Tensor::from_data(Data::new(v, Shape::new([b_batch, n, d])), &cpu_dev)
+            })
+            .collect();
+        let cpu_out = cell
+            .forward_rollout_batched_certified_on(&x0_cpu, &adj_cpu, &u_cpu, &dt_steps, &cbf)
+            .expect("cpu batched rollout")
+            .into_data()
+            .value;
+
+        let gpu_dev = GpuDevice::default();
+        let x0_gpu: Tensor<GpuBackend, 3> =
+            Tensor::from_data(Data::new(x0_vec, Shape::new([b_batch, n, h])), &gpu_dev);
+        let adj_gpu: Tensor<GpuBackend, 3> =
+            Tensor::from_data(Data::new(adj_vec, Shape::new([b_batch, n, n])), &gpu_dev);
+        let u_gpu: Vec<Tensor<GpuBackend, 3>> = (0..k_steps)
+            .map(|s| {
+                let v: Vec<f32> = (0..(b_batch * n * d))
+                    .map(|i| (((i + s) % 9) as f32 - 4.0) * 0.05)
+                    .collect();
+                Tensor::from_data(Data::new(v, Shape::new([b_batch, n, d])), &gpu_dev)
+            })
+            .collect();
+        let gpu_out = cell
+            .forward_rollout_batched_certified_on(&x0_gpu, &adj_gpu, &u_gpu, &dt_steps, &cbf)
+            .expect("wgpu batched rollout")
+            .into_data()
+            .value;
+
+        assert_eq!(cpu_out.len(), gpu_out.len());
+        for (c, g) in cpu_out.iter().zip(gpu_out.iter()) {
+            assert!((c - g).abs() < 1e-4, "cpu={c} gpu={g}");
+        }
+    }
+
+    #[cfg(all(feature = "gpu", feature = "autodiff"))]
+    #[test]
+    fn batched_rollout_autodiff_wgpu_produces_finite_grads() {
+        use crate::{GpuAutodiffBackend, GpuDevice};
+        let cell = LiquidGraphCell::new_deterministic(4, 8);
+        let cbf = SecondLawCbfState::safe();
+        let gpu_dev = GpuDevice::default();
+
+        let b_batch = 64usize;
+        let n = 3usize;
+        let d = 4usize;
+        let h = 8usize;
+        let x0: Tensor<GpuAutodiffBackend, 3> = Tensor::from_data(
+            Data::new(vec![0.1; b_batch * n * h], Shape::new([b_batch, n, h])),
+            &gpu_dev,
+        )
+        .require_grad();
+        let adj: Tensor<GpuAutodiffBackend, 3> = Tensor::from_data(
+            Data::new(vec![0.25; b_batch * n * n], Shape::new([b_batch, n, n])),
+            &gpu_dev,
+        );
+        let u_steps: Vec<Tensor<GpuAutodiffBackend, 3>> = (0..4)
+            .map(|_| {
+                Tensor::from_data(
+                    Data::new(vec![0.05; b_batch * n * d], Shape::new([b_batch, n, d])),
+                    &gpu_dev,
+                )
+            })
+            .collect();
+        let out = cell
+            .forward_rollout_batched_certified_on(
+                &x0,
+                &adj,
+                &u_steps,
+                &[20_000, 20_000, 20_000, 20_000],
+                &cbf,
+            )
+            .expect("autodiff wgpu rollout");
+        let loss = out.clone().mul(out).mean();
+        let grads = loss.backward();
+        let x0_grad = x0.grad(&grads).expect("x0 grad must exist");
+        let grad_vals = x0_grad.into_data().value;
+        assert_eq!(grad_vals.len(), b_batch * n * h);
+        assert!(grad_vals.iter().all(|v| v.is_finite()));
+        assert!(grad_vals.iter().any(|&v| v.abs() > 0.0));
     }
 }

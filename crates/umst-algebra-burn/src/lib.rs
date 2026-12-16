@@ -61,7 +61,11 @@ pub use tensor::{
     DEFAULT_BACKEND, RANK1_PLUS_DEFERRED,
 };
 #[cfg(feature = "gpu")]
-pub use tensor::{GpuBackend, GPU_BACKEND_NAME};
+pub use tensor::{GpuBackend, GpuDevice, GPU_BACKEND_NAME};
+#[cfg(all(feature = "gpu", feature = "autodiff"))]
+pub use tensor::GpuAutodiffBackend;
+#[cfg(feature = "autodiff")]
+pub use tensor::CpuAutodiffBackend;
 
 /// Re-export `burn` crates for lattice consumers (R13-1 single-home routing).
 pub use burn;

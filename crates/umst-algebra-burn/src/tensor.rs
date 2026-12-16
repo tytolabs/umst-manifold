@@ -12,6 +12,18 @@ pub type DefaultBackend = NdArray;
 /// Default backend alias for fleet receipts.
 pub const DEFAULT_BACKEND: &str = "NdArray";
 
+/// GPU device type under `--features gpu`.
+#[cfg(feature = "gpu")]
+pub type GpuDevice = burn::backend::wgpu::WgpuDevice;
+
+/// Autodiff-wrapped GPU backend (`Autodiff<Wgpu>`) under `--features gpu,autodiff`.
+#[cfg(all(feature = "gpu", feature = "autodiff"))]
+pub type GpuAutodiffBackend = burn::backend::Autodiff<burn::backend::Wgpu>;
+
+/// Autodiff-wrapped CPU backend (`Autodiff<NdArray>`) under `--features autodiff`.
+#[cfg(feature = "autodiff")]
+pub type CpuAutodiffBackend = burn::backend::Autodiff<NdArray>;
+
 /// Optional GPU backend (`Wgpu` — Vulkan/Metal/WebGPU) enabled via `--features gpu` (`P55`).
 #[cfg(feature = "gpu")]
 pub type GpuBackend = burn::backend::Wgpu;
