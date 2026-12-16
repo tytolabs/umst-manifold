@@ -44,6 +44,9 @@ fn sample_linear_payload() -> WorkerJobPayload {
         unroll_steps_k: None,
         target_rows: Vec::new(),
         design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
     }
 }
 
@@ -111,6 +114,9 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         unroll_steps_k: None,
         target_rows: Vec::new(),
         design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
     };
     let liq_env = pack_job_envelope(
         11,
@@ -276,6 +282,9 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         unroll_steps_k: None,
         target_rows: Vec::new(),
         design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
     };
     let sing_env = pack_job_envelope(
         23,
@@ -446,6 +455,9 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
         unroll_steps_k: None,
         target_rows: Vec::new(),
         design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
     };
     let env = pack_job_envelope(
         40,
@@ -555,6 +567,9 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
         unroll_steps_k: None,
         target_rows: Vec::new(),
         design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
     };
 
     let job_env = pack_job_envelope(
@@ -699,6 +714,9 @@ fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
         unroll_steps_k: None,
         target_rows: Vec::new(),
         design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
     };
 
     let job_env = pack_job_envelope(
@@ -861,6 +879,9 @@ fn batched_liquid_ppo_train_executes_on_active_backend_and_computes_loss() {
         unroll_steps_k: Some(unroll_k as u32),
         target_rows,
         design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1011,6 +1032,9 @@ fn design_pareto_batch_evaluates_3_modes_nprm_cor_and_falsification() {
         unroll_steps_k: None,
         target_rows: Vec::new(),
         design_pareto_spec: Some(spec),
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1040,4 +1064,83 @@ fn design_pareto_batch_evaluates_3_modes_nprm_cor_and_falsification() {
     assert_eq!(out.falsification_rejected_count, 1);
     assert_eq!(out.top_winners[0].0, 202);
     assert_eq!(out.best_mi_per_cost_q20, 700_000);
+}
+
+#[test]
+fn p77a_autodiff_eikonal_multi_epoch_training_reduces_loss() {
+    let node0_kem = PqKemKeypair::generate();
+    let worker_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+
+    let batch_b = 8usize;
+    let unroll_k = 4usize;
+    let dim_n = 3usize;
+    let input_dim = 2usize;
+    let hidden_dim = 4usize;
+    let adj = vec![1.0, 0.2, 0.0, 0.2, 1.0, 0.2, 0.0, 0.2, 1.0];
+    let state_rows = vec![0.4f32; batch_b * dim_n * hidden_dim];
+    let input_rows = vec![0.3f32; batch_b * dim_n * input_dim];
+    let target_rows = vec![0.0f32; batch_b * dim_n * hidden_dim];
+
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::BatchedLiquidPpoTrain,
+        dim_n: dim_n as u32,
+        matrix_row_major: adj,
+        rhs: Vec::new(),
+        state_rows,
+        input_rows,
+        input_dim: input_dim as u32,
+        hidden_dim: hidden_dim as u32,
+        dt_us: 20_000,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: None,
+        batch_size_b: Some(batch_b as u32),
+        unroll_steps_k: Some(unroll_k as u32),
+        target_rows,
+        design_pareto_spec: None,
+        train_epochs: Some(12),
+        learning_rate_micro: Some(100_000),
+        eikonal_weight_micro: Some(100_000),
+    };
+
+    let job_env = pack_job_envelope(
+        20,
+        "p77a-autodiff-train-001",
+        &serde_json::to_vec(&payload).expect("encode"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack");
+    let expected_sha = job_env.bundle_sha256();
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute autodiff training");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("res env");
+    let unpacked =
+        verify_and_unpack_result(&res_env, &expected_sha, node0_kem.secret_key()).expect("unpack");
+    let res: WorkerResultPayload = serde_json::from_slice(&unpacked.plaintext).expect("decode");
+    let init_loss = res.initial_loss_micro.expect("initial_loss_micro");
+    let final_loss = res.final_loss_micro.expect("final_loss_micro");
+    assert!(
+        final_loss < init_loss,
+        "expected final_loss ({final_loss}) < initial_loss ({init_loss})"
+    );
+    assert!(res.eikonal_defect_micro.is_some());
+    assert_eq!(res.epochs_completed, 12);
+    assert_eq!(
+        res.batch_steps_completed,
+        Some((batch_b * unroll_k * 12) as u64)
+    );
 }

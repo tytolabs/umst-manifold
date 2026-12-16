@@ -20,8 +20,8 @@ path = "src/lib.rs"
 
 [features]
 default = ["ndarray"]
-ndarray = ["umst-algebra-burn/ndarray"]
-gpu = ["umst-algebra-burn/gpu"]
+ndarray = ["umst-algebra-burn/ndarray", "umst-algebra-burn/autodiff"]
+gpu = ["umst-algebra-burn/gpu", "umst-algebra-burn/autodiff"]
 
 [dependencies]
 serde = { version = "1.0.217", features = ["derive"] }

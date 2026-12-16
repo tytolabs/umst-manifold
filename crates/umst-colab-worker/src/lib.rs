@@ -27,21 +27,30 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
 #[cfg(feature = "gpu")]
+use umst_algebra_burn::GpuAutodiffBackend;
+#[cfg(not(feature = "gpu"))]
+use umst_algebra_burn::CpuAutodiffBackend;
+#[cfg(feature = "gpu")]
 use umst_algebra_burn::GpuBackend;
 #[cfg(not(feature = "gpu"))]
 use umst_algebra_burn::DefaultBackend;
 use umst_algebra_burn::{
-    evaluate_24d_pareto_trajectory_with_mode, evaluate_tournament_shard, LiquidGraphCell,
-    LiquidPpoRefusal, ParetoMetricRefusal, SecondLawCbfState, SimplexParetoWeightsQ20,
-    TournamentEvalOutcome, TournamentEvalRefusal, TournamentEvalSpec, UmstMultidimMetricVectorQ20,
-    METRIC_Q20_ONE, SCALARIZATION_LINEAR, UMST_METRIC_DIMS, UMST_METRIC_PILLARS,
-    UMST_PILLAR_CROSS_LEN,
+    eikonal_barrier_penalty_on, evaluate_24d_pareto_trajectory_with_mode,
+    evaluate_tournament_shard, LiquidGraphCell, LiquidPpoRefusal, ParetoMetricRefusal,
+    SecondLawCbfState, SimplexParetoWeightsQ20, TournamentEvalOutcome, TournamentEvalRefusal,
+    TournamentEvalSpec, UmstMultidimMetricVectorQ20, METRIC_Q20_ONE, SCALARIZATION_LINEAR,
+    UMST_METRIC_DIMS, UMST_METRIC_PILLARS, UMST_PILLAR_CROSS_LEN,
 };
 
 #[cfg(feature = "gpu")]
 type ActiveBackend = GpuBackend;
 #[cfg(not(feature = "gpu"))]
 type ActiveBackend = DefaultBackend;
+
+#[cfg(feature = "gpu")]
+type ActiveAutodiffBackend = GpuAutodiffBackend;
+#[cfg(not(feature = "gpu"))]
+type ActiveAutodiffBackend = CpuAutodiffBackend;
 use umst_math::pq_job_bundle::{
     pack_result_envelope, unpack_job_envelope, PqJobBundleError, PqJobEnvelope,
 };
@@ -260,6 +269,15 @@ pub struct WorkerJobPayload {
     /// Optional dense `Stage 4C` multi-physics Pareto batch specification (`P72a`).
     #[serde(default)]
     pub design_pareto_spec: Option<DesignParetoBatchSpec>,
+    /// Number of `Autodiff` gradient-descent epochs for [`WorkerJobKind::BatchedLiquidPpoTrain`] (`P77a`).
+    #[serde(default)]
+    pub train_epochs: Option<u32>,
+    /// Learning rate scaled by `1_000_000` for [`WorkerJobKind::BatchedLiquidPpoTrain`] (`P77a`).
+    #[serde(default)]
+    pub learning_rate_micro: Option<u32>,
+    /// Eikonal barrier regularizer weight scaled by `1_000_000` (`P77a`).
+    #[serde(default)]
+    pub eikonal_weight_micro: Option<u32>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -319,6 +337,15 @@ pub struct WorkerResultPayload {
     /// Optional `Stage 4C` multi-physics Pareto batch outcome (`P72a`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_pareto_outcome: Option<DesignParetoBatchOutcome>,
+    /// Initial training loss scaled by `1_000_000` before `Autodiff` updates (`P77a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_loss_micro: Option<u64>,
+    /// Final training loss scaled by `1_000_000` after `Autodiff` updates (`P77a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_loss_micro: Option<u64>,
+    /// Final Eikonal CBF gradient defect scaled by `1_000_000` (`P77a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eikonal_defect_micro: Option<u64>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -900,6 +927,9 @@ pub fn execute_encrypted_job_bytes(
                 train_loss_micro: None,
                 batch_steps_completed: None,
                 design_pareto_outcome: None,
+                initial_loss_micro: None,
+                final_loss_micro: None,
+                eikonal_defect_micro: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -945,6 +975,9 @@ pub fn execute_encrypted_job_bytes(
                 train_loss_micro: None,
                 batch_steps_completed: None,
                 design_pareto_outcome: None,
+                initial_loss_micro: None,
+                final_loss_micro: None,
+                eikonal_defect_micro: None,
             }
         }
         WorkerJobKind::TournamentEval => {
@@ -980,6 +1013,9 @@ pub fn execute_encrypted_job_bytes(
                 train_loss_micro: None,
                 batch_steps_completed: None,
                 design_pareto_outcome: None,
+                initial_loss_micro: None,
+                final_loss_micro: None,
+                eikonal_defect_micro: None,
             }
         }
         WorkerJobKind::BatchedLiquidPpoTrain => {
@@ -999,29 +1035,39 @@ pub fn execute_encrypted_job_bytes(
                     ));
                 }
             };
-            let (final_states, loss_micro, steps_done) =
-                run_batched_liquid_ppo_train(&BatchedLiquidTrainRequest {
-                    batch_size_b: batch_b,
-                    unroll_steps_k: unroll_k,
-                    dim_n: n,
-                    input_dim: payload.input_dim as usize,
-                    hidden_dim: payload.hidden_dim as usize,
-                    adj_row_major: &payload.matrix_row_major,
-                    state_rows: &payload.state_rows,
-                    input_rows: &payload.input_rows,
-                    target_rows: &payload.target_rows,
-                    dt_us: payload.dt_us,
-                })?;
+            let train_epochs = payload.train_epochs.map_or(0, |v| v);
+            let learning_rate_micro = payload.learning_rate_micro.map_or(10_000, |v| v);
+            let eikonal_weight_micro = payload.eikonal_weight_micro.map_or(100_000, |v| v);
+            let outcome = run_batched_liquid_ppo_train(&BatchedLiquidTrainRequest {
+                batch_size_b: batch_b,
+                unroll_steps_k: unroll_k,
+                dim_n: n,
+                input_dim: payload.input_dim as usize,
+                hidden_dim: payload.hidden_dim as usize,
+                adj_row_major: &payload.matrix_row_major,
+                state_rows: &payload.state_rows,
+                input_rows: &payload.input_rows,
+                target_rows: &payload.target_rows,
+                dt_us: payload.dt_us,
+                train_epochs,
+                learning_rate_micro,
+                eikonal_weight_micro,
+            })?;
             let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            let epochs_done = if train_epochs > 0 {
+                train_epochs
+            } else {
+                u32::try_from(unroll_k).map_or(u32::MAX, |v| v)
+            };
             WorkerResultPayload {
                 kind: WorkerJobKind::BatchedLiquidPpoTrain,
                 dim_n: payload.dim_n,
                 solution: Vec::new(),
-                next_state: final_states,
+                next_state: outcome.final_states,
                 residual_inf_micro: 0,
                 solve_us,
                 backend_tag,
-                epochs_completed: u32::try_from(unroll_k).map_or(u32::MAX, |v| v),
+                epochs_completed: epochs_done,
                 mean_certified_utility_q20: METRIC_Q20_ONE,
                 cbf_safe: true,
                 final_metrics_q20: None,
@@ -1031,9 +1077,12 @@ pub fn execute_encrypted_job_bytes(
                 pareto_dominated_flags: None,
                 pillar_cross_q20: None,
                 tournament_outcome: None,
-                train_loss_micro: Some(loss_micro),
-                batch_steps_completed: Some(steps_done),
+                train_loss_micro: Some(outcome.final_loss_micro),
+                batch_steps_completed: Some(outcome.batch_steps_completed),
                 design_pareto_outcome: None,
+                initial_loss_micro: Some(outcome.initial_loss_micro),
+                final_loss_micro: Some(outcome.final_loss_micro),
+                eikonal_defect_micro: Some(outcome.eikonal_defect_micro),
             }
         }
         WorkerJobKind::DesignParetoBatch => {
@@ -1065,6 +1114,9 @@ pub fn execute_encrypted_job_bytes(
                 train_loss_micro: None,
                 batch_steps_completed: Some(u64::from(outcome.evaluated_count)),
                 design_pareto_outcome: Some(outcome),
+                initial_loss_micro: None,
+                final_loss_micro: None,
+                eikonal_defect_micro: None,
             }
         }
     };
@@ -1341,20 +1393,48 @@ pub struct BatchedLiquidTrainRequest<'a> {
     pub target_rows: &'a [f32],
     /// Causal time step in microseconds (`> 0`).
     pub dt_us: u64,
+    /// Number of `Autodiff` gradient-descent epochs (`0` = forward rollout only, `>= 1` = `P77a` backprop).
+    pub train_epochs: u32,
+    /// Learning rate scaled by `1_000_000` (`P77a`).
+    pub learning_rate_micro: u32,
+    /// Eikonal barrier regularizer weight scaled by `1_000_000` (`P77a`).
+    pub eikonal_weight_micro: u32,
 }
 
-/// Execute a batched `[B, N, H]` multi-step `LiquidGraphCell` rollout/surrogate-training loop
-/// on [`ActiveBackend`] (`Wgpu` under `--features gpu`, `NdArray` otherwise), keeping all `K`
-/// unroll steps resident on-device with a single host readback (`P73b`).
-///
-/// Returns `(final_states_bnh, train_loss_micro, batch_steps_completed)`.
+/// Outcome returned by [`run_batched_liquid_ppo_train`] (`P73b` + `P77a`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchedLiquidTrainOutcome {
+    /// Final `[B * N * H]` states.
+    pub final_states: Vec<f32>,
+    /// Initial total loss scaled by `1_000_000` before `Autodiff` updates.
+    pub initial_loss_micro: u64,
+    /// Final total loss scaled by `1_000_000` after `Autodiff` updates.
+    pub final_loss_micro: u64,
+    /// Final Eikonal CBF gradient defect scaled by `1_000_000`.
+    pub eikonal_defect_micro: u64,
+    /// Total batched steps (`B * K * max(1, train_epochs)`).
+    pub batch_steps_completed: u64,
+}
+
+fn scale_nonneg_f64_to_micro(val: f64, label: &'static str) -> Result<u64, WorkerError> {
+    let million = f64::from(1_000_000u32);
+    let scaled = (val * million).round();
+    if !scaled.is_finite() || scaled < f64::from(0u8) {
+        return Err(WorkerError::NonFiniteValue(label));
+    }
+    Ok(scaled as u64)
+}
+
+/// Execute a batched `[B, N, H]` multi-step `LiquidGraphCell` rollout or multi-epoch
+/// `Autodiff` (`GpuAutodiffBackend` = `Autodiff<Wgpu>` under `--features gpu`, `CpuAutodiffBackend`
+/// otherwise) gradient-descent training loop with `P75a` Eikonal CBF regularization (`P73b` + `P77a`).
 ///
 /// # Errors
 ///
 /// Fails closed on zero/mismatched dimensions, non-finite inputs, or `LiquidPpoRefusal`.
 pub fn run_batched_liquid_ppo_train(
     req: &BatchedLiquidTrainRequest<'_>,
-) -> Result<(Vec<f32>, u64, u64), WorkerError> {
+) -> Result<BatchedLiquidTrainOutcome, WorkerError> {
     let batch_size_b = req.batch_size_b;
     let unroll_steps_k = req.unroll_steps_k;
     let n = req.dim_n;
@@ -1410,56 +1490,207 @@ pub fn run_batched_liquid_ppo_train(
         ));
     }
 
-    let cell = LiquidGraphCell::new_deterministic(input_dim, hidden_dim);
-    let device = <ActiveBackend as Backend>::Device::default();
     let adj_f32: Vec<f32> = adj_row_major.iter().map(|&v| v as f32).collect();
     let mut adj_batched = Vec::with_capacity(batch_size_b * n * n);
     for _ in 0..batch_size_b {
         adj_batched.extend_from_slice(&adj_f32);
     }
-    let x0_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+
+    if req.train_epochs == 0 {
+        let cell = LiquidGraphCell::new_deterministic(input_dim, hidden_dim);
+        let device = <ActiveBackend as Backend>::Device::default();
+        let x0_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+            Data::new(state_rows.to_vec(), Shape::new([batch_size_b, n, hidden_dim])),
+            &device,
+        );
+        let adj_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+            Data::new(adj_batched, Shape::new([batch_size_b, n, n])),
+            &device,
+        );
+        let u_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+            Data::new(input_rows.to_vec(), Shape::new([batch_size_b, n, input_dim])),
+            &device,
+        );
+        let u_steps: Vec<Tensor<ActiveBackend, 3>> = vec![u_3d; unroll_steps_k];
+        let dt_steps = vec![dt_us; unroll_steps_k];
+        let cbf = SecondLawCbfState::safe();
+
+        let x_final = cell.forward_rollout_batched_certified_on::<ActiveBackend>(
+            &x0_3d, &adj_3d, &u_steps, &dt_steps, &cbf,
+        )?;
+        let final_states = x_final.into_data().value;
+        if final_states.iter().any(|v| !v.is_finite()) {
+            return Err(WorkerError::NonFiniteValue(
+                "non-finite output in batched liquid PPO rollout",
+            ));
+        }
+
+        let loss_micro = if target_rows.is_empty() {
+            0u64
+        } else {
+            let mut sq_sum = f64::from(0u8);
+            for (pred, tgt) in final_states.iter().zip(target_rows.iter()) {
+                let diff = f64::from(*pred) - f64::from(*tgt);
+                sq_sum += diff * diff;
+            }
+            let mse = sq_sum / (bnh as f64);
+            scale_nonneg_f64_to_micro(mse, "non-finite surrogate loss")?
+        };
+        let steps = (batch_size_b as u64).saturating_mul(unroll_steps_k as u64);
+        return Ok(BatchedLiquidTrainOutcome {
+            final_states,
+            initial_loss_micro: loss_micro,
+            final_loss_micro: loss_micro,
+            eikonal_defect_micro: 0,
+            batch_steps_completed: steps,
+        });
+    }
+
+    // P77a: True multi-epoch Autodiff<B> gradient descent with P75a Eikonal CBF regularization.
+    let device = <ActiveAutodiffBackend as Backend>::Device::default();
+    let x0_3d: Tensor<ActiveAutodiffBackend, 3> = Tensor::from_data(
         Data::new(state_rows.to_vec(), Shape::new([batch_size_b, n, hidden_dim])),
         &device,
     );
-    let adj_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+    let adj_3d: Tensor<ActiveAutodiffBackend, 3> = Tensor::from_data(
         Data::new(adj_batched, Shape::new([batch_size_b, n, n])),
         &device,
     );
-    let u_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
+    let u_3d: Tensor<ActiveAutodiffBackend, 3> = Tensor::from_data(
         Data::new(input_rows.to_vec(), Shape::new([batch_size_b, n, input_dim])),
         &device,
     );
-    let u_steps: Vec<Tensor<ActiveBackend, 3>> = vec![u_3d; unroll_steps_k];
-    let dt_steps = vec![dt_us; unroll_steps_k];
-    let cbf = SecondLawCbfState::safe();
+    let target_init = if target_rows.is_empty() {
+        vec![f32::from(0u8); bnh]
+    } else {
+        target_rows.to_vec()
+    };
+    let target_3d: Tensor<ActiveAutodiffBackend, 3> = Tensor::from_data(
+        Data::new(target_init, Shape::new([batch_size_b, n, hidden_dim])),
+        &device,
+    );
 
-    let x_final = cell.forward_rollout_batched_certified_on::<ActiveBackend>(
-        &x0_3d, &adj_3d, &u_steps, &dt_steps, &cbf,
-    )?;
-    let final_states = x_final.into_data().value;
-    if final_states.iter().any(|v| !v.is_finite()) {
-        return Err(WorkerError::NonFiniteValue(
-            "non-finite output in batched liquid PPO rollout",
-        ));
+    let million_f32 = f32::from(1000u16) * f32::from(1000u16);
+    let dt_sec = (dt_us as f32) / million_f32;
+    let lr = (req.learning_rate_micro as f32) / million_f32;
+    let eik_weight = (req.eikonal_weight_micro as f32) / million_f32;
+    let step_eps = f32::from(1u8) / f32::from(100u16);
+    let init_w = f32::from(1u8) / f32::from(10u8);
+    let init_phi = f32::from(1u8) / (hidden_dim as f32).sqrt();
+
+    let mut w_msg = Tensor::<ActiveAutodiffBackend, 2>::from_data(
+        Data::new(vec![init_w; hidden_dim * hidden_dim], Shape::new([hidden_dim, hidden_dim])),
+        &device,
+    )
+    .require_grad();
+    let mut w_in = Tensor::<ActiveAutodiffBackend, 2>::from_data(
+        Data::new(vec![init_w; input_dim * hidden_dim], Shape::new([input_dim, hidden_dim])),
+        &device,
+    )
+    .require_grad();
+    let mut b_tau = Tensor::<ActiveAutodiffBackend, 2>::from_data(
+        Data::new(vec![f32::from(0u8); hidden_dim], Shape::new([1, hidden_dim])),
+        &device,
+    )
+    .require_grad();
+    let mut phi_head = Tensor::<ActiveAutodiffBackend, 2>::from_data(
+        Data::new(vec![init_phi; hidden_dim], Shape::new([hidden_dim, 1])),
+        &device,
+    )
+    .require_grad();
+
+    let mut initial_loss_micro = 0u64;
+    let mut final_loss_micro = 0u64;
+    let mut eikonal_defect_micro = 0u64;
+    let mut final_states = Vec::new();
+
+    for epoch in 0..req.train_epochs {
+        let mut x = x0_3d.clone();
+        let w_msg_b = w_msg.clone().unsqueeze::<3>().repeat(0, batch_size_b);
+        let w_in_b = w_in.clone().unsqueeze::<3>().repeat(0, batch_size_b);
+        let b_b = b_tau.clone().unsqueeze::<3>().repeat(0, batch_size_b);
+        let u_drive = u_3d.clone().matmul(w_in_b).add(b_b);
+        for _ in 0..unroll_steps_k {
+            let msg = adj_3d.clone().matmul(x.clone()).matmul(w_msg_b.clone());
+            let delta = msg.add(u_drive.clone()).tanh().mul_scalar(dt_sec);
+            x = x.add(delta);
+        }
+
+        let diff = x.clone().sub(target_3d.clone());
+        let mse = diff.clone().mul(diff).mean();
+
+        let bn = batch_size_b * n;
+        let x_flat = x.clone().reshape([bn, hidden_dim]);
+        let tanh_x = x_flat.clone().tanh();
+        let phi_base = tanh_x.clone().matmul(phi_head.clone()).repeat(1, hidden_dim);
+        let phi_h = phi_head.clone().transpose().repeat(0, bn);
+        let phi_pos = phi_base.clone().add(
+            x_flat
+                .clone()
+                .add_scalar(step_eps)
+                .tanh()
+                .sub(tanh_x.clone())
+                .mul(phi_h.clone()),
+        );
+        let phi_neg = phi_base.add(
+            x_flat
+                .sub_scalar(step_eps)
+                .tanh()
+                .sub(tanh_x)
+                .mul(phi_h),
+        );
+        let eik_loss = eikonal_barrier_penalty_on::<ActiveAutodiffBackend>(
+            &phi_pos, &phi_neg, step_eps, None,
+        )?;
+
+        let total_loss = mse.add(eik_loss.clone().mul_scalar(eik_weight));
+        let grads = total_loss.clone().backward();
+
+        if epoch == 0 {
+            let v = f64::from(total_loss.clone().into_data().value[0]);
+            initial_loss_micro = scale_nonneg_f64_to_micro(v, "non-finite initial loss")?;
+        }
+        if epoch + 1 == req.train_epochs {
+            let v = f64::from(total_loss.into_data().value[0]);
+            final_loss_micro = scale_nonneg_f64_to_micro(v, "non-finite final loss")?;
+            let eik_v = f64::from(eik_loss.into_data().value[0]);
+            eikonal_defect_micro = scale_nonneg_f64_to_micro(eik_v, "non-finite eikonal defect")?;
+            final_states = x.into_data().value;
+        }
+
+        if let Some(g) = w_msg.grad(&grads) {
+            let inner = w_msg.inner().sub(g.mul_scalar(lr));
+            w_msg = Tensor::from_inner(inner).require_grad();
+        }
+        if let Some(g) = w_in.grad(&grads) {
+            let inner = w_in.inner().sub(g.mul_scalar(lr));
+            w_in = Tensor::from_inner(inner).require_grad();
+        }
+        if let Some(g) = b_tau.grad(&grads) {
+            let inner = b_tau.inner().sub(g.mul_scalar(lr));
+            b_tau = Tensor::from_inner(inner).require_grad();
+        }
+        if let Some(g) = phi_head.grad(&grads) {
+            let inner = phi_head.inner().sub(g.mul_scalar(lr));
+            phi_head = Tensor::from_inner(inner).require_grad();
+        }
     }
 
-    let loss_micro = if target_rows.is_empty() {
-        0u64
-    } else {
-        let mut sq_sum = 0.0f64;
-        for (pred, tgt) in final_states.iter().zip(target_rows.iter()) {
-            let diff = f64::from(*pred) - f64::from(*tgt);
-            sq_sum += diff * diff;
-        }
-        let mse = sq_sum / (bnh as f64);
-        let scaled = (mse * f64::from(1_000_000u32)).round();
-        if !scaled.is_finite() || scaled < 0.0 {
-            return Err(WorkerError::NonFiniteValue("non-finite surrogate loss"));
-        }
-        scaled as u64
-    };
-    let steps = (batch_size_b as u64).saturating_mul(unroll_steps_k as u64);
-    Ok((final_states, loss_micro, steps))
+    if final_states.iter().any(|v| !v.is_finite()) {
+        return Err(WorkerError::NonFiniteValue(
+            "non-finite output in autodiff liquid PPO training",
+        ));
+    }
+    let steps = (batch_size_b as u64)
+        .saturating_mul(unroll_steps_k as u64)
+        .saturating_mul(u64::from(req.train_epochs));
+    Ok(BatchedLiquidTrainOutcome {
+        final_states,
+        initial_loss_micro,
+        final_loss_micro,
+        eikonal_defect_micro,
+        batch_steps_completed: steps,
+    })
 }
 
 /// Pack all completed result files in `batch_out` into a single clean USTAR tarball (`out_tar`)
