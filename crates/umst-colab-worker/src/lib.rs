@@ -26,13 +26,15 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
-#[cfg(feature = "gpu")]
+#[cfg(feature = "candle")]
+use umst_algebra_burn::{default_cuda_device, CudaAutodiffBackend, CudaBackend};
+#[cfg(all(not(feature = "candle"), feature = "gpu"))]
 use umst_algebra_burn::GpuAutodiffBackend;
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(any(feature = "candle", feature = "gpu")))]
 use umst_algebra_burn::CpuAutodiffBackend;
-#[cfg(feature = "gpu")]
+#[cfg(all(not(feature = "candle"), feature = "gpu"))]
 use umst_algebra_burn::GpuBackend;
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(any(feature = "candle", feature = "gpu")))]
 use umst_algebra_burn::DefaultBackend;
 use umst_algebra_burn::{
     eikonal_barrier_penalty_on, evaluate_24d_pareto_trajectory_with_mode,
@@ -42,15 +44,30 @@ use umst_algebra_burn::{
     UMST_METRIC_DIMS, UMST_METRIC_PILLARS, UMST_PILLAR_CROSS_LEN,
 };
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "candle")]
+type ActiveBackend = CudaBackend;
+#[cfg(all(not(feature = "candle"), feature = "gpu"))]
 type ActiveBackend = GpuBackend;
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(any(feature = "candle", feature = "gpu")))]
 type ActiveBackend = DefaultBackend;
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "candle")]
+type ActiveAutodiffBackend = CudaAutodiffBackend;
+#[cfg(all(not(feature = "candle"), feature = "gpu"))]
 type ActiveAutodiffBackend = GpuAutodiffBackend;
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(any(feature = "candle", feature = "gpu")))]
 type ActiveAutodiffBackend = CpuAutodiffBackend;
+
+fn active_device() -> <ActiveBackend as Backend>::Device {
+    #[cfg(feature = "candle")]
+    {
+        default_cuda_device()
+    }
+    #[cfg(not(feature = "candle"))]
+    {
+        <ActiveBackend as Backend>::Device::default()
+    }
+}
 use umst_math::pq_job_bundle::{
     pack_result_envelope, unpack_job_envelope, PqJobBundleError, PqJobEnvelope,
 };
@@ -756,7 +773,7 @@ pub fn run_liquid_graph_epochs(
     }
 
     let cell = LiquidGraphCell::new_deterministic(req.input_dim, req.hidden_dim);
-    let device = <ActiveBackend as Backend>::Device::default();
+    let device = active_device();
     let adj_f32: Vec<f32> = req.adj_row_major.iter().map(|&v| v as f32).collect();
     let mut x: Tensor<ActiveBackend, 2> = Tensor::from_data(
         Data::new(req.state_rows.to_vec(), Shape::new([n, hidden_dim])),
@@ -861,11 +878,15 @@ pub fn run_liquid_graph_epochs(
 }
 
 fn active_backend_tag() -> u8 {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "candle")]
+    {
+        2
+    }
+    #[cfg(all(not(feature = "candle"), feature = "gpu"))]
     {
         1
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "candle", feature = "gpu")))]
     {
         0
     }
@@ -1546,7 +1567,7 @@ pub fn run_batched_liquid_ppo_train(
 
     if req.train_epochs == 0 {
         let cell = LiquidGraphCell::new_deterministic(input_dim, hidden_dim);
-        let device = <ActiveBackend as Backend>::Device::default();
+        let device = active_device();
         let x0_3d: Tensor<ActiveBackend, 3> = Tensor::from_data(
             Data::new(state_rows.to_vec(), Shape::new([batch_size_b, n, hidden_dim])),
             &device,
@@ -1595,7 +1616,7 @@ pub fn run_batched_liquid_ppo_train(
     }
 
     // P77a: True multi-epoch Autodiff<B> gradient descent with P75a Eikonal CBF regularization.
-    let device = <ActiveAutodiffBackend as Backend>::Device::default();
+    let device = active_device();
     let x0_3d: Tensor<ActiveAutodiffBackend, 3> = Tensor::from_data(
         Data::new(state_rows.to_vec(), Shape::new([batch_size_b, n, hidden_dim])),
         &device,
@@ -2165,7 +2186,7 @@ pub fn evaluate_tesdf_modal_batch(
     let m = spec.modal_dim_m as usize;
     let slab_cap = spec.slab_batch_size as usize;
 
-    let device = <ActiveBackend as Backend>::Device::default();
+    let device = active_device();
     let x_1d = Tensor::<ActiveBackend, 1>::from_data(
         Data::new(axis_coords_f32(nx), Shape::new([nx])),
         &device,

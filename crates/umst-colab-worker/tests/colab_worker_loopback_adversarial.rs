@@ -364,8 +364,15 @@ fn p56b_hal_probe_batch_dir_wall_cap_and_watch_dir_streaming() {
             .expect("verify res");
         let res: WorkerResultPayload =
             serde_json::from_slice(&unpacked.plaintext).expect("decode res");
+        let expected_tag = if cfg!(feature = "candle") {
+            2
+        } else if cfg!(feature = "gpu") {
+            1
+        } else {
+            0
+        };
         assert_eq!(res.dim_n, 3);
-        assert_eq!(res.backend_tag, 0);
+        assert_eq!(res.backend_tag, expected_tag);
         assert_eq!(res.residual_inf_micro, 0);
         // solve_us is populated by HAL DeviceProbe (u64 >= 0).
         let _ = res.solve_us;

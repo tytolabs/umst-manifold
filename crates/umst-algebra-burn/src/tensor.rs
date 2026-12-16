@@ -24,6 +24,32 @@ pub type GpuAutodiffBackend = burn::backend::Autodiff<burn::backend::Wgpu>;
 #[cfg(feature = "autodiff")]
 pub type CpuAutodiffBackend = burn::backend::Autodiff<NdArray>;
 
+/// Native Candle/CUDA backend (`burn::backend::Candle<f32, i64>`) under `--features candle` / `--features cuda`.
+#[cfg(feature = "candle")]
+pub type CudaBackend = burn::backend::Candle<f32, i64>;
+
+/// Candle/CUDA device type under `--features candle` / `--features cuda`.
+#[cfg(feature = "candle")]
+pub type CudaDevice = burn::backend::candle::CandleDevice;
+
+/// Return CUDA device 0 (`CandleDevice::Cuda(0)`) under `--features cuda`, or `Cpu` under `--features candle` alone.
+#[cfg(feature = "candle")]
+#[must_use]
+pub fn default_cuda_device() -> CudaDevice {
+    #[cfg(feature = "cuda")]
+    {
+        CudaDevice::Cuda(0)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        CudaDevice::Cpu
+    }
+}
+
+/// Autodiff-wrapped Candle/CUDA backend (`Autodiff<CudaBackend>`) under `--features candle,autodiff`.
+#[cfg(all(feature = "candle", feature = "autodiff"))]
+pub type CudaAutodiffBackend = burn::backend::Autodiff<CudaBackend>;
+
 /// Optional GPU backend (`Wgpu` — Vulkan/Metal/WebGPU) enabled via `--features gpu` (`P55`).
 #[cfg(feature = "gpu")]
 pub type GpuBackend = burn::backend::Wgpu;
