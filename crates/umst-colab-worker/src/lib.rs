@@ -52,9 +52,9 @@ pub enum WorkerJobKind {
 /// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TournamentJobSpec {
-    /// Calculus family tag (`0..=6`).
+    /// Calculus family tag (`0..=9`).
     pub family_id: u8,
-    /// Relationship shape tag (`0..=7`).
+    /// Relationship shape tag (`0..=11`).
     pub shape_id: u8,
     /// `true` iff this shard is one of the `16` planted-noise falsification controls.
     pub is_planted_noise: bool,
@@ -99,9 +99,9 @@ impl TournamentJobSpec {
 /// Wire-serializable deterministic pure-`Q20` outcome for [`WorkerJobKind::TournamentEval`] (`P69`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TournamentJobOutcome {
-    /// Evaluated calculus family tag (`0..=6`).
+    /// Evaluated calculus family tag (`0..=9`).
     pub family_id: u8,
-    /// Evaluated relationship shape tag (`0..=7`).
+    /// Evaluated relationship shape tag (`0..=11`).
     pub shape_id: u8,
     /// Whether this shard was a planted-noise falsification control.
     pub is_planted_noise: bool,

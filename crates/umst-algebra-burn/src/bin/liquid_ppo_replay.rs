@@ -6,9 +6,9 @@ use std::process::ExitCode;
 
 use umst_algebra_burn::burn::tensor::{backend::Backend, Data, Shape, Tensor};
 use umst_algebra_burn::{
-    active_backend_name, cross_realm_adjacency_3x3, evaluate_24d_pareto_trajectory,
-    evaluate_tournament_shard, extract_pareto_frontier_q20, generate_planted_noise_series_q20,
-    CachedOdeTrajectory, CalculusFamily, CrossRealmEpisode, DefaultBackend, LiquidPpoPolicy,
+    active_backend_name, canonical_param_count, cross_realm_adjacency_3x3,
+    evaluate_24d_pareto_trajectory, evaluate_tournament_shard, extract_pareto_frontier_q20,
+    generate_planted_noise_series_q20, CachedOdeTrajectory, CalculusFamily, CrossRealmEpisode, DefaultBackend, LiquidPpoPolicy,
     LiquidPpoRefusal, LiquidPpoUpdateReceipt, ParetoDominance, ParetoEvalOutcomeQ20,
     ParetoFrontierReport, ParetoMetricRefusal, RealmKind, RelationshipShape, SecondLawCbfState,
     SimplexParetoWeightsQ20, TournamentEvalOutcome, TournamentEvalRefusal, TournamentEvalSpec,
@@ -75,13 +75,17 @@ fn run_replay() -> Result<LiquidPpoUpdateReceipt, LiquidPpoRefusal> {
     let _dom: ParetoDominance = metric.compare_dominance(&metric);
     let _frontier: Result<ParetoFrontierReport, ParetoMetricRefusal> =
         extract_pareto_frontier_q20(&[metric], &cbf);
-    let _fam = CalculusFamily::from_id(1);
-    let _shp = RelationshipShape::from_id(0);
+    let fam = CalculusFamily::from_id(7);
+    let shp = RelationshipShape::from_id(11);
+    let k_param = match (fam, shp) {
+        (Ok(f), Ok(s)) => canonical_param_count(f, s),
+        _ => 2,
+    };
     let tour_spec = TournamentEvalSpec {
-        family_id: 1,
-        shape_id: 0,
+        family_id: 7,
+        shape_id: 11,
         is_planted_noise: true,
-        param_count: 2,
+        param_count: k_param,
         series_q20: generate_planted_noise_series_q20(1, 20),
         adjacency_n: 3,
         adjacency_edges: vec![[0, 1], [1, 2], [0, 2]],
