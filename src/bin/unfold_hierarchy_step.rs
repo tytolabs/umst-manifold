@@ -69,6 +69,9 @@ use umst_manifold::solve::lens_bayes::{
     atlas_lens_roundtrip, AtlasBayesLens, AtlasSolveLens, AtlasSolveView, BayesianPosterior,
     LensBayesRefusal,
 };
+use umst_manifold::solve::msdf_cover::{
+    BoxCellBounds, CoupledRefinement, MsdfAtlasCoverBridge, MsdfNode,
+};
 use umst_manifold::solve::marking_policy::{
     hysteresis_decision, independent_set_rounds, select_by, MarkingCandidate, MarkingOutcomeRow,
     MarkingPolicy, MarkingRefusal,
@@ -356,7 +359,7 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
 
     let (rt_flux, rt_energy) =
         atlas_lens_roundtrip(section.clone()).map_err(UnfoldHierarchyRefusal::Atlas)?;
-    let mut atlas = Atlas::new(section).map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let mut atlas = Atlas::new(section.clone()).map_err(UnfoldHierarchyRefusal::Atlas)?;
     let refined = Atlas::refine(
         &atlas,
         req.target_cell_id,
@@ -365,6 +368,40 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
         req.interior_seam,
     )
     .map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let msdf_h0 = umst_math::exact::Rational::new(1, 1)
+        .map_err(|_| UnfoldHierarchyRefusal::Atlas(AtlasRefusal::EmptyCover))?;
+    let msdf_nodes: Vec<MsdfNode> = section
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| {
+            MsdfNode::from_box_cell(
+                idx as u64,
+                c.cell_id,
+                c.level,
+                msdf_h0,
+                BoxCellBounds {
+                    center: [0.0, 0.0, 0.0],
+                    half_extents: [1.0, 1.0, 1.0],
+                },
+                req.coarse_val,
+                c.cell_id == req.target_cell_id,
+            )
+        })
+        .collect();
+    let msdf_bridge =
+        MsdfAtlasCoverBridge::new(section.clone(), msdf_nodes).map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let msdf_refined: CoupledRefinement<u32> = msdf_bridge
+        .refine_coupled(
+            req.target_cell_id,
+            req.refine_child_a,
+            req.refine_child_b,
+            req.interior_seam,
+            req.fine_val,
+        )
+        .map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let msdf_defect = msdf_refined.lowering_defect;
+    let msdf_seam_count = msdf_refined.bridge.seam_contact_count();
     let coarsened = Atlas::coarsen(
         &refined,
         req.refine_child_a,
@@ -829,7 +866,7 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
         audit_kernel_census(&["fluid_flow"]).map_err(UnfoldHierarchyRefusal::KernelCensus)?;
 
     Ok(format!(
-        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?} sheaf={sheaf_diss} col={proc_col:?}/{:?}/{first_deg:?} cfd={flow_regime:?}:{:.6}/{:.6}/{drag_re:.3}:{drag_cd:.3}:{drag_f:.3} lcomp={}:{audited}:{first_disp:?}",
+        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} msdf_defect={msdf_defect:.6} msdf_seam={msdf_seam_count} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?} sheaf={sheaf_diss} col={proc_col:?}/{:?}/{first_deg:?} cfd={flow_regime:?}:{:.6}/{:.6}/{drag_re:.3}:{drag_cd:.3}:{drag_f:.3} lcomp={}:{audited}:{first_disp:?}",
         rounds.len(),
         defect.projection_defect,
         merged.consensus_state,

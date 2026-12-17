@@ -24,6 +24,7 @@ pub mod landscape_composite;
 pub mod lens_bayes;
 pub mod manifold_state;
 pub mod marking_policy;
+pub mod msdf_cover;
 pub mod package_energy_meter;
 pub mod receding;
 pub mod scalar_residual_unfold;
