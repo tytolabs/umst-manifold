@@ -2003,3 +2003,90 @@ fn p81a_voxel_topology_optim_simp_pcg_se3_and_falsification() {
     // Planted negative-modulus SecondLaw falsification refused.
     assert!(!o2.strain_energy_positive && !o2.cbf_safe);
 }
+
+#[test]
+fn p82b_voxel_3dof_lame_elasticity_gpu_oc_and_self_adjoint_sensitivity() {
+    use umst_colab_worker::{
+        evaluate_voxel_topology_optim_batch, VoxelTopologyOptimBatchSpec,
+        VoxelTopologyOptimCandidateSpec,
+    };
+
+    let q = 1_048_576.0_f64;
+    let c_soft = VoxelTopologyOptimCandidateSpec {
+        candidate_hash_u64: 0x82B0_0001,
+        volume_fraction_q20: (0.40 * q) as i64,
+        simp_penalty_p_q20: (3.0 * q) as i64,
+        filter_radius_vox_q20: (1.5 * q) as i64,
+        youngs_modulus_gpa_q20: (60.0 * q) as i64,
+        target_modal_hz_q20: (220.0 * q) as i64,
+        load_weight_normal_q20: (0.50 * q) as i64,
+        load_weight_torsion_q20: (0.30 * q) as i64,
+        load_weight_peel_q20: (0.20 * q) as i64,
+        is_negative_modulus_falsification: false,
+        fto_exclusion_flags: 0,
+    };
+    let c_stiff = VoxelTopologyOptimCandidateSpec {
+        candidate_hash_u64: 0x82B0_0002,
+        volume_fraction_q20: (0.60 * q) as i64,
+        simp_penalty_p_q20: (3.0 * q) as i64,
+        filter_radius_vox_q20: (1.5 * q) as i64,
+        youngs_modulus_gpa_q20: (120.0 * q) as i64,
+        target_modal_hz_q20: (220.0 * q) as i64,
+        load_weight_normal_q20: (0.50 * q) as i64,
+        load_weight_torsion_q20: (0.30 * q) as i64,
+        load_weight_peel_q20: (0.20 * q) as i64,
+        is_negative_modulus_falsification: false,
+        fto_exclusion_flags: 0,
+    };
+    let c_falsify = VoxelTopologyOptimCandidateSpec {
+        candidate_hash_u64: 0x82B0_0003,
+        is_negative_modulus_falsification: true,
+        ..c_soft.clone()
+    };
+
+    let spec = VoxelTopologyOptimBatchSpec {
+        grid_nx: 8,
+        grid_ny: 8,
+        grid_nz: 4,
+        pcg_iters: 20,
+        optim_iters: 12,
+        candidates: vec![c_soft, c_stiff, c_falsify],
+    };
+
+    let out = evaluate_voxel_topology_optim_batch(&spec).expect("p82b 3-DOF Lamé elasticity");
+    assert_eq!(out.evaluated_count, 3);
+    assert_eq!(out.cbf_safe_count, 2);
+    assert_eq!(out.compliance_reduced_count, 2);
+    assert!(out.adjoint_loss_decreased);
+    assert!(out.adjoint_grad_norm_micro > 0);
+
+    let o0 = &out.candidates[0];
+    let o1 = &out.candidates[1];
+    let o2 = &out.candidates[2];
+
+    // Higher stiffness + higher volume fraction must yield strictly lower 3-DOF compliance.
+    assert!(
+        o1.final_compliance_q20 < o0.final_compliance_q20,
+        "stiffer specimen must have lower 3-DOF compliance: stiff={}, soft={}",
+        o1.final_compliance_q20,
+        o0.final_compliance_q20
+    );
+    // On-GPU OC bisection enforces exact volume fractions within 2%.
+    let vf0_err = ((o0.volume_fraction_actual_q20 as f64) / q - 0.40).abs();
+    let vf1_err = ((o1.volume_fraction_actual_q20 as f64) / q - 0.60).abs();
+    assert!(vf0_err <= 0.02, "GPU OC volume_fraction drift (0.40): {vf0_err}");
+    assert!(vf1_err <= 0.02, "GPU OC volume_fraction drift (0.60): {vf1_err}");
+    // True self-adjoint sensitivity signs: dC/dV_f < 0 (more mass reduces compliance), dC/dp > 0.
+    assert!(
+        o0.grad_volume_frac_q20 < 0,
+        "self-adjoint dC/dV_f must be negative: {}",
+        o0.grad_volume_frac_q20
+    );
+    assert!(
+        o0.grad_penalty_q20 > 0,
+        "self-adjoint dC/dp must be positive: {}",
+        o0.grad_penalty_q20
+    );
+    assert!(o0.adjoint_final_loss_micro < o0.adjoint_initial_loss_micro);
+    assert!(!o2.strain_energy_positive && !o2.cbf_safe);
+}
