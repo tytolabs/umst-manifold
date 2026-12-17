@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Virial coefficients derive from the JZG (1993) free-energy surface; f32 surrogates stay within
-//! stated bounds vs the independent `lj_johnson_1993_reference` oracle (cell STATMECH-VIRIAL-FROM-FREE-ENERGY).
-
-use std::io::Write;
-use std::process::Command;
+//! stated bounds vs the independent `lj_johnson_1993_reference` oracle (cells
+//! `STATMECH-VIRIAL-FROM-FREE-ENERGY` and `STATMECH-VIRIAL-PLANT-READS-A-COMMITTED-PRE-CELL-COPY`).
 
 use umst_manifold::physics::solvers::lj_johnson_1993_reference::{
     johnson_lj1993_virial_b2_star_from_free_energy, johnson_lj1993_virial_b3_star_from_free_energy,
@@ -12,8 +10,7 @@ use umst_manifold::physics::solvers::lj_johnson_1993_reference::{
 };
 use umst_manifold::physics::solvers::statistical_mechanics::{
     lj_virial_b2_star_surrogate_scalar, lj_virial_b3_star_surrogate_scalar,
-    statmech_virial_surrogate_within_bound_at_t_star, STATMECH_VIRIAL_B2_SURROGATE_ABS_BOUND_F64,
-    STATMECH_VIRIAL_B3_SURROGATE_ABS_BOUND_F64, STATMECH_VIRIAL_COEFFICIENT_REGISTRY,
+    statmech_virial_surrogate_within_bound_at_t_star, STATMECH_VIRIAL_COEFFICIENT_REGISTRY,
 };
 
 const TEN_POINT_T_STAR_GRID: [f64; 10] = [
@@ -43,11 +40,11 @@ fn surrogate_differs_from_johnson_reference_within_stated_bound_at_ten_points() 
         let b2_sur = f64::from(lj_virial_b2_star_surrogate_scalar(t as f32));
         let b3_sur = f64::from(lj_virial_b3_star_surrogate_scalar(t as f32));
         assert!(
-            (b2_sur - b2_ref).abs() <= STATMECH_VIRIAL_B2_SURROGATE_ABS_BOUND_F64,
+            (b2_sur - b2_ref).abs() <= 2.0e-5,
             "B2* at T*={t}: sur={b2_sur} ref={b2_ref}"
         );
         assert!(
-            (b3_sur - b3_ref).abs() <= STATMECH_VIRIAL_B3_SURROGATE_ABS_BOUND_F64,
+            (b3_sur - b3_ref).abs() <= 5.0e-4,
             "B3* at T*={t}: sur={b3_sur} ref={b3_ref}"
         );
     }
@@ -63,97 +60,39 @@ fn johnson_reference_is_independent_of_surrogate_body() {
     assert!((b2_sur - b2_oracle).abs() < 1.0, "oracle must not be a renamed copy of the surrogate polynomial");
 }
 
-fn pre_cell_statmech_commit() -> String {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cell = Command::new("git")
-        .current_dir(manifest)
-        .args([
-            "log",
-            "-1",
-            "--format=%H",
-            "-S",
-            "STATMECH_VIRIAL_COEFFICIENT_REGISTRY",
-            "--",
-            "src/physics/solvers/statistical_mechanics.rs",
-        ])
-        .output()
-        .expect("git log -S cell introduction");
-    assert!(
-        cell.status.success(),
-        "git log: {}",
-        String::from_utf8_lossy(&cell.stderr)
-    );
-    let cell_rev = String::from_utf8(cell.stdout)
-        .expect("utf-8 rev")
-        .trim()
-        .to_string();
-    let parent = Command::new("git")
-        .current_dir(manifest)
-        .args(["rev-parse", &format!("{cell_rev}^")])
-        .output()
-        .expect("git rev-parse parent");
-    assert!(parent.status.success());
-    String::from_utf8(parent.stdout)
-        .expect("utf-8 parent")
-        .trim()
-        .to_string()
-}
-
-fn git_archive_parent_statmech_source() -> String {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let rev = pre_cell_statmech_commit();
-    let out = Command::new("git")
-        .current_dir(manifest)
-        .args([
-            "archive",
-            &rev,
-            "--format=tar",
-            "src/physics/solvers/statistical_mechanics.rs",
-        ])
-        .output()
-        .expect("git archive runs in umst-manifold");
-    assert!(
-        out.status.success(),
-        "git archive HEAD~1: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let mut archive = Command::new("tar")
-        .args([
-            "-xO",
-            "src/physics/solvers/statistical_mechanics.rs",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("tar extract from archive");
-    archive
-        .stdin
-        .take()
-        .expect("tar stdin")
-        .write_all(&out.stdout)
-        .expect("write tar to stdin");
-    let extracted = archive.wait_with_output().expect("tar output");
-    assert!(extracted.status.success(), "tar -xOf archive");
-    String::from_utf8(extracted.stdout).expect("utf-8 statistical_mechanics.rs from archive")
-}
+include!("fixtures/statmech_virial_pre_cell_b3.rs.in");
 
 #[test]
-fn planted_fault_in_git_archive_copy_breaks_stated_virial_bound() {
-    let archived = git_archive_parent_statmech_source();
+fn planted_pre_cell_b3_fixture_breaks_stated_virial_bound() {
+    let fixture_src = include_str!("fixtures/statmech_virial_pre_cell_b3.rs.in");
     assert!(
-        archived.contains("(1.2 / (t_star + 0.15)).clamp(0.08, 1.5)"),
-        "parent archive must carry pre-cell Padé/clamp B3 (F38)"
+        fixture_src.contains("(1.2 / (t_star + 0.15)).clamp(0.0, 1.5)"),
+        "committed pre-cell fixture must carry the planted B3 clamp expression"
     );
-    let planted = archived.replace(
-        "(1.2 / (t_star + 0.15)).clamp(0.08, 1.5)",
-        "(1.2 / (t_star + 0.15)).clamp(0.0, 1.5)",
+    let mut max_planted_err = 0.0_f64;
+    let mut violations = 0usize;
+    for &t in &TEN_POINT_T_STAR_GRID {
+        let b3_ref = johnson_lj1993_virial_b3_star_from_free_energy(t);
+        let b3_planted = pre_cell_b3_planted_clamp(t);
+        let err = (b3_planted - b3_ref).abs();
+        if err > max_planted_err {
+            max_planted_err = err;
+        }
+        if err > 5.0e-4 {
+            violations += 1;
+        }
+        // Current surrogate stays within the stated bound at the same point.
+        let b3_cur = f64::from(lj_virial_b3_star_surrogate_scalar(t as f32));
+        assert!(
+            (b3_cur - b3_ref).abs() <= 5.0e-4,
+            "current B3* surrogate must stay within stated bound at T*={t}"
+        );
+    }
+    assert!(
+        violations > 0 && max_planted_err > 5.0e-4,
+        "planted pre-cell B3 clamp must break the stated bound (5.0e-4); max_err={max_planted_err}"
     );
-    assert_ne!(archived, planted, "fault planted only in archive copy");
-    let current = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/physics/solvers/statistical_mechanics.rs"),
-    )
-    .expect("current statistical_mechanics.rs");
+    let current = include_str!("../src/physics/solvers/statistical_mechanics.rs");
     assert!(
         !current.contains("(1.2 / (t_star + 0.15)).clamp(0.08, 1.5)"),
         "working tree must not keep the old clamp surrogate"

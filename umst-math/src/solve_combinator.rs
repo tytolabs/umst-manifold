@@ -895,10 +895,10 @@ mod tests {
 
     #[test]
     fn landauer_step_strictly_decreases_budget() {
-        let t = nn(293.15);
+        let t = nn(crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K);
         let bits = nn(1.0);
         let cost = landauer_step_joules(t, bits).expect("cost");
-        let budget = EnergyBudget::from_joules_at(1e-18, 293.15).expect("budget");
+        let budget = EnergyBudget::from_joules_at(1e-18, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("budget");
         let before = budget.remaining_joules();
         let after = budget
             .try_debit(cost.ucrs_ledger_joules().expect("cost").into_inner())
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn unfold_converges_with_problem_derived_tolerance() {
         let tolerance = ProblemTolerance::from_problem(4.0, 1e-3).expect("tol");
-        let budget = EnergyBudget::from_joules_at(1e-12, 293.15).expect("B");
+        let budget = EnergyBudget::from_joules_at(1e-12, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         let out = unfold(
             1.0_f64,
             abs_residual,
@@ -931,7 +931,7 @@ mod tests {
     #[test]
     fn unfold_stalls_when_lattice_exhausted() {
         let tolerance = ProblemTolerance::from_problem(2.0, 1e-6).expect("tol");
-        let budget = EnergyBudget::from_joules_at(1e-12, 293.15).expect("B");
+        let budget = EnergyBudget::from_joules_at(1e-12, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         let out = unfold(
             1.0_f64,
             abs_residual,
@@ -954,7 +954,7 @@ mod tests {
     #[test]
     fn unfold_budget_spent_when_landauer_floor_exceeds_remaining() {
         let tolerance = ProblemTolerance::from_problem(2.0, 1e-6).expect("tol");
-        let budget = EnergyBudget::from_joules_at(1e-40, 293.15).expect("tiny B");
+        let budget = EnergyBudget::from_joules_at(1e-40, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("tiny B");
         let out = unfold(
             1.0_f64,
             abs_residual,
@@ -980,7 +980,7 @@ mod tests {
     #[test]
     fn unfold_refuses_compiled_style_zero_bits() {
         let tolerance = ProblemTolerance::from_problem(2.0, 1e-3).expect("tol");
-        let budget = EnergyBudget::from_joules_at(1e-12, 293.15).expect("B");
+        let budget = EnergyBudget::from_joules_at(1e-12, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         let err =
             UnfoldStop::new(tolerance, budget, one_step_window(), 0.0).expect_err("zero bits");
         assert_eq!(err, CombinatorRefuse::NonPositiveBits);
@@ -989,13 +989,13 @@ mod tests {
     #[test]
     fn infinite_quantities_refused_as_non_finite() {
         let tolerance = ProblemTolerance::from_problem(2.0, 1e-3).expect("tol");
-        let budget = EnergyBudget::from_joules_at(1e-12, 293.15).expect("B");
+        let budget = EnergyBudget::from_joules_at(1e-12, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         assert_eq!(
             UnfoldStop::new(tolerance, budget, one_step_window(), f64::INFINITY),
             Err(CombinatorRefuse::NonFiniteQuantity)
         );
         assert_eq!(
-            EnergyBudget::from_joules_at(f64::INFINITY, 293.15),
+            EnergyBudget::from_joules_at(f64::INFINITY, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K),
             Err(CombinatorRefuse::NonFiniteQuantity)
         );
         assert_eq!(
@@ -1008,7 +1008,7 @@ mod tests {
     #[test]
     fn unfold_refuses_unmeasured_when_no_reader() {
         let tolerance = ProblemTolerance::from_problem(2.0, 1e-3).expect("tol");
-        let budget = EnergyBudget::from_joules_at(1e-12, 293.15).expect("B");
+        let budget = EnergyBudget::from_joules_at(1e-12, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         let err = unfold(
             1.0_f64,
             abs_residual,
@@ -1024,11 +1024,11 @@ mod tests {
     fn unfold_debits_measured_joules_not_landauer_times_bits() {
         let tolerance = ProblemTolerance::from_problem(2.0, 1e-3).expect("tol");
         let meter = FixedJouleMeter::from_joules(3.0).expect("3 J");
-        let floor = landauer_step_joules(nn(293.15), nn(1.0)).expect("floor");
+        let floor = landauer_step_joules(nn(crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K), nn(1.0)).expect("floor");
         assert!(floor.ucrs_ledger_joules().expect("finite").into_inner() < 1e-15);
         // One debit per measured step (Landauer is a floor check only). Identity stall needs
         // 5 rungs × 3 J = 15 J; budget 10 J allows 3 full debits (9 J) then BudgetSpent on the 4th.
-        let budget_tight = EnergyBudget::from_joules_at(10.0, 293.15).expect("B");
+        let budget_tight = EnergyBudget::from_joules_at(10.0, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         let out = unfold(
             1.0_f64,
             abs_residual,
@@ -1052,7 +1052,7 @@ mod tests {
             inner: meter,
             posts: &posts,
         };
-        let budget_stall = EnergyBudget::from_joules_at(16.0, 293.15).expect("B stall");
+        let budget_stall = EnergyBudget::from_joules_at(16.0, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B stall");
         let out = unfold(
             1.0_f64,
             abs_residual,
@@ -1076,7 +1076,7 @@ mod tests {
     #[test]
     fn unfold_refuses_measured_below_landauer_floor() {
         let tolerance = ProblemTolerance::from_problem(2.0, 1e-3).expect("tol");
-        let budget = EnergyBudget::from_joules_at(1e-12, 293.15).expect("B");
+        let budget = EnergyBudget::from_joules_at(1e-12, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         let err = unfold(
             1.0_f64,
             abs_residual,
@@ -1111,7 +1111,7 @@ mod tests {
         // Pre: residuals [1.0, 1.3, 0.8, 0.4]; tolerance 0.5 so 0.4 converges; window 2 tolerates one bump.
         let tolerance = ProblemTolerance::from_problem(1.0, 0.5).expect("tol");
         assert!(tolerance.residual().into_inner() >= 0.4);
-        let budget = EnergyBudget::from_joules_at(1e-12, 293.15).expect("B");
+        let budget = EnergyBudget::from_joules_at(1e-12, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         let window = ProblemProgressWindow::from_krylov_restart(2).expect("restart 2");
         let out = unfold(
             0_usize,
@@ -1135,7 +1135,7 @@ mod tests {
     fn unfold_non_monotone_sequence_escalates_with_window_one() {
         // Pre: same sequence; window 1 escalates on the 1.3 bump (state still advances to index 1).
         let tolerance = ProblemTolerance::from_problem(1.0, 0.5).expect("tol");
-        let budget = EnergyBudget::from_joules_at(1e-12, 293.15).expect("B");
+        let budget = EnergyBudget::from_joules_at(1e-12, crate::constants::registry::REFERENCE_TEMPERATURE_293_15_K).expect("B");
         let window = one_step_window();
         let strategies = std::cell::Cell::new(StrategyRung::Jacobi);
         let out = unfold(

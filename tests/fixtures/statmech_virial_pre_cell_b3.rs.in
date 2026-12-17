@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Committed pre-cell B3* Padé/clamp surrogate (finding F38) for
+// `STATMECH-VIRIAL-PLANT-READS-A-COMMITTED-PRE-CELL-COPY`.
+//
+// Pre-cell expression before JZG (1993) free-energy derivation:
+// `(1.2 / (t_star + 0.15)).clamp(0.08, 1.5)`
+// Planted fault expression compiled and evaluated via `include!` against
+// `johnson_lj1993_virial_b3_star_from_free_energy`:
+// `(1.2 / (t_star + 0.15)).clamp(0.0, 1.5)`
+
+fn pre_cell_b3_planted_clamp(t_star: f64) -> f64 {
+    (1.2 / (t_star + 0.15)).clamp(0.0, 1.5)
+}

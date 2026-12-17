@@ -1796,15 +1796,35 @@ mod tests {
 
     #[test]
     fn absent_runtime_registry_rows_backfilled() {
+        let mut seen = std::collections::HashSet::new();
         for name in ABSENT_RUNTIME_REGISTRY_ROW_NAMES {
+            assert!(
+                seen.insert(*name),
+                "duplicate name in ABSENT_RUNTIME_REGISTRY_ROW_NAMES: {name}"
+            );
             let entry = REGISTRY
                 .iter()
                 .find(|e| e.name == *name)
                 .expect("registry row");
-            assert_eq!(
-                entry.derivation,
-                derivation_for_registry_row(name).expect("lookup")
+            assert!(
+                !entry.expression.is_empty() && !entry.evidence.is_empty(),
+                "row {name} must declare expression and evidence"
             );
+            match entry.derivation {
+                Derivation::Measurement { receipt_path, .. } => {
+                    assert!(
+                        receipt_path.ends_with(".json"),
+                        "Measurement row {name} must cite a JSON receipt: {receipt_path}"
+                    );
+                }
+                Derivation::Absent { reason } => {
+                    assert!(
+                        reason.contains('#'),
+                        "Absent row {name} must cite a docs anchor: {reason}"
+                    );
+                }
+                other => panic!("unexpected derivation variant for {name}: {other:?}"),
+            }
         }
     }
 

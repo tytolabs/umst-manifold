@@ -200,12 +200,12 @@ pub fn k2_tier1_landed() -> bool {
     k2_backfilled_count() == K2_REGISTRY_ROW_NAMES.len()
 }
 
-/// True when `src` contains a bare 293.15 K float literal (not 273.15 SI offset, not `293_15` stems).
+/// True when `src` contains a bare 293.15 K float literal anywhere in the file (production or test),
+/// excluding the 273.15 SI offset, `293_15` identifier stems, and comments.
 #[cfg(test)]
-pub(crate) fn bare_reference_kelvin_literal_line(src: &str) -> Option<&str> {
+pub(crate) fn bare_reference_kelvin_literal_in_full_source(src: &str) -> Option<&str> {
     let needle: String = ['2', '9', '3', '.', '1', '5'].into_iter().collect();
-    let production = src.split("#[cfg(test)]").next().unwrap_or(src);
-    for line in production.lines() {
+    for line in src.lines() {
         if line.trim_start().starts_with("//") {
             continue;
         }
@@ -218,6 +218,13 @@ pub(crate) fn bare_reference_kelvin_literal_line(src: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// True when `src` contains a bare 293.15 K float literal (not 273.15 SI offset, not `293_15` stems).
+#[cfg(test)]
+pub(crate) fn bare_reference_kelvin_literal_line(src: &str) -> Option<&str> {
+    let production = src.split("#[cfg(test)]").next().unwrap_or(src);
+    bare_reference_kelvin_literal_in_full_source(production)
 }
 
 #[cfg(test)]
@@ -289,6 +296,15 @@ mod tests {
             .find(|e| e.name == "reference_temperature_293_15_k")
             .expect("registry row");
         assert_eq!(entry.derivation, REFERENCE_TEMPERATURE_293_15_K_DERIVATION);
+    }
+
+    #[test]
+    fn solve_combinator_reads_reference_temperature_registry_row() {
+        assert!(
+            bare_reference_kelvin_literal_in_full_source(include_str!("../solve_combinator.rs"))
+                .is_none(),
+            "solve_combinator must read REFERENCE_TEMPERATURE_293_15_K instead of bare 293.15 literals"
+        );
     }
 
     #[test]
