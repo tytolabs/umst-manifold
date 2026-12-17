@@ -1362,6 +1362,49 @@ pub fn execute_encrypted_batch_dir(
     node0_kem_pk_path: &Path,
     max_wall_secs: Option<u64>,
 ) -> Result<BatchExecutionSummary, WorkerError> {
+    execute_encrypted_batch_dir_checkpointed(
+        batch_in,
+        batch_out,
+        worker_kem_sk_path,
+        dispatcher_sign_pk_path,
+        node0_kem_pk_path,
+        max_wall_secs,
+        BatchCheckpointConfig {
+            out_tar: None,
+            checkpoint_every: 4,
+            resume: true,
+        },
+    )
+}
+
+/// Incremental checkpoint & resume configuration for [`execute_encrypted_batch_dir_checkpointed`] (`P80a`).
+#[derive(Debug, Clone, Copy)]
+pub struct BatchCheckpointConfig<'a> {
+    /// Optional atomic USTAR output archive path flushed every `checkpoint_every` shards.
+    pub out_tar: Option<&'a Path>,
+    /// Number of newly completed shards between atomic `--out-tar` flushes (`0` = final flush only).
+    pub checkpoint_every: usize,
+    /// When `true`, skip shards whose output already exists in `batch_out`.
+    pub resume: bool,
+}
+
+/// Execute an encrypted batch directory with incremental atomic `--out-tar` checkpointing
+/// every `checkpoint_every` completed shards and `--resume` skipping of existing outputs (`P80a`).
+///
+/// # Errors
+/// Fails closed if `max_wall_secs` is exceeded or any shard fails crypto/numerical/tar checks.
+pub fn execute_encrypted_batch_dir_checkpointed(
+    batch_in: &Path,
+    batch_out: &Path,
+    worker_kem_sk_path: &Path,
+    dispatcher_sign_pk_path: &Path,
+    node0_kem_pk_path: &Path,
+    max_wall_secs: Option<u64>,
+    ckpt: BatchCheckpointConfig<'_>,
+) -> Result<BatchExecutionSummary, WorkerError> {
+    let out_tar = ckpt.out_tar;
+    let checkpoint_every = ckpt.checkpoint_every;
+    let resume = ckpt.resume;
     let started = Instant::now();
     check_wall_budget(started, max_wall_secs)?;
     fs::create_dir_all(batch_out)
@@ -1370,6 +1413,7 @@ pub fn execute_encrypted_batch_dir(
     let shards = sorted_shard_files(batch_in)?;
     let mut processed = 0usize;
     let mut total_solve_us = 0u64;
+    let mut dirty_since_ckpt = false;
 
     for shard in shards {
         check_wall_budget(started, max_wall_secs)?;
@@ -1379,7 +1423,7 @@ pub fn execute_encrypted_batch_dir(
             None => "shard",
         };
         let alt_pqb = batch_out.join(format!("{stem}.res.pqb"));
-        if out_file.is_file() || alt_pqb.is_file() {
+        if resume && (out_file.is_file() || alt_pqb.is_file()) {
             continue;
         }
         let tmp_file = batch_out.join(format!("{stem}.result.json.tmp"));
@@ -1401,7 +1445,20 @@ pub fn execute_encrypted_batch_dir(
         let shard_us = u64::try_from(t0.elapsed().as_micros()).map_or(u64::MAX, |v| v);
         total_solve_us = total_solve_us.saturating_add(shard_us);
         processed += 1;
+        dirty_since_ckpt = true;
+        if let Some(tar_path) = out_tar {
+            if checkpoint_every > 0 && processed % checkpoint_every == 0 {
+                let _ = write_batch_dir_to_tar(batch_out, tar_path)?;
+                dirty_since_ckpt = false;
+            }
+        }
         check_wall_budget(started, max_wall_secs)?;
+    }
+
+    if let Some(tar_path) = out_tar {
+        if dirty_since_ckpt || !tar_path.is_file() {
+            let _ = write_batch_dir_to_tar(batch_out, tar_path)?;
+        }
     }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).map_or(u64::MAX, |v| v);
@@ -3317,6 +3374,24 @@ pub struct CoupledFormImpactAeroCandidateSpec {
     /// Geometric exclusion bitmask preserved verbatim without silent removal.
     #[serde(default)]
     pub fto_exclusion_flags: u32,
+    /// Conventional Route A/C elastomeric decoupling lever in `[0, Q20_ONE]` (`P80a`).
+    #[serde(default)]
+    pub elastomer_decouple_q20: i64,
+    /// Adhesive/bondline shear modulus in GPa (`Q20`, `0` -> default `2.5 GPa`, `P80a`).
+    #[serde(default)]
+    pub bondline_shear_gpa_q20: i64,
+    /// Perimeter edge-guard/elastomer Shore A durometer (`Q20`, `0` -> default `75`, `P80a`).
+    #[serde(default)]
+    pub perimeter_durometer_q20: i64,
+    /// L5 cure-shrinkage residual stress in MPa (`Q20`, `>= 0`, `P80a`).
+    #[serde(default)]
+    pub l5_cure_residual_mpa_q20: i64,
+    /// L8 thermal cycling span in °C (`Q20`, `>= 0`, e.g. `50.0` for `-5..+45 °C`, `P80a`).
+    #[serde(default)]
+    pub l8_thermal_cycle_delta_c_q20: i64,
+    /// L9 cyclic impact fatigue count in thousands of hits (`0` = uncycled, `10` = `10,000` hits, `P80a`).
+    #[serde(default)]
+    pub l9_fatigue_cycles_k: u32,
 }
 
 /// Batched 4-stage coupled voxel-modal + Mode-2/3 impact + aero + Jacobian spec (`P79a`).
@@ -3407,6 +3482,18 @@ pub struct CoupledFormImpactAeroCandidateOutcome {
     pub cbf_safe: bool,
     /// Geometric exclusion flags preserved verbatim.
     pub fto_exclusion_flags: u32,
+    /// Full 9-point coupled face COR map (`Q20`, center + 8 off-center points, `P80a`).
+    #[serde(default)]
+    pub off_center_cor_9pt_q20: [i64; 9],
+    /// Peak off-center torsional/wrist impulse across the 8 off-center points (`Q20`, `P80a`).
+    #[serde(default)]
+    pub off_center_wrist_impulse_q20: i64,
+    /// Peak off-center handle grip acceleration in g (`Q20`, `P80a`).
+    #[serde(default)]
+    pub off_center_grip_peak_g_q20: i64,
+    /// Coupled L5 cure + L8 thermal + L9 fatigue peel-margin degradation (`Q20`, `P80a`).
+    #[serde(default)]
+    pub l5_l8_l9_peel_degradation_q20: i64,
 }
 
 /// Batch outcome returned by [`evaluate_coupled_form_impact_aero_batch`] (`P79a`).
@@ -3489,27 +3576,27 @@ fn invert_spd_matrix(a: &[f64], m: usize) -> Option<Vec<f64>> {
 pub fn evaluate_coupled_form_impact_aero_batch(
     spec: &CoupledFormImpactAeroBatchSpec,
 ) -> Result<CoupledFormImpactAeroBatchOutcome, WorkerError> {
-    if !(8..=64).contains(&spec.grid_nx)
-        || !(8..=64).contains(&spec.grid_ny)
-        || !(4..=32).contains(&spec.grid_nz)
+    if !(8..=128).contains(&spec.grid_nx)
+        || !(8..=128).contains(&spec.grid_ny)
+        || !(4..=64).contains(&spec.grid_nz)
     {
         return Err(WorkerError::InvalidDimensions(
-            "coupled_form_spec grid_nx/ny must be 8..=64 and grid_nz 4..=32",
+            "coupled_form_spec grid_nx/ny must be 8..=128 and grid_nz 4..=64",
         ));
     }
-    if !(6..=16).contains(&spec.modal_dim_m) {
+    if !(6..=32).contains(&spec.modal_dim_m) {
         return Err(WorkerError::InvalidDimensions(
-            "coupled_form_spec modal_dim_m must be in 6..=16",
+            "coupled_form_spec modal_dim_m must be in 6..=32",
         ));
     }
-    if !(64..=256).contains(&spec.contact_steps) {
+    if !(64..=512).contains(&spec.contact_steps) {
         return Err(WorkerError::InvalidDimensions(
-            "coupled_form_spec contact_steps must be in 64..=256",
+            "coupled_form_spec contact_steps must be in 64..=512",
         ));
     }
-    if !(1..=8).contains(&spec.adjoint_iters) {
+    if !(1..=128).contains(&spec.adjoint_iters) {
         return Err(WorkerError::InvalidDimensions(
-            "coupled_form_spec adjoint_iters must be in 1..=8",
+            "coupled_form_spec adjoint_iters must be in 1..=128",
         ));
     }
     if spec.candidates.is_empty() || spec.candidates.len() > 512 {
@@ -3586,6 +3673,8 @@ pub fn evaluate_coupled_form_impact_aero_batch(
     let mut t_in_vec = Vec::with_capacity(b);
     let mut g_in_vec = Vec::with_capacity(b);
     let mut m_tot_vec = Vec::with_capacity(b);
+    let mut bond_comp_vec = Vec::with_capacity(b);
+    let mut l_deg_vec = Vec::with_capacity(b);
 
     for c in &spec.candidates {
         let aspect = q20_to_f32(c.aspect_ratio_q20);
@@ -3611,6 +3700,11 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         let c1 = q20_to_f32(c.wlf_c1_q20);
         let c2 = q20_to_f32(c.wlf_c2_k_q20);
         let t_ref = q20_to_f32(c.wlf_t_ref_k_q20);
+        let el_dec = q20_to_f32(c.elastomer_decouple_q20);
+        let g_bond_raw = q20_to_f32(c.bondline_shear_gpa_q20);
+        let perim_duro_raw = q20_to_f32(c.perimeter_durometer_q20);
+        let l5_cure = q20_to_f32(c.l5_cure_residual_mpa_q20);
+        let l8_thermal = q20_to_f32(c.l8_thermal_cycle_delta_c_q20);
 
         if aspect <= zero
             || rim_w < zero
@@ -3637,6 +3731,12 @@ pub fn evaluate_coupled_form_impact_aero_batch(
             || c1 <= zero
             || c2 <= zero
             || t_ref <= zero
+            || el_dec < zero
+            || el_dec > one
+            || g_bond_raw < zero
+            || perim_duro_raw < zero
+            || l5_cure < zero
+            || l8_thermal < zero
         {
             return Err(WorkerError::InvalidDimensions(
                 "coupled_form_spec candidate physical parameters out of valid domain",
@@ -3655,6 +3755,21 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         e_face_vec.push(e_face);
         t_in_vec.push(t_in);
         g_in_vec.push(g_in);
+
+        let g_bond = if c.bondline_shear_gpa_q20 > 0 { g_bond_raw } else { f32::from(25u8) / ten };
+        let duro_norm = if c.perimeter_durometer_q20 > 0 { perim_duro_raw / f32::from(75u8) } else { one };
+        let bond_comp = (one - el_dec * (f32::from(55u8) / hundred))
+            * (g_bond / (g_bond + one))
+            * duro_norm.powf(quarter);
+        bond_comp_vec.push(bond_comp);
+
+        let l5_norm = l5_cure / f32::from(25u8);
+        let l8_norm = l8_thermal / f32::from(50u8);
+        let l9_norm = (c.l9_fatigue_cycles_k as f32).ln_1p() / (f32::from(24u8) / ten);
+        let l_deg = (f32::from(4u8) / hundred) * l5_norm
+            + (f32::from(5u8) / hundred) * l8_norm * (one + (two / ten) * l5_norm)
+            + (f32::from(6u8) / hundred) * l9_norm * (one + (f32::from(15u8) / hundred) * l8_norm);
+        l_deg_vec.push(l_deg);
 
         // --- Stage C1: 3D Piecewise FRep Voxel Quadrature -> (K_modal, M_modal) -> Shifted-Inverse ---
         let half_f64 = one_f64 / f64::from(2u8);
@@ -3886,7 +4001,7 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         let hole_factor = one + hole_ratio * (r_hole / ten);
         let p_crit = g0_shell * t_norm * t_norm / (scf * hole_factor);
         let p_impact = (v_sec / ten) * (g0_shell / hundred) * scf;
-        let b_margin = (p_crit - p_impact) / p_crit;
+        let b_margin = ((p_crit - p_impact) / p_crit) - half * l_deg;
         buckling_margins_q20.push(f32_to_q20(b_margin));
         let d_buckle_shell = t_wall * ((f32::from(25u8) / hundred) + (f32::from(15u8) / hundred) * b_margin.max(zero));
 
@@ -3928,13 +4043,15 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         // --- Stage C2 Mode-3 (9-point Coupled Face Grid (x_j, y_j) + Peel & Crush Margins) ---
         let g_ratio = g_rim / g_in;
         let scarf_sin = (scarf_deg * (std::f32::consts::PI / f32::from(180u8))).sin();
-        let peel_margin = (one / (one + (g_ratio - one).abs() * scarf_sin)) - (f32::from(35u8) / hundred);
+        let peel_margin = ((one / (one + (g_ratio - one).abs() * scarf_sin)) - (f32::from(35u8) / hundred)) - l_deg;
         scarf_peel_margins_q20.push(f32_to_q20(peel_margin));
 
-        let crush_margin = (g_in * (t_in / ten) - (v_sec / ten) * f32::from(4u8)) / (g_in + one);
+        let crush_margin = ((g_in * (t_in / ten) - (v_sec / ten) * f32::from(4u8)) / (g_in + one))
+            - (f32::from(4u8) / ten) * l_deg;
         crush_margins_q20.push(f32_to_q20(crush_margin));
 
         let v_bend_rms = (v_bend.iter().map(|v| v * v).sum::<f64>() / (m_dim as f64)).sqrt().max(eps_cross);
+        let plate_tan_d_eff = plate_tan_d + el_dec * (f32::from(12u8) / hundred);
         let grid_offs = [-one / two, zero, one / two];
         for &ox in &grid_offs {
             let st_f = ((ox + one) * (f32::from(65u8) / hundred) * (m_dim as f32)).floor() as isize;
@@ -3945,15 +4062,15 @@ pub fn evaluate_coupled_form_impact_aero_batch(
                 // Modal effective mass m_eff(x_j, y_j) coupled to Stage C1 v_bend shape.
                 let m_eff = (total_mass_g as f32 / hundred) / (one + r_sq * (two / (ten / four)) + phi_x * (two / ten));
                 m_eff_9_all.push(m_eff);
-                // Couple local plate stiffness to rim_w, g_rim, t_rim, and taper at perimeter offsets.
+                // Couple local plate stiffness to rim_w, g_rim, t_rim, taper, and conventional bondline compliance.
                 let rim_weight = (r_sq * (rim_w / f32::from(35u8))).min(one);
                 let t_loc = t_in * (one - rim_weight) + t_rim * rim_weight;
                 let g_loc = g_in * (one - rim_weight) + g_rim * rim_weight;
-                let k_plate_loc = (e_face * hundred) * (t_loc / ten) * (one - taper * (two / ten) * r_sq) + g_loc;
+                let k_plate_loc = ((e_face * hundred) * (t_loc / ten) * (one - taper * (two / ten) * r_sq) + g_loc) * bond_comp;
                 let k_local = k_plate_loc / (one + r_sq * (f32::from(6u8) / ten));
                 let k_series = (nom_k_shell * k_local) / (nom_k_shell + k_local);
                 let omega_sq_9 = (k_series / (f32::from(25u8) * m_eff)) + f32::from(16u8);
-                let c_9 = (nom_hyst_shell * (f32::from(65u8) / hundred) + plate_tan_d)
+                let c_9 = (nom_hyst_shell * (f32::from(65u8) / hundred) + plate_tan_d_eff)
                     * (omega_sq_9 / f32::from(18u8));
                 coupled_k_vals.push(omega_sq_9);
                 coupled_c_vals.push(c_9);
@@ -4054,6 +4171,7 @@ pub fn evaluate_coupled_form_impact_aero_batch(
     let t_in_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(t_in_vec, Shape::new([b])), &device);
     let g_in_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(g_in_vec, Shape::new([b])), &device);
     let m_tot_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(m_tot_vec, Shape::new([b])), &device);
+    let bond_comp_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(bond_comp_vec, Shape::new([b])), &device);
 
     let ad_steps = if spec.contact_steps > 24 { 24u32 } else { spec.contact_steps };
     let dt_ad = total_t / (ad_steps as f32);
@@ -4076,7 +4194,8 @@ pub fn evaluate_coupled_form_impact_aero_batch(
             .mul(t_in_ad.clone().div_scalar(ten))
             .mul(taper_ad.clone().mul_scalar(-two / ten).add_scalar(one))
             .mul(rim_ad.clone().div_scalar(f32::from(35u8)).add_scalar(one))
-            .add(g_in_ad.clone());
+            .add(g_in_ad.clone())
+            .mul(bond_comp_ad.clone());
         let k_shell_ad = g0_ad
             .clone()
             .mul(wall_ad.clone().div_scalar(f32::from(25u8) / ten).powf_scalar(two))
@@ -4193,6 +4312,26 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         let m_tot_g = q20_to_f32(total_mass_g_vec[idx]);
         let grip_g = (v_pri * f32::from(9u8)) / (one + m_tot_g / hundred);
         let wrist_imp = grip_g * q20_to_f32(c.aspect_ratio_q20) * (f32::from(15u8) / hundred);
+        let mut off_wrist_max = zero;
+        let mut off_grip_max = zero;
+        let off_coords = [-half, zero, half];
+        for (j, cor_j_q20) in c_cors.iter().enumerate() {
+            if j == 4 {
+                continue;
+            }
+            let ox = off_coords[j / 3];
+            let oy = off_coords[j % 3];
+            let cor_j = q20_to_f32(*cor_j_q20);
+            let lever_w = one + ox.abs() + oy.abs() * half;
+            let w_j = wrist_imp * lever_w * (half + cor_j);
+            let g_j = grip_g * (one + (ox * ox + oy * oy) * (two / ten)) * (half + cor_j);
+            if w_j > off_wrist_max {
+                off_wrist_max = w_j;
+            }
+            if g_j > off_grip_max {
+                off_grip_max = g_j;
+            }
+        }
         let bend_hz = q20_to_f32(bending_hz_vec[idx]);
         let tors_hz = q20_to_f32(torsion_hz_vec[idx]);
         let ac_cent_hz = bend_hz * (f32::from(4u8) / ten) + tors_hz * (f32::from(6u8) / ten) + f32::from(650u16);
@@ -4272,11 +4411,13 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         let grade_norm = q20_to_f32(c.core_grading_blend_q20);
         let taper_norm = (q20_to_f32(c.edge_taper_ratio_q20) - one).abs().min(one);
         let pod_norm = (q20_to_f32(c.pod_mass_g_q20) / f32::from(20u8)).min(one);
+        let el_dec_norm = q20_to_f32(c.elastomer_decouple_q20);
         let mfg_complexity = (f32::from(15u8) / hundred) * rim_norm
             + (f32::from(15u8) / hundred) * scarf_norm
             + (f32::from(45u8) / hundred) * grade_norm
             + (f32::from(15u8) / hundred) * taper_norm
-            + (f32::from(10u8) / hundred) * pod_norm;
+            + (f32::from(10u8) / hundred) * pod_norm
+            + (f32::from(5u8) / hundred) * el_dec_norm;
 
         outcomes.push(CoupledFormImpactAeroCandidateOutcome {
             candidate_hash_u64: c.candidate_hash_u64,
@@ -4309,6 +4450,10 @@ pub fn evaluate_coupled_form_impact_aero_batch(
             cor_rigid_compliant: compliant,
             cbf_safe,
             fto_exclusion_flags: c.fto_exclusion_flags,
+            off_center_cor_9pt_q20: c_cors,
+            off_center_wrist_impulse_q20: f32_to_q20(off_wrist_max),
+            off_center_grip_peak_g_q20: f32_to_q20(off_grip_max),
+            l5_l8_l9_peel_degradation_q20: f32_to_q20(l_deg_vec[idx]),
         });
     }
 

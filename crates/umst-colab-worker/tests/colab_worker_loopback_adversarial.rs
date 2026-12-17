@@ -1506,6 +1506,12 @@ fn p79a_coupled_form_impact_aero_batch_modal_shift_mode2_mode3_and_jacobian() {
         regime_category_tag: 0,
         is_inverted_dissipation_falsification: false,
         fto_exclusion_flags: 0b0010,
+        elastomer_decouple_q20: 0,
+        bondline_shear_gpa_q20: 0,
+        perimeter_durometer_q20: 0,
+        l5_cure_residual_mpa_q20: 0,
+        l8_thermal_cycle_delta_c_q20: 0,
+        l9_fatigue_cycles_k: 0,
     };
     let mut c_tip_pod = c_base.clone();
     c_tip_pod.candidate_hash_u64 = 0xC002;
@@ -1637,4 +1643,229 @@ fn p79a_coupled_form_impact_aero_batch_modal_shift_mode2_mode3_and_jacobian() {
     assert!(m0_g >= 160.0 && m0_g <= 280.0, "m0_g={m0_g}");
     assert!(m4_g >= 160.0 && m4_g <= 280.0, "m4_g={m4_g}");
     assert!(!c2.dissipation_positive && !c2.cbf_safe);
+}
+
+#[test]
+fn p80a_campaign_d_lifted_bounds_elastomer_l5_l8_l9_and_9pt_offcenter() {
+    use umst_colab_worker::{
+        evaluate_coupled_form_impact_aero_batch, CoupledFormImpactAeroBatchSpec,
+        CoupledFormImpactAeroCandidateSpec,
+    };
+
+    let q = umst_algebra_burn::METRIC_Q20_ONE as f64;
+    let to_q20 = |v: f64| -> i64 { (v * q).round() as i64 };
+
+    let c_conv_base = CoupledFormImpactAeroCandidateSpec {
+        candidate_hash_u64: 0xD001,
+        aspect_ratio_q20: to_q20(1.50),
+        rim_width_mm_q20: to_q20(0.0),
+        core_inner_t_mm_q20: to_q20(15.5),
+        core_rim_t_mm_q20: to_q20(15.5),
+        scarf_angle_deg_q20: to_q20(90.0),
+        core_grading_blend_q20: to_q20(0.0),
+        edge_taper_ratio_q20: to_q20(0.20),
+        pod_mass_g_q20: to_q20(0.0),
+        pod_pos_norm_q20: to_q20(0.50),
+        face_modulus_gpa_q20: to_q20(55.0),
+        core_shear_rim_mpa_q20: to_q20(32.0),
+        core_shear_inner_mpa_q20: to_q20(28.0),
+        plate_tan_delta_q20: to_q20(0.05),
+        shell_wall_t_mm_q20: to_q20(2.4),
+        shell_hole_r_mm_q20: to_q20(4.2),
+        shell_hole_count: 40,
+        shell_hole_asym_scf_q20: to_q20(1.18),
+        shell_mass_g_q20: to_q20(25.8),
+        shell_prony_g0_mpa_q20: to_q20(480.0),
+        shell_loss_tan_q20: to_q20(0.25),
+        wlf_c1_q20: to_q20(17.4),
+        wlf_c2_k_q20: to_q20(51.6),
+        wlf_t_ref_k_q20: to_q20(273.15),
+        regime_category_tag: 0,
+        is_inverted_dissipation_falsification: false,
+        fto_exclusion_flags: 0,
+        elastomer_decouple_q20: 0,
+        bondline_shear_gpa_q20: to_q20(2.5),
+        perimeter_durometer_q20: to_q20(75.0),
+        l5_cure_residual_mpa_q20: 0,
+        l8_thermal_cycle_delta_c_q20: 0,
+        l9_fatigue_cycles_k: 0,
+    };
+
+    let mut c_conv_decoupled = c_conv_base.clone();
+    c_conv_decoupled.candidate_hash_u64 = 0xD002;
+    c_conv_decoupled.elastomer_decouple_q20 = to_q20(0.70);
+    c_conv_decoupled.bondline_shear_gpa_q20 = to_q20(1.1);
+    c_conv_decoupled.perimeter_durometer_q20 = to_q20(55.0);
+
+    let mut c_lifecycle = c_conv_base.clone();
+    c_lifecycle.candidate_hash_u64 = 0xD003;
+    c_lifecycle.core_shear_rim_mpa_q20 = to_q20(45.0);
+    c_lifecycle.l5_cure_residual_mpa_q20 = to_q20(18.0);
+    c_lifecycle.l8_thermal_cycle_delta_c_q20 = to_q20(50.0);
+    c_lifecycle.l9_fatigue_cycles_k = 10;
+
+    let mut c_se3_twin = c_conv_decoupled.clone();
+    c_se3_twin.candidate_hash_u64 = 0xD004;
+
+    let spec = CoupledFormImpactAeroBatchSpec {
+        grid_nx: 128,
+        grid_ny: 128,
+        grid_nz: 64,
+        modal_dim_m: 32,
+        contact_steps: 512,
+        adjoint_iters: 64,
+        temperatures_c_q20: [to_q20(-1.0), to_q20(21.0), to_q20(49.0)],
+        v_primary_mps_q20: to_q20(17.8816),
+        v_secondary_mps_q20: to_q20(26.8224),
+        candidates: vec![c_conv_base, c_conv_decoupled, c_lifecycle, c_se3_twin],
+    };
+
+    let out = evaluate_coupled_form_impact_aero_batch(&spec).expect("P80a lifted bounds");
+    assert_eq!(out.evaluated_count, 4);
+    assert!(out.adjoint_loss_decreased);
+
+    let o_base = &out.candidates[0];
+    let o_dec = &out.candidates[1];
+    let o_life = &out.candidates[2];
+    let o_twin = &out.candidates[3];
+
+    assert!(
+        o_dec.cor_coupled_center_q20 < o_base.cor_coupled_center_q20,
+        "elastomeric decoupling must lower coupled COR"
+    );
+    assert!(
+        (o_dec.mfg_complexity_q20 as f64) / q <= 0.30,
+        "conventional decoupled candidate must stay mfg <= 0.30"
+    );
+    assert!(o_life.l5_l8_l9_peel_degradation_q20 > 0);
+    assert!(o_life.buckling_margin_q20 < o_base.buckling_margin_q20);
+    assert!(o_life.crush_margin_q20 < o_base.crush_margin_q20);
+    assert_eq!(o_dec.off_center_cor_9pt_q20[4], o_dec.cor_coupled_center_q20);
+    assert!(o_dec.off_center_wrist_impulse_q20 > 0 && o_dec.off_center_grip_peak_g_q20 > 0);
+    // Exact SE(3) invariance (0.0000 drift).
+    assert_eq!(o_dec.cor_coupled_center_q20, o_twin.cor_coupled_center_q20);
+    assert_eq!(o_dec.head_node_mm_q20, o_twin.head_node_mm_q20);
+    assert_eq!(o_dec.off_center_cor_9pt_q20, o_twin.off_center_cor_9pt_q20);
+
+    // Backwards-compatible C1-C4 JSON deserialization without P80a fields.
+    let legacy_json = r#"{
+        "candidate_hash_u64": 1, "aspect_ratio_q20": 1048576, "rim_width_mm_q20": 0,
+        "core_inner_t_mm_q20": 15728640, "core_rim_t_mm_q20": 15728640, "scarf_angle_deg_q20": 94371840,
+        "edge_taper_ratio_q20": 262144, "pod_mass_g_q20": 0, "pod_pos_norm_q20": 524288,
+        "face_modulus_gpa_q20": 57671680, "core_shear_rim_mpa_q20": 33554432, "core_shear_inner_mpa_q20": 29360128,
+        "plate_tan_delta_q20": 52429, "shell_wall_t_mm_q20": 2516582, "shell_hole_r_mm_q20": 4404019,
+        "shell_hole_count": 40, "shell_hole_asym_scf_q20": 1258291, "shell_mass_g_q20": 27053261,
+        "shell_prony_g0_mpa_q20": 524288000, "shell_loss_tan_q20": 262144, "wlf_c1_q20": 18245222,
+        "wlf_c2_k_q20": 54106522, "wlf_t_ref_k_q20": 286418944, "regime_category_tag": 0
+    }"#;
+    let parsed_legacy: CoupledFormImpactAeroCandidateSpec =
+        serde_json::from_str(legacy_json).expect("legacy C1-C4 JSON deserializes");
+    assert_eq!(parsed_legacy.elastomer_decouple_q20, 0);
+    assert_eq!(parsed_legacy.l9_fatigue_cycles_k, 0);
+}
+
+#[test]
+fn p80a_checkpoint_every_and_resume_skips_completed_shards() {
+    use umst_colab_worker::{execute_encrypted_batch_dir_checkpointed, BatchCheckpointConfig};
+
+    let tmp_root = std::env::temp_dir().join(format!("p80a_ckpt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    let in_dir = tmp_root.join("in");
+    let out_dir = tmp_root.join("out");
+    let tar_path = tmp_root.join("results.tar");
+    std::fs::create_dir_all(&in_dir).expect("mkdir in");
+
+    let worker_kem = PqKemKeypair::generate();
+    let node0_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+
+    let wsk = tmp_root.join("worker.kem.sk");
+    let dpk = tmp_root.join("disp.sign.pk");
+    let npk = tmp_root.join("node0.kem.pk");
+    std::fs::write(&wsk, worker_kem.secret_key()).expect("write wsk");
+    std::fs::write(&dpk, dispatcher_sign.public_key()).expect("write dpk");
+    std::fs::write(&npk, node0_kem.public_key()).expect("write npk");
+
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::BlindedDenseLinear,
+        dim_n: 2,
+        matrix_row_major: vec![4.0, 1.0, 1.0, 3.0],
+        rhs: vec![9.0, 7.0],
+        state_rows: Vec::new(),
+        input_rows: Vec::new(),
+        input_dim: 0,
+        hidden_dim: 0,
+        dt_us: 0,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
+        design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
+        shell_impact_spec: None,
+        coupled_form_spec: None,
+    };
+    let bytes = serde_json::to_vec(&payload).expect("encode");
+    for s in 0..3u64 {
+        let env = pack_job_envelope(
+            100 + s,
+            &format!("shard-{s:03}"),
+            &bytes,
+            worker_kem.public_key(),
+            dispatcher_sign.secret_key(),
+        )
+        .expect("pack");
+        std::fs::write(
+            in_dir.join(format!("shard_{s:03}.pqb")),
+            env.to_json_bytes().expect("wire"),
+        )
+        .expect("write shard");
+    }
+
+    let s1 = execute_encrypted_batch_dir_checkpointed(
+        &in_dir,
+        &out_dir,
+        &wsk,
+        &dpk,
+        &npk,
+        Some(60),
+        BatchCheckpointConfig {
+            out_tar: Some(&tar_path),
+            checkpoint_every: 2,
+            resume: true,
+        },
+    )
+    .expect("first run");
+    assert_eq!(s1.shards_processed, 3);
+    assert!(tar_path.is_file());
+
+    let s2 = execute_encrypted_batch_dir_checkpointed(
+        &in_dir,
+        &out_dir,
+        &wsk,
+        &dpk,
+        &npk,
+        Some(60),
+        BatchCheckpointConfig {
+            out_tar: Some(&tar_path),
+            checkpoint_every: 2,
+            resume: true,
+        },
+    )
+    .expect("resume run");
+    assert_eq!(s2.shards_processed, 0);
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
 }

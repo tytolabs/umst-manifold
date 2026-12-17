@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use umst_colab_worker::{
-    execute_encrypted_batch_dir, execute_encrypted_job_bytes, execute_encrypted_job_files,
-    watch_encrypted_dir, write_batch_dir_to_tar, WorkerJobKind, WorkerJobPayload,
-    WorkerResultPayload,
+    execute_encrypted_batch_dir_checkpointed, execute_encrypted_job_bytes,
+    execute_encrypted_job_files, watch_encrypted_dir, BatchCheckpointConfig, WorkerJobKind,
+    WorkerJobPayload, WorkerResultPayload,
 };
 use umst_math::pq_job_bundle::{
     pack_job_envelope, verify_and_unpack_result, PqKemKeypair, PqResultEnvelope, PqSignKeypair,
@@ -121,6 +121,8 @@ fn main() -> ExitCode {
     let mut max_wall_secs: Option<u64> = None;
     let mut poll_ms: u64 = 100;
     let mut max_shards: Option<usize> = None;
+    let mut checkpoint_every: usize = 4;
+    let mut resume = true;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -195,6 +197,20 @@ fn main() -> ExitCode {
                 }
                 i += 2;
             }
+            "--checkpoint-every" if i + 1 < args.len() => {
+                match args[i + 1].parse::<usize>() {
+                    Ok(v) => checkpoint_every = v,
+                    Err(_) => {
+                        eprintln!("invalid --checkpoint-every value");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                i += 2;
+            }
+            "--resume" => {
+                resume = true;
+                i += 1;
+            }
             other => {
                 eprintln!("unknown argument: {other}");
                 return ExitCode::FAILURE;
@@ -211,28 +227,24 @@ fn main() -> ExitCode {
     };
 
     if let (Some(b_in), Some(b_out)) = (batch_in, batch_out) {
-        return match execute_encrypted_batch_dir(&b_in, &b_out, &w_sk, &d_pk, &n0_pk, max_wall_secs)
-        {
+        return match execute_encrypted_batch_dir_checkpointed(
+            &b_in,
+            &b_out,
+            &w_sk,
+            &d_pk,
+            &n0_pk,
+            max_wall_secs,
+            BatchCheckpointConfig {
+                out_tar: out_tar.as_deref(),
+                checkpoint_every,
+                resume,
+            },
+        ) {
             Ok(s) => {
-                if let Some(tar_path) = out_tar {
-                    match write_batch_dir_to_tar(&b_out, &tar_path) {
-                        Ok((tar_files, tar_bytes)) => {
-                            println!(
-                                "BATCH-OK\tshards={}\tsolve_us={}\telapsed_ms={}\ttar_files={}\ttar_bytes={}",
-                                s.shards_processed, s.total_solve_us, s.elapsed_ms, tar_files, tar_bytes
-                            );
-                        }
-                        Err(e) => {
-                            eprintln!("worker batch tar refused: {e}");
-                            return ExitCode::FAILURE;
-                        }
-                    }
-                } else {
-                    println!(
-                        "BATCH-OK\tshards={}\tsolve_us={}\telapsed_ms={}",
-                        s.shards_processed, s.total_solve_us, s.elapsed_ms
-                    );
-                }
+                println!(
+                    "BATCH-OK\tshards={}\tsolve_us={}\telapsed_ms={}",
+                    s.shards_processed, s.total_solve_us, s.elapsed_ms
+                );
                 ExitCode::SUCCESS
             }
             Err(e) => {
