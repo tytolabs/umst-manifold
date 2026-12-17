@@ -10,6 +10,7 @@ pub mod cbf_qp;
 pub mod constraint_loss;
 #[cfg(feature = "epistemic-ppo")]
 pub mod epistemic_mi;
+pub mod forecast;
 pub mod formal;
 #[cfg(feature = "design-implicit-field")]
 pub mod implicit_field;

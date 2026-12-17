@@ -13,6 +13,10 @@
 
 use std::net::TcpListener;
 
+use umst_manifold::ai::forecast::physics::{
+    forecast_clock_drift, forecast_ring_down, ClockDriftParams, CostedUnfoldConfig, ForecastPoint,
+    PhysicsForecastRefusal, PhysicsForecastTrajectory, RingDownParams,
+};
 use umst_manifold::gate::GateEvaluator;
 use umst_manifold::gate::http_manifest::GateHttpRuntime;
 use umst_manifold::gate_server_router::handle_connection;
@@ -153,7 +157,98 @@ pub fn startup_banner(addr: &str, catalog_id: &str) -> String {
     )
 }
 
+fn parse_forecast_arg(args: &[String], idx: usize, name: &str) -> Result<f64, String> {
+    let raw = args
+        .get(idx)
+        .ok_or_else(|| format!("missing argument {name}"))?;
+    raw.parse::<f64>()
+        .map_err(|e| format!("invalid float for {name}: {e}"))
+}
+
+fn run_forecast_physics_cli(args: &[String]) -> Result<(), String> {
+    if args.len() < 11 {
+        return Err(
+            "usage: gate_server --forecast-physics <ring-down|clock-drift> <horizon> <dt_s> <temp_k> <budget_j> <bits> <p1> <p2> <p3> <p4> [truth]"
+                .to_string(),
+        );
+    }
+    let kind = args[1].as_str();
+    let horizon_steps = args[2]
+        .parse::<usize>()
+        .map_err(|e| format!("invalid horizon_steps: {e}"))?;
+    let cfg = CostedUnfoldConfig {
+        horizon_steps,
+        dt_s: parse_forecast_arg(args, 3, "dt_s")?,
+        temperature_k: parse_forecast_arg(args, 4, "temp_k")?,
+        budget_j: parse_forecast_arg(args, 5, "budget_j")?,
+        bits_per_step: parse_forecast_arg(args, 6, "bits")?,
+    };
+    let p1 = parse_forecast_arg(args, 7, "p1")?;
+    let p2 = parse_forecast_arg(args, 8, "p2")?;
+    let p3 = parse_forecast_arg(args, 9, "p3")?;
+    let p4 = parse_forecast_arg(args, 10, "p4")?;
+
+    let traj_res: Result<PhysicsForecastTrajectory, PhysicsForecastRefusal> = match kind {
+        "ring-down" => forecast_ring_down(
+            &RingDownParams {
+                initial_amplitude: p1,
+                damping_rate_per_s: p2,
+                damping_uncertainty_per_s: p3,
+                amplitude_uncertainty: p4,
+            },
+            &cfg,
+        ),
+        "clock-drift" => forecast_clock_drift(
+            &ClockDriftParams {
+                initial_error_s: p1,
+                drift_ppb: p2,
+                drift_uncertainty_ppb: p3,
+                initial_error_uncertainty_s: p4,
+            },
+            &cfg,
+        ),
+        other => return Err(format!("unknown forecast kind `{other}`")),
+    };
+
+    let traj = traj_res.map_err(|r| r.to_string())?;
+    let truth_opt = match args.get(11) {
+        Some(raw) => Some(
+            raw.parse::<f64>()
+                .map_err(|e| format!("invalid truth: {e}"))?,
+        ),
+        None => None,
+    };
+    if let (Some(last), Some(truth)) = (traj.steps.last(), truth_opt) {
+        let pt: &ForecastPoint = last;
+        println!(
+            "steps={} debited={} energy_j={} last_contains_truth={}",
+            traj.steps.len(),
+            traj.steps_debited,
+            traj.total_energy_j,
+            pt.contains_truth(truth)
+        );
+    } else {
+        println!(
+            "steps={} debited={} energy_j={}",
+            traj.steps.len(),
+            traj.steps_debited,
+            traj.total_energy_j
+        );
+    }
+    Ok(())
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--forecast-physics") {
+        match run_forecast_physics_cli(&args[1..]) {
+            Ok(()) => std::process::exit(0),
+            Err(msg) => {
+                eprintln!("gate_server --forecast-physics: {msg}");
+                std::process::exit(2);
+            }
+        }
+    }
     let addr = resolve_bind_addr();
     let listener = TcpListener::bind(&addr).unwrap_or_else(|e| panic!("bind {addr}: {e}"));
     let runtime = default_gate_http_runtime();

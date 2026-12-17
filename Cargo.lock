@@ -2705,6 +2705,7 @@ version = "0.1.0"
 dependencies = [
  "umst-algebra",
  "umst-calibration",
+ "umst-model-core",
  "umst-property",
 ]
 
@@ -2736,6 +2737,7 @@ dependencies = [
  "umst-algebra",
  "umst-cartridge-api",
  "umst-dec",
+ "umst-model-core",
 ]
 
 [[package]]
