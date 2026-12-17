@@ -8,6 +8,7 @@
 pub mod adaptive_atlas_burn_blocks;
 pub mod adaptive_guaranteed_estimator_equilibrated;
 pub mod atlas;
+pub mod calibration_cert;
 pub mod calibration_fit;
 pub mod cap_migration;
 pub mod combinator_posture;
@@ -39,6 +40,10 @@ pub use adaptive_guaranteed_estimator_equilibrated::{
     FrictionalContactCertificate, PragerSyngeCertificate,
 };
 pub use atlas::{Atlas, AtlasRefusal, FaceLaw, MaterialState, Move, Section};
+pub use calibration_cert::{
+    barc_cert_to_json, emit_barc_cert_from_fit, CalibrationBarcCert, CalibrationCertMetadata,
+    CalibrationCertRefusal, CalibrationResidualSummary,
+};
 pub use calibration_fit::{calibrate, CalibrationModel, CalibrationRefuse};
 pub use distributed::{merge_consensus_unfold, DistributedParticipant, DistributedRefusal, MergedCertificate};
 pub use entropy_flux_step::{
