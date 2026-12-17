@@ -25,39 +25,84 @@ pub struct AbsentReason {
     pub message: String,
 }
 
-/// The four-state presence ADT (Q5)
+/// The five-state presence ADT (Q5 + `UNITPRESENCE-GENERIC-IN-MATH`):
+///
+/// Mapping between H-8 names and `umst-hal` constructors:
+/// - `here(u)` -> [`UnitPresence::Present`]
+/// - `here_no_permission()` -> [`UnitPresence::AbsentByConfig`]
+/// - `absent()` -> [`UnitPresence::AbsentByArch`]
+/// - `fault(reason)` -> [`UnitPresence::AbsentByFault`]
+/// - [`UnitPresence::Unchecked`] -> seen on the bus but not yet calibrated (actuation must reject)
 #[derive(Clone, Debug, PartialEq)]
 pub enum UnitPresence<U> {
-    /// Present: hardware unit *witness*
+    /// Present: hardware unit *witness* (calibrated and trusted for actuation).
     Present(U),
-    /// Not on this architecture
+    /// Seen on the host but not calibrated; actuation must refuse.
+    Unchecked(U),
+    /// Not on this architecture.
     AbsentByArch,
-    /// Policy / configuration excludes this lane (H-8 *stub* default for every kind)
+    /// Policy / configuration excludes this lane (H-8 *stub* default for every kind).
     AbsentByConfig,
-    /// Probing failed honestly
+    /// Probing failed honestly.
     AbsentByFault(AbsentReason),
 }
 
 impl<U> UnitPresence<U> {
+    /// Construct a calibrated present unit (`Here = Present`).
+    #[must_use]
+    pub const fn here(u: U) -> Self {
+        Self::Present(u)
+    }
+
+    /// Construct a policy/permission-excluded unit (`HereNoPermission = AbsentByConfig`).
+    #[must_use]
+    pub const fn here_no_permission() -> Self {
+        Self::AbsentByConfig
+    }
+
+    /// Construct a physically absent unit (`Absent = AbsentByArch`).
+    #[must_use]
+    pub const fn absent() -> Self {
+        Self::AbsentByArch
+    }
+
+    /// Construct a faulted probe (`Fault = AbsentByFault`).
+    #[must_use]
+    pub const fn fault(reason: AbsentReason) -> Self {
+        Self::AbsentByFault(reason)
+    }
+
+    /// `true` iff this unit is calibrated and present (`Present`); `Unchecked` and all absences
+    /// return `false` so actuation refuses uncalibrated or absent hardware.
+    #[must_use]
+    pub const fn is_trusted_for_actuation(&self) -> bool {
+        matches!(self, Self::Present(_))
+    }
+
     /// Stable string for operator logs (H-9 `tracing::info!`); not a `REGISTRY` token.
     #[must_use]
     pub fn short_label(&self) -> &'static str {
+        if self.is_trusted_for_actuation() {
+            return "Present";
+        }
         match self {
             Self::Present(_) => "Present",
+            Self::Unchecked(_) => "Unchecked",
             Self::AbsentByArch => "AbsentByArch",
             Self::AbsentByConfig => "AbsentByConfig",
             Self::AbsentByFault(_) => "AbsentByFault",
         }
     }
 
-    /// Map `Present` through `f`; preserve absence ** functorially ** on the four cases.
+    /// Map `Present` and `Unchecked` through `f`; preserve absence functorially on the remaining cases.
     #[must_use]
     pub fn map<V, F: FnOnce(U) -> V>(self, f: F) -> UnitPresence<V> {
         match self {
-            Self::Present(u) => UnitPresence::Present(f(u)),
-            Self::AbsentByArch => UnitPresence::AbsentByArch,
-            Self::AbsentByConfig => UnitPresence::AbsentByConfig,
-            Self::AbsentByFault(r) => UnitPresence::AbsentByFault(r),
+            Self::Present(u) => UnitPresence::here(f(u)),
+            Self::Unchecked(u) => UnitPresence::Unchecked(f(u)),
+            Self::AbsentByArch => UnitPresence::absent(),
+            Self::AbsentByConfig => UnitPresence::here_no_permission(),
+            Self::AbsentByFault(r) => UnitPresence::fault(r),
         }
     }
 }

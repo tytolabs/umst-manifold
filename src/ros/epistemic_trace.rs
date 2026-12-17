@@ -14,7 +14,6 @@
 //! Lean `NumericTraceApproxConsistent` (needs rollout ground truth `(π, ρ₀)`),
 //! fleet physics GREEN, `PRODUCTION_WIRED`, `MASTER`, or OP-5.
 
-use std::f64::consts::LN_2;
 
 /// W29 deepen cell — epistemic emitted-trace honest fence bundle.
 pub const W29_EPISTEMIC_TRACE_DEEPEN_CELL: &str = "W29-096-EPISTEMIC_TRACE";

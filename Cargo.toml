@@ -574,6 +574,11 @@ path = "tests/section_query_impl.rs"
 required-features = ["design-query"]
 
 [[test]]
+name = "epistemic_step_refuses_outside_the_cap"
+path = "tests/epistemic_step_refuses_outside_the_cap.rs"
+required-features = ["epistemic-ppo", "ros2-contract"]
+
+[[test]]
 name = "implicit_field_scaffold"
 path = "tests/implicit_field_scaffold.rs"
 required-features = ["design-implicit-field"]

@@ -6,6 +6,7 @@
  */
 //! RAPL `energy_uj` parse (no writes). NED: never fabricate; `None` if Denied or parse fail.
 
+#[cfg(feature = "linux-hal-sysfs")]
 use std::path::Path;
 
 /// Parse microjoules from sysfs counter text.

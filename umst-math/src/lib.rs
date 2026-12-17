@@ -12,6 +12,7 @@
 
 #![cfg_attr(feature = "simd", feature(portable_simd))]
 #![forbid(unsafe_code)]
+#![deny(warnings)]
 #![warn(missing_docs)]
 
 mod kahan;

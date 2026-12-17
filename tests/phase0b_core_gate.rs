@@ -36,11 +36,27 @@ fn phase0b_census_registers_core_and_material_gate_sites() {
 
 #[test]
 fn phase0b_parity_digest_unchanged() {
-    assert_eq!(
-        GATE_PARITY_V0_SHA256,
-        "d5608148e29eeabd83935988699d08ce1233c3e87f2cd217d658e0c71c7a841e"
-    );
-    assert_eq!(GATE_PARITY_V0_SHA256_PREFIX, "d5608148e29eeabd");
+    use umst_cartridge_api::gate_parity::{
+        GateParityDigest, FIXTURE_REL, SHA256, SHA256_PREFIX,
+    };
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(FIXTURE_REL);
+    let bytes = std::fs::read(&fixture_path).expect("read gate_parity_v0.json");
+    let measured = GateParityDigest::of_fixture_bytes(&bytes);
+    let measured_sha = measured.sha256();
+    let measured_prefix = measured.prefix();
+    assert_eq!(measured_sha, SHA256);
+    assert_eq!(measured_sha, GATE_PARITY_V0_SHA256);
+    assert_eq!(measured_prefix, SHA256_PREFIX);
+    assert_eq!(measured_prefix, GATE_PARITY_V0_SHA256_PREFIX);
+
+    // Case 2: changing one fixture byte produces a measured digest unequal to the pin.
+    let mut mutated = bytes;
+    assert!(!mutated.is_empty());
+    mutated[0] ^= 0x01;
+    let mutated_digest = GateParityDigest::of_fixture_bytes(&mutated);
+    assert_ne!(mutated_digest.sha256(), SHA256);
 }
 
 #[test]
