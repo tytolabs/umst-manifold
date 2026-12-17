@@ -95,6 +95,12 @@ pub mod schrodinger;
 pub mod smoothing;
 /// L1a: typed structural refusals before iterative solve (SOLVER_COMPOSITION_DESIGN §2.2).
 pub mod solver_refusal;
+/// Black-boxing of linear passive sub-diagrams with the Baez-Fong functor law (Law L-C).
+pub mod adaptive_fold_blackbox_functor;
+/// Product resolution lattice `H × P × M × F × T × S` with `StrategyRung` as `S`.
+pub mod resolution_lattice;
+/// Krasnoselskii-Mann and forward-backward splitting steps with verified contraction modulus.
+pub mod solve_averaged_operator;
 /// Track C coalgebraic solve combinator — Thermo unfold, certified outcomes.
 pub mod solve_combinator;
 /// Nested solves composed as Kleisli arrows under `unfold`: budget shares, sub-meters, tolerance chain.

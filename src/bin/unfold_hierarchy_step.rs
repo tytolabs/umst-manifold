@@ -21,6 +21,10 @@ use umst_algebra::ExactRat;
 use umst_manifold::solve::adaptive_atlas_burn_blocks::{
     BlockTensor, BlockTensorRefusal, ForwardErrorGrade,
 };
+use umst_manifold::solve::adaptive_guaranteed_estimator_equilibrated::{
+    certify_frictional_contact, certify_prager_synge, EquilibratedRefusal,
+    FrictionalContactCertificate, PragerSyngeCertificate,
+};
 use umst_manifold::solve::atlas::{
     compose_unfold_hierarchy_step, Atlas, AtlasRefusal, FaceLaw, MaterialState, Move, Section,
 };
@@ -31,6 +35,7 @@ use umst_manifold::solve::entropy_flux_step::{
     check_entropy_flux_step, chorin_split_energy_balance, ChorinSplitBalance, EntropyFluxRefusal,
     EntropyFluxStepReport,
 };
+use umst_manifold::solve::knowing_post::{KnowingLedger, KnowingPostEntry, KnowingPostRefusal};
 use umst_manifold::solve::lens_bayes::{
     atlas_lens_roundtrip, AtlasBayesLens, AtlasSolveLens, AtlasSolveView, BayesianPosterior,
     LensBayesRefusal,
@@ -39,6 +44,7 @@ use umst_manifold::solve::marking_policy::{
     hysteresis_decision, independent_set_rounds, select_by, MarkingCandidate, MarkingOutcomeRow,
     MarkingPolicy, MarkingRefusal,
 };
+use umst_manifold::solve::package_energy_meter::{FallbackPackageEnergyMeter, PackageEnergyMeter};
 use umst_manifold::solve::receding::{
     certify_receding_horizon, RecedingRefusal, RecedingStepOutcome,
 };
@@ -50,7 +56,19 @@ use umst_manifold::solve::surrogate_certified::{
     LyapunovCert, Proposer, ResidualCert,
 };
 use umst_manifold::solve::transfer_lens::{TransferDefect, TransferLens};
-use umst_math::solve_combinator::EnergySpendProvenance;
+use umst_math::adaptive_fold_blackbox_functor::{
+    BlackboxRefusal, BlackboxRelation, PassiveSubdiagram,
+};
+use umst_math::resolution_lattice::{
+    join_strategy, meet_strategy, strategy_rank, ResolutionPoint,
+};
+use umst_math::solve_averaged_operator::{
+    forward_backward_splitting_step, krasnoselskii_mann_step, AveragedOperatorRefusal,
+    AveragedStepReport,
+};
+use umst_math::solve_combinator::{
+    CombinatorRefuse, EnergySpendProvenance, PackagePowerReader, StepEnergyMeter, StrategyRung,
+};
 use umst_math::solve_lax_discretisation::{
     DiscretisationGrade, DiscretisationRefusal, EventLedger, LaxDiscretised,
 };
@@ -73,6 +91,11 @@ enum UnfoldHierarchyRefusal {
     LensBayes(LensBayesRefusal),
     Receding(RecedingRefusal),
     Stochastic(StochasticRefusal),
+    AveragedOperator(AveragedOperatorRefusal),
+    Blackbox(BlackboxRefusal),
+    Knowing(KnowingPostRefusal),
+    Equilibrated(EquilibratedRefusal),
+    Combinator(CombinatorRefuse),
     Composition(String),
 }
 
@@ -94,6 +117,11 @@ impl fmt::Display for UnfoldHierarchyRefusal {
             Self::LensBayes(e) => write!(f, "lens/bayes refusal: {e}"),
             Self::Receding(e) => write!(f, "receding horizon refusal: {e}"),
             Self::Stochastic(e) => write!(f, "stochastic outcome refusal: {e}"),
+            Self::AveragedOperator(e) => write!(f, "averaged operator refusal: {e}"),
+            Self::Blackbox(e) => write!(f, "blackbox functor refusal: {e}"),
+            Self::Knowing(e) => write!(f, "knowing post refusal: {e}"),
+            Self::Equilibrated(e) => write!(f, "equilibrated estimator refusal: {e}"),
+            Self::Combinator(e) => write!(f, "combinator energy refusal: {e:?}"),
             Self::Composition(msg) => write!(f, "hierarchy composition refusal: {msg}"),
         }
     }
@@ -194,6 +222,27 @@ struct HierarchyStepRequest {
     prior_mean: f64,
     prior_variance: f64,
     noise_variance: f64,
+    km_x: f64,
+    km_tx: f64,
+    km_alpha: f64,
+    km_modulus: f64,
+    fb_grad: f64,
+    fb_gamma: f64,
+    fb_mu: f64,
+    fb_lipschitz: f64,
+    conductance_a: f64,
+    conductance_b: f64,
+    knowing_temp_k: f64,
+    hal_watts: f64,
+    hal_elapsed_s: f64,
+    ps_div_res: RatSpec,
+    ps_eq_tol: RatSpec,
+    ps_flux_sq: RatSpec,
+    ps_osc_sq: RatSpec,
+    fc_pressure: RatSpec,
+    fc_mu: RatSpec,
+    fc_tau_abs: RatSpec,
+    fc_gap_sq: RatSpec,
 }
 
 fn to_rat(r: &RatSpec, field: &'static str) -> Result<ExactRat, UnfoldHierarchyRefusal> {
@@ -439,8 +488,104 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
     )
     .map_err(UnfoldHierarchyRefusal::Composition)?;
 
+    let res_a = ResolutionPoint::BOTTOM;
+    let res_b = ResolutionPoint {
+        h_level: 1,
+        p_order: 2,
+        model_tier: 1,
+        field_tier: 1,
+        time_tier: 1,
+        strategy: join_strategy(StrategyRung::Jacobi, StrategyRung::AlgebraicMultigrid),
+    };
+    let res_join = ResolutionPoint::join(res_a, res_b);
+    let res_meet = ResolutionPoint::meet(res_a, res_b);
+    let res_ok = ResolutionPoint::le(res_meet, res_join)
+        && strategy_rank(meet_strategy(res_a.strategy, res_b.strategy))
+            <= strategy_rank(res_join.strategy);
+
+    let km: AveragedStepReport =
+        krasnoselskii_mann_step(req.km_x, req.km_tx, req.km_alpha, req.km_modulus)
+            .map_err(UnfoldHierarchyRefusal::AveragedOperator)?;
+    let fb: AveragedStepReport = forward_backward_splitting_step(
+        km.next_x,
+        req.fb_grad,
+        |z| z,
+        req.fb_gamma,
+        req.fb_mu,
+        req.fb_lipschitz,
+    )
+    .map_err(UnfoldHierarchyRefusal::AveragedOperator)?;
+
+    let sub_a =
+        PassiveSubdiagram::new(req.conductance_a).map_err(UnfoldHierarchyRefusal::Blackbox)?;
+    let sub_b =
+        PassiveSubdiagram::new(req.conductance_b).map_err(UnfoldHierarchyRefusal::Blackbox)?;
+    let par_bb: BlackboxRelation = PassiveSubdiagram::blackbox(
+        PassiveSubdiagram::compose_parallel(sub_a, sub_b)
+            .map_err(UnfoldHierarchyRefusal::Blackbox)?,
+    );
+    let ser_bb: BlackboxRelation = PassiveSubdiagram::blackbox(
+        PassiveSubdiagram::compose_series(sub_a, sub_b)
+            .map_err(UnfoldHierarchyRefusal::Blackbox)?,
+    );
+    let bb_par_direct = BlackboxRelation::compose_parallel(
+        PassiveSubdiagram::blackbox(sub_a),
+        PassiveSubdiagram::blackbox(sub_b),
+    )
+    .map_err(UnfoldHierarchyRefusal::Blackbox)?;
+    let bb_ser_direct = BlackboxRelation::compose_series(
+        PassiveSubdiagram::blackbox(sub_a),
+        PassiveSubdiagram::blackbox(sub_b),
+    )
+    .map_err(UnfoldHierarchyRefusal::Blackbox)?;
+
+    let mut knowing = KnowingLedger::new();
+    let knowing_empty_before = KnowingLedger::is_empty(&knowing);
+    let k_entry: KnowingPostEntry = KnowingLedger::post_converged(
+        &mut knowing,
+        &atlas,
+        req.info_bits,
+        req.knowing_temp_k,
+        req.measured_joules,
+    )
+    .map_err(UnfoldHierarchyRefusal::Knowing)?;
+    let k_bits = KnowingLedger::total_bits(&knowing);
+    let k_floor = KnowingLedger::total_landauer_floor_joules(&knowing);
+    let k_len = KnowingLedger::len(&knowing);
+
+    struct RequestHalPower(f64);
+    impl PackagePowerReader for RequestHalPower {
+        fn package_power_watts(&self) -> Result<ordered_float::NotNan<f64>, CombinatorRefuse> {
+            ordered_float::NotNan::new(self.0).map_err(|_| CombinatorRefuse::Unmeasured)
+        }
+    }
+    let hal_reader = RequestHalPower(req.hal_watts);
+    let (_, hal_spent) =
+        PackageEnergyMeter::measure_with_fallback(&hal_reader, req.hal_elapsed_s, || Ok(()))
+            .map_err(UnfoldHierarchyRefusal::Combinator)?;
+    let fb_meter = FallbackPackageEnergyMeter { reader: hal_reader };
+    let (_, fb_spent) = fb_meter
+        .measure(|| Ok(()))
+        .map_err(UnfoldHierarchyRefusal::Combinator)?;
+
+    let ps: PragerSyngeCertificate = certify_prager_synge(
+        to_rat(&req.ps_div_res, "ps_div_res")?,
+        to_rat(&req.ps_eq_tol, "ps_eq_tol")?,
+        to_rat(&req.ps_flux_sq, "ps_flux_sq")?,
+        to_rat(&req.ps_osc_sq, "ps_osc_sq")?,
+    )
+    .map_err(UnfoldHierarchyRefusal::Equilibrated)?;
+    let fc: FrictionalContactCertificate = certify_frictional_contact(
+        to_rat(&req.fc_pressure, "fc_pressure")?,
+        to_rat(&req.fc_mu, "fc_mu")?,
+        to_rat(&req.fc_tau_abs, "fc_tau_abs")?,
+        to_rat(&req.ps_flux_sq, "ps_flux_sq")?,
+        to_rat(&req.fc_gap_sq, "fc_gap_sq")?,
+    )
+    .map_err(UnfoldHierarchyRefusal::Equilibrated)?;
+
     Ok(format!(
-        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6}",
+        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?}",
         rounds.len(),
         defect.projection_defect,
         merged.consensus_state,
@@ -448,7 +593,16 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
         cb.split_dissipation,
         rec.horizon,
         post.mean,
-        g_sub.rel_bound + g_crs.rel_bound
+        g_sub.rel_bound + g_crs.rel_bound,
+        km.next_x,
+        fb.next_x,
+        par_bb.boundary_conductance,
+        bb_par_direct.boundary_conductance,
+        ser_bb.boundary_conductance,
+        bb_ser_direct.boundary_conductance,
+        k_entry.cell_count,
+        ps.guaranteed_upper_sq,
+        fc.guaranteed_upper_sq,
     ))
 }
 

@@ -6,6 +6,7 @@
 //! Physics solver sites adopt these wrappers in follow-on cells; this crate stays honest open.
 
 pub mod adaptive_atlas_burn_blocks;
+pub mod adaptive_guaranteed_estimator_equilibrated;
 pub mod atlas;
 pub mod calibration_fit;
 pub mod cap_migration;
@@ -16,6 +17,7 @@ pub mod distributed;
 pub mod entropy_flux_step;
 pub mod implicit_adjoint;
 pub mod jarzynski_work;
+pub mod knowing_post;
 pub mod lens_bayes;
 pub mod manifold_state;
 pub mod marking_policy;
@@ -28,6 +30,10 @@ pub mod tensor_state_certificate;
 pub mod transfer_lens;
 
 pub use adaptive_atlas_burn_blocks::{BlockTensor, BlockTensorRefusal, ForwardErrorGrade};
+pub use adaptive_guaranteed_estimator_equilibrated::{
+    certify_frictional_contact, certify_prager_synge, EquilibratedRefusal,
+    FrictionalContactCertificate, PragerSyngeCertificate,
+};
 pub use atlas::{Atlas, AtlasRefusal, FaceLaw, MaterialState, Move, Section};
 pub use calibration_fit::{calibrate, CalibrationModel, CalibrationRefuse};
 pub use distributed::{merge_consensus_unfold, DistributedParticipant, DistributedRefusal, MergedCertificate};
@@ -35,6 +41,7 @@ pub use entropy_flux_step::{
     check_entropy_flux_step, chorin_split_energy_balance, ChorinSplitBalance, EntropyFluxRefusal,
     EntropyFluxStepReport,
 };
+pub use knowing_post::{KnowingLedger, KnowingPostEntry, KnowingPostRefusal};
 pub use lens_bayes::{AtlasBayesLens, AtlasSolveLens, AtlasSolveView, BayesianPosterior, LensBayesRefusal};
 pub use marking_policy::{
     hysteresis_decision, independent_set_rounds, select_by, MarkingCandidate, MarkingOutcomeRow,
@@ -66,7 +73,7 @@ pub use implicit_adjoint::{
     solve_then_sensitivity, AdjointRefuse, ForwardSolve, ImplicitModel,
     ImplicitSensitivity,
 };
-pub use package_energy_meter::PackageEnergyMeter;
+pub use package_energy_meter::{FallbackPackageEnergyMeter, PackageEnergyMeter};
 pub use scalar_residual_unfold::scalar_residual_unfold;
 /// The exact linear problem, the tensor state of its solve and the certificate taken at convergence.
 pub use tensor_state_certificate::{
