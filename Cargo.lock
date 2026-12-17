@@ -2696,10 +2696,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "umst-calibration"
+version = "0.1.0"
+
+[[package]]
 name = "umst-cartridge-api"
 version = "0.1.0"
 dependencies = [
  "umst-algebra",
+ "umst-calibration",
  "umst-property",
 ]
 

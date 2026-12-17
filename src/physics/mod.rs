@@ -18,10 +18,6 @@ pub mod extruded_plate;
 pub mod framework;
 #[cfg(feature = "mechanics-adjoint-q1-hex")]
 pub mod grid_witness;
-#[cfg(any(
-    feature = "topology-density-evolution",
-    feature = "mechanics-voigt-cauchy"
-))]
 pub mod hex_elasticity;
 pub mod laplacian;
 pub mod linear;
@@ -93,10 +89,6 @@ pub(crate) fn hertz_contact_surface_holds() -> Result<hertz_contact::AdmittedSph
 pub mod operator;
 pub mod operators;
 pub mod orchestration;
-#[cfg(any(
-    feature = "topology-density-evolution",
-    feature = "mechanics-voigt-cauchy"
-))]
 pub mod pcg_reduction;
 #[cfg(feature = "thmc-coupled")]
 pub(crate) mod pipeline;

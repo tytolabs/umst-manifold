@@ -185,6 +185,10 @@ name = "self_weight_topology_probe"
 path = "src/bin/self_weight_topology_probe.rs"
 required-features = ["topology-density-evolution"]
 
+[[bin]]
+name = "mitc_slender_column_cli"
+path = "src/bin/mitc_slender_column_cli.rs"
+
 [[test]]
 name = "fracture_gamma_convergence"
 path = "tests/verification/fracture_gamma_convergence.rs"

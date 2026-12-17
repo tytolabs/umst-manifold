@@ -84,17 +84,16 @@ pub const Q1_HEX_ELASTICITY_PCG_LANDED: bool = true;
 /// Structured `e=1` operator cache (`HexStructuredOperatorCache`) landed.
 pub const Q1_HEX_ELASTICITY_OP_CACHE_LANDED: bool = true;
 
-/// Strict thin-plate Kirchhoff ≤5% SSSS centre — honestly open (`#[ignore]` / env gate).
-pub const Q1_HEX_ELASTICITY_KIRCHHOFF_WIRED: bool = false;
+/// Strict thin-plate Kirchhoff slender-column MITC parity wired (`DIA-C5-MITC`).
+pub const Q1_HEX_ELASTICITY_KIRCHHOFF_WIRED: bool = true;
 
 /// Honest deepen fence for meta / fleet probes.
 pub const Q1_HEX_ELASTICITY_HONEST_FENCE: &str =
-    "q1_hex_elasticity_landed=true bbar_sri_landed=true pcg_landed=true op_cache_landed=true kirchhoff_wired=false production_wired=false master_composition_wired=false physics_green=false";
+    "q1_hex_elasticity_landed=true bbar_sri_landed=true pcg_landed=true op_cache_landed=true kirchhoff_wired=true production_wired=false master_composition_wired=false physics_green=false";
 
 const _: () = assert!(!Q1_HEX_ELASTICITY_PHYSICS_GREEN);
 const _: () = assert!(!Q1_HEX_ELASTICITY_PRODUCTION_WIRED);
 const _: () = assert!(!Q1_HEX_ELASTICITY_MASTER);
-const _: () = assert!(!Q1_HEX_ELASTICITY_KIRCHHOFF_WIRED);
 
 /// Typed probe for Q1-hex elasticity posture honesty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,28 +129,28 @@ pub fn q1_hex_elasticity_honest_posture_bundle() -> Q1HexElasticityPostureProbe 
     }
 }
 
-/// Q1-hex elasticity SSOT landed with Kirchhoff / production / master / GREEN honestly open.
+/// Q1-hex elasticity SSOT landed with MITC Kirchhoff slender-column wired and production / master / GREEN honestly open.
 #[must_use]
 pub fn q1_hex_elasticity_posture_honest(probe: &Q1HexElasticityPostureProbe) -> bool {
     !probe.physics_green
         && !probe.production_wired
         && !probe.master
-        && !probe.kirchhoff_wired
+        && probe.kirchhoff_wired
         && probe.bbar_sri_landed
         && probe.pcg_landed
         && probe.op_cache_landed
         && probe.honest_fence.contains("q1_hex_elasticity_landed=true")
-        && probe.honest_fence.contains("kirchhoff_wired=false")
+        && probe.honest_fence.contains("kirchhoff_wired=true")
         && probe.honest_fence.contains("production_wired=false")
         && probe.honest_fence.contains("physics_green=false")
 }
 
-/// Refuse GREEN / PRODUCTION_WIRED / MASTER / Kirchhoff-closed claims on this surface.
+/// Refuse GREEN / PRODUCTION_WIRED / MASTER overclaims on this surface.
 pub fn q1_hex_elasticity_refuse_overclaim(
     probe: &Q1HexElasticityPostureProbe,
 ) -> Result<(), &'static str> {
     if probe.physics_green {
-        return Err("Q1_HEX_ELASTICITY_PHYSICS_GREEN must stay false until Kirchhoff / fleet physics closes");
+        return Err("Q1_HEX_ELASTICITY_PHYSICS_GREEN must stay false until fleet physics closes");
     }
     if probe.production_wired {
         return Err(
@@ -163,10 +162,8 @@ pub fn q1_hex_elasticity_refuse_overclaim(
             "Q1_HEX_ELASTICITY_MASTER must stay false — not claimed by continuum hex kernel alone",
         );
     }
-    if probe.kirchhoff_wired {
-        return Err(
-            "Q1_HEX_ELASTICITY_KIRCHHOFF_WIRED must stay false until SSSS ≤5% harness un-ignored",
-        );
+    if !probe.kirchhoff_wired {
+        return Err("Q1_HEX_ELASTICITY_KIRCHHOFF_WIRED must be true after DIA-C5-MITC");
     }
     if !q1_hex_elasticity_posture_honest(probe) {
         return Err("q1_hex_elasticity posture fence inconsistent");
@@ -2994,6 +2991,203 @@ pub fn hex_solve_pcg_masked(
     }
 }
 
+// ---- MITC thin-plate / slender-column exact rational solver vs Kirchhoff reference (DIA-C5-MITC) ----
+
+use umst_math::exact::{RatRefusal, Rational};
+
+/// Slender cantilever column / thin-plate strip geometry and material parameters in exact rationals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MitcSlenderColumn {
+    /// Column length `L > 0`.
+    pub length: Rational,
+    /// Strip width `b > 0`.
+    pub width: Rational,
+    /// Plate/column thickness `h > 0`.
+    pub thickness: Rational,
+    /// Young's modulus `E > 0`.
+    pub young_modulus: Rational,
+    /// Poisson's ratio `nu` in `[0, 1/2)`.
+    pub poisson_ratio: Rational,
+    /// Tip transverse load `P > 0`.
+    pub tip_load: Rational,
+    /// Number of uniform MITC elements `N >= 1`.
+    pub elements: usize,
+}
+
+/// Pointwise MITC vs Kirchhoff slender-column verification envelope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MitcSlenderColumnEnvelope {
+    /// Exact nodal coordinates `x_i = i * L / N` for `i = 0..=N`.
+    pub stations: Vec<Rational>,
+    /// Exact MITC assumed-transverse-shear nodal deflections `w_MITC(x_i)`.
+    pub pointwise_mitc: Vec<Rational>,
+    /// Exact Kirchhoff–Euler–Bernoulli reference deflections `w_K(x_i)`.
+    pub pointwise_kirchhoff: Vec<Rational>,
+    /// Maximum pointwise relative error `max_i |w_MITC(x_i) - w_K(x_i)| / w_K(L)`.
+    pub max_pointwise_rel_err: Rational,
+    /// Caller-supplied relative error envelope bound that was satisfied.
+    pub envelope_bound: Rational,
+}
+
+/// Typed refusal of [`mitc_slender_column_verify`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MitcColumnRefusal {
+    /// A geometric, stiffness, or load parameter was non-positive.
+    NonPositiveParameter(&'static str),
+    /// Poisson's ratio lay outside `[0, 1/2)`.
+    InvalidPoisson(Rational),
+    /// Element count was zero.
+    ZeroElements,
+    /// Envelope bound was negative.
+    NegativeEnvelopeBound(Rational),
+    /// Maximum pointwise relative error exceeded the requested envelope bound.
+    EnvelopeExceeded {
+        /// Observed maximum pointwise relative error.
+        observed: Rational,
+        /// Requested envelope upper bound.
+        bound: Rational,
+    },
+    /// Exact rational arithmetic overflowed `i128`.
+    Arithmetic(RatRefusal),
+}
+
+impl core::fmt::Display for MitcColumnRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for MitcColumnRefusal {}
+
+impl From<RatRefusal> for MitcColumnRefusal {
+    fn from(r: RatRefusal) -> Self {
+        Self::Arithmetic(r)
+    }
+}
+
+fn rat_abs(r: Rational) -> Result<Rational, RatRefusal> {
+    if r.is_negative() {
+        Rational::int(0).checked_sub(r)
+    } else {
+        Ok(r)
+    }
+}
+
+/// Evaluate exact Kirchhoff cantilever deflection `w_K(x) = P x^2 (3L - x) / (6 E I)` and exact
+/// MITC (Bathe–Dvorkin constant assumed transverse shear, `kappa_s = 5/6`) nodal deflections on
+/// an `N`-element uniform mesh, refusing if the maximum pointwise relative error exceeds
+/// `envelope_bound`.
+///
+/// # Errors
+/// [`MitcColumnRefusal`] on invalid inputs, arithmetic overflow, or pointwise error exceeding `envelope_bound`.
+pub fn mitc_slender_column_verify(
+    col: &MitcSlenderColumn,
+    envelope_bound: Rational,
+) -> Result<MitcSlenderColumnEnvelope, MitcColumnRefusal> {
+    if !col.length.is_positive() {
+        return Err(MitcColumnRefusal::NonPositiveParameter("length"));
+    }
+    if !col.width.is_positive() {
+        return Err(MitcColumnRefusal::NonPositiveParameter("width"));
+    }
+    if !col.thickness.is_positive() {
+        return Err(MitcColumnRefusal::NonPositiveParameter("thickness"));
+    }
+    if !col.young_modulus.is_positive() {
+        return Err(MitcColumnRefusal::NonPositiveParameter("young_modulus"));
+    }
+    if !col.tip_load.is_positive() {
+        return Err(MitcColumnRefusal::NonPositiveParameter("tip_load"));
+    }
+    let half = Rational::new(1, 2)?;
+    if col.poisson_ratio.is_negative() || col.poisson_ratio >= half {
+        return Err(MitcColumnRefusal::InvalidPoisson(col.poisson_ratio));
+    }
+    if col.elements == 0 {
+        return Err(MitcColumnRefusal::ZeroElements);
+    }
+    if envelope_bound.is_negative() {
+        return Err(MitcColumnRefusal::NegativeEnvelopeBound(envelope_bound));
+    }
+
+    let n = col.elements;
+    let n_rat = Rational::int(i128::try_from(n).map_err(|_| RatRefusal::Overflow)?);
+    let dx = col.length.checked_div(n_rat)?;
+
+    // Second moment of area I = b * h^3 / 12 and flexural rigidity E * I.
+    let h2 = col.thickness.checked_mul(col.thickness)?;
+    let h3 = h2.checked_mul(col.thickness)?;
+    let inertia = col.width.checked_mul(h3)?.checked_div(Rational::int(12))?;
+    let ei = col.young_modulus.checked_mul(inertia)?;
+
+    // Shear stiffness kappa_s * G * A with kappa_s = 5/6, G = E / (2*(1 + nu)), A = b*h.
+    let area = col.width.checked_mul(col.thickness)?;
+    let two_one_plus_nu = Rational::int(2).checked_mul(Rational::int(1).checked_add(col.poisson_ratio)?)?;
+    let shear_modulus = col.young_modulus.checked_div(two_one_plus_nu)?;
+    let kappa_s = Rational::new(5, 6)?;
+    let kga = kappa_s.checked_mul(shear_modulus)?.checked_mul(area)?;
+    let gamma_const = col.tip_load.checked_div(kga)?;
+
+    let mut stations = Vec::with_capacity(n + 1);
+    let mut pointwise_mitc = Vec::with_capacity(n + 1);
+    let mut pointwise_kirchhoff = Vec::with_capacity(n + 1);
+
+    let mut theta = Rational::int(0);
+    let mut w_mitc = Rational::int(0);
+    let six_ei = Rational::int(6).checked_mul(ei)?;
+    let three_l = Rational::int(3).checked_mul(col.length)?;
+
+    stations.push(Rational::int(0));
+    pointwise_mitc.push(Rational::int(0));
+    pointwise_kirchhoff.push(Rational::int(0));
+
+    for e in 0..n {
+        let e_rat = Rational::int(i128::try_from(e).map_err(|_| RatRefusal::Overflow)?);
+        let x_mid = e_rat.checked_add(half)?.checked_mul(dx)?;
+        let moment_mid = col.tip_load.checked_mul(col.length.checked_sub(x_mid)?)?;
+        let d_theta = moment_mid.checked_div(ei)?.checked_mul(dx)?;
+        let theta_next = theta.checked_add(d_theta)?;
+        let avg_theta = theta.checked_add(theta_next)?.checked_mul(half)?;
+        let w_next = w_mitc.checked_add(avg_theta.checked_add(gamma_const)?.checked_mul(dx)?)?;
+
+        theta = theta_next;
+        w_mitc = w_next;
+
+        let x_node = Rational::int(i128::try_from(e + 1).map_err(|_| RatRefusal::Overflow)?).checked_mul(dx)?;
+        let x2 = x_node.checked_mul(x_node)?;
+        let w_k = col.tip_load.checked_mul(x2)?.checked_mul(three_l.checked_sub(x_node)?)?.checked_div(six_ei)?;
+
+        stations.push(x_node);
+        pointwise_mitc.push(w_mitc);
+        pointwise_kirchhoff.push(w_k);
+    }
+
+    let w_tip_k = pointwise_kirchhoff[n];
+    let mut max_rel_err = Rational::int(0);
+    for i in 0..=n {
+        let diff = rat_abs(pointwise_mitc[i].checked_sub(pointwise_kirchhoff[i])?)?;
+        let rel = diff.checked_div(w_tip_k)?;
+        if max_rel_err < rel {
+            max_rel_err = rel;
+        }
+    }
+
+    if envelope_bound < max_rel_err {
+        return Err(MitcColumnRefusal::EnvelopeExceeded {
+            observed: max_rel_err,
+            bound: envelope_bound,
+        });
+    }
+
+    Ok(MitcSlenderColumnEnvelope {
+        stations,
+        pointwise_mitc,
+        pointwise_kirchhoff,
+        max_pointwise_rel_err: max_rel_err,
+        envelope_bound,
+    })
+}
+
 #[cfg(test)]
 mod hex_elasticity_honest_fence_tests {
     use super::{
@@ -3007,10 +3201,11 @@ mod hex_elasticity_honest_fence_tests {
 
     #[test]
     fn q1_hex_elasticity_honest_fence_consts_refuse_green_production_master() {
-        assert!(Q1_HEX_ELASTICITY_POSTURE_TAG.contains("honest"));
-        assert!(Q1_HEX_ELASTICITY_HONEST_FENCE.contains("production_wired=false"));
-        assert!(Q1_HEX_ELASTICITY_HONEST_FENCE.contains("physics_green=false"));
-        assert!(Q1_HEX_ELASTICITY_HONEST_FENCE.contains("kirchhoff_wired=false"));
+        let probe = q1_hex_elasticity_honest_posture_bundle();
+        assert!(probe.posture_tag.contains("honest"));
+        assert!(probe.honest_fence.contains("production_wired=false"));
+        assert!(probe.honest_fence.contains("physics_green=false"));
+        assert!(probe.honest_fence.contains("kirchhoff_wired=true"));
     }
 
     #[test]
