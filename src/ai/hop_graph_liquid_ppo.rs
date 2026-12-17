@@ -286,6 +286,22 @@ pub fn step_and_learn_hop_graph(graph: &HopGraph) -> HopPpoReceipt {
                 SectionQueryRefusal::UnknownSection | SectionQueryRefusal::NonFiniteMargin => {}
             }
         }
+        let channels = [(
+            umst_math::manifold::multichannel::MaterialChannelId(0),
+            first_node.i_proxy,
+        )];
+        let mc_sample: Result<
+            umst_math::manifold::multichannel::MultiChannelSdfSample,
+            umst_math::manifold::multichannel::MultiChannelRefusal,
+        > = umst_math::manifold::multichannel::GeometricMultiChannelSdf::new(&channels).evaluate();
+        if let Ok(sample) = mc_sample {
+            let _active = sample.active_material;
+        }
+        let period_w: Option<umst_math::solve_combinator::PeriodWitness> =
+            umst_math::solve_combinator::detect_period_witness(first_node.attempt, |&a| a, 1);
+        if let Some(w) = period_w {
+            let _p = w.period;
+        }
     }
     step_and_learn_hop_graph_on::<burn_ndarray::NdArray<f32>>(graph, &burn_ndarray::NdArrayDevice::default())
 }

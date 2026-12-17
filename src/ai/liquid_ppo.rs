@@ -170,13 +170,16 @@ pub const ADAPT_PATH_EPISTEMIC: &str = "epistemic";
 pub fn active_adapt_path() -> &'static str {
     #[cfg(feature = "epistemic-ppo")]
     {
-        return ADAPT_PATH_EPISTEMIC;
+        ADAPT_PATH_EPISTEMIC
     }
     #[cfg(all(feature = "kleisli-ppo-hot-bind", not(feature = "epistemic-ppo")))]
     {
-        return ADAPT_PATH_KLEISLI;
+        ADAPT_PATH_KLEISLI
     }
-    ADAPT_PATH_STUB
+    #[cfg(not(any(feature = "epistemic-ppo", feature = "kleisli-ppo-hot-bind")))]
+    {
+        ADAPT_PATH_STUB
+    }
 }
 
 #[cfg(feature = "epistemic-ppo")]
@@ -392,13 +395,17 @@ impl<B: Backend<FloatElem = f32>, C: IScienceCartridge<B>> BurnLiquidPPOAgent<B,
             &proposed_topology.scalar_features,
             UMST_SCALAR_CHANNEL_COUNT,
         );
-        let mut info_gain =
-            histogram_info_gain_tensor(&mut self.mi_estimator, &state_vec, &obs_vec, &device);
         #[cfg(feature = "kleisli-ppo-hot-bind")]
-        {
-            // Kleisli hot-bind keeps caller `info_gain` as a Landauer floor when histogram MI is ~0.
-            info_gain = info_gain.max_pair(external_info_gain);
-        }
+        let info_gain = {
+            let ig =
+                histogram_info_gain_tensor(&mut self.mi_estimator, &state_vec, &obs_vec, &device);
+            ig.max_pair(external_info_gain)
+        };
+        #[cfg(not(feature = "kleisli-ppo-hot-bind"))]
+        let info_gain = {
+            let _ = &external_info_gain;
+            histogram_info_gain_tensor(&mut self.mi_estimator, &state_vec, &obs_vec, &device)
+        };
         self.epistemic_tracker.update(self.mi_estimator.estimate());
 
         match self

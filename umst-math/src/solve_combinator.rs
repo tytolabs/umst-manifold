@@ -812,6 +812,38 @@ fn finite(x: f64) -> Result<NotNan<f64>, CombinatorRefuse> {
     NotNan::new(x).map_err(|_| CombinatorRefuse::NonFiniteQuantity)
 }
 
+/// Witness that a deterministic coalgebraic unfold entered a cycle (`COALG-2-PERIOD-WITNESS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeriodWitness {
+    /// Index of the first state on the cycle (pre-period stem length).
+    pub offset: usize,
+    /// Strictly positive cycle length (`state[offset + period] == state[offset]`).
+    pub period: usize,
+}
+
+/// Detect whether a deterministic unfold `x_{k+1} = step(&x_k)` is periodic within `max_steps`.
+///
+/// Returns `Some(PeriodWitness { offset, period })` for the earliest repeated state, or `None`
+/// if all `max_steps + 1` visited states are distinct.
+#[must_use]
+pub fn detect_period_witness<S, F>(initial: S, step: F, max_steps: usize) -> Option<PeriodWitness>
+where
+    S: Eq,
+    F: Fn(&S) -> S,
+{
+    let mut visited = std::vec::Vec::with_capacity(max_steps.saturating_add(1));
+    visited.push(initial);
+    for _ in 0..max_steps {
+        let next = step(&visited[visited.len() - 1]);
+        if let Some(offset) = visited.iter().position(|s| *s == next) {
+            let period = visited.len() - offset;
+            return Some(PeriodWitness { offset, period });
+        }
+        visited.push(next);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

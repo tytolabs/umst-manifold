@@ -445,6 +445,10 @@ fn count_catalog_modules(path: &std::path::Path) -> Result<usize, CatalogIoError
 /// (`FORMAL_CATALOG_MODULE_COUNT`, computed by build.rs from `artifacts/upstream_catalog.json`).
 pub const TRACEABILITY_R0_MODULE_COUNT: usize = super::FORMAL_CATALOG_MODULE_COUNT as usize;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
 /// One hop in the catalog traceability wire map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct TraceabilityWireHop {
@@ -564,10 +568,6 @@ pub(crate) fn traceability_partition_ceremony_closed() -> bool {
         && traceability_wire_map_partition_closed()
         && !traceability_production_wired()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn partition_counts_sum_to_r0_module_count() {

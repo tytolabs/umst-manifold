@@ -19,7 +19,7 @@ pub use semantic_residual::{
 };
 
 use umst_gate::{
-    core_gate, gate, AdmissibilityResponse, ConjunctVerdict, CoreGateOutcome, GateRejectReason,
+    core_gate, gate, ConjunctVerdict, CoreGateOutcome, GateRejectReason,
 };
 
 use umst_web::InformationalResponse;
@@ -453,7 +453,7 @@ fn monotone_hooks_from_behavior(tensor: &[f64]) -> (Option<f64>, Option<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use umst_gate::ConjunctVerdict;
+    use umst_gate::{AdmissibilityResponse, ConjunctVerdict};
 
     fn unit_intent_tensor() -> [f64; slice_layout::DIM] {
         let mut t = [0.0; slice_layout::DIM];
