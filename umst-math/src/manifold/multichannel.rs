@@ -7,6 +7,10 @@
 //! gap between the closest and second-closest channel distances. Named apart from the
 //! chemistry density-rung mSDF.
 
+use core::fmt;
+
+use crate::exact::{RatRefusal, Rational};
+
 /// Identifier of one geometric material channel in a multi-channel SDF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MaterialChannelId(pub u32);
@@ -94,13 +98,110 @@ impl<'a> GeometricMultiChannelSdf<'a> {
                 }
             }
         }
-        let (active_material, min_distance) =
-            best.ok_or(MultiChannelRefusal::EmptyChannels)?;
+        let (active_material, min_distance) = best.ok_or(MultiChannelRefusal::EmptyChannels)?;
         let layer_boundary_gap = second.map(|s| s - min_distance);
         Ok(MultiChannelSdfSample {
             active_material,
             min_distance,
             layer_boundary_gap,
         })
+    }
+
+    /// Evaluates this multi-channel SDF and certifies the Law F1 zero-set neighbourhood bound
+    /// $\varepsilon / m$ against an explicit $G_m$ witness on the band $|f| \le \delta$
+    /// (`FORMAL-SDF-EXPORT-ZERO-SET-BOUND-AND-FORGETFUL-FUNCTOR`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MultiChannelF1Refusal::NoGmWitness`] if `witness` is `None`,
+    /// [`MultiChannelF1Refusal::InvalidGmWitness`] if $m \le 0$ or $\delta \le 0$,
+    /// [`MultiChannelF1Refusal::ErrorExceedsBand`] if $\varepsilon < 0$ or
+    /// $\varepsilon \ge m \delta$, or [`MultiChannelF1Refusal::Channel`] if channel evaluation
+    /// fails.
+    pub fn verify_zero_set_level_bound(
+        &self,
+        witness: Option<MultiChannelGmWitness>,
+        eps: Rational,
+    ) -> Result<(MultiChannelSdfSample, Rational), MultiChannelF1Refusal> {
+        let Some(w) = witness else {
+            return Err(MultiChannelF1Refusal::NoGmWitness);
+        };
+        if w.m <= Rational::ZERO || w.delta <= Rational::ZERO {
+            return Err(MultiChannelF1Refusal::InvalidGmWitness {
+                m: w.m,
+                delta: w.delta,
+            });
+        }
+        let band_limit = w.m.checked_mul(w.delta)?;
+        if eps < Rational::ZERO || eps >= band_limit {
+            return Err(MultiChannelF1Refusal::ErrorExceedsBand { eps, band_limit });
+        }
+        let sample = self.evaluate().map_err(MultiChannelF1Refusal::Channel)?;
+        let radius_bound = eps.checked_div(w.m)?;
+        Ok((sample, radius_bound))
+    }
+}
+
+/// Exact-$\mathbb{Q}$ $G_m$ distance-bound witness for a multi-channel SDF level:
+/// $m \cdot d(x, Z_f) \le |f(x)|$ on $|f(x)| \le \delta$, with no gradient and no Lipschitz
+/// constant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MultiChannelGmWitness {
+    /// Positive lower slope bound $m > 0$.
+    pub m: Rational,
+    /// Positive band half-width $\delta > 0$.
+    pub delta: Rational,
+}
+
+/// Typed refusal from Law F1 zero-set level verification on a multi-channel SDF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiChannelF1Refusal {
+    /// No $G_m$ witness was supplied (e.g. unwitnessed multi-channel `min` seam).
+    NoGmWitness,
+    /// Supplied $G_m$ witness has non-positive $m$ or $\delta$.
+    InvalidGmWitness {
+        /// Supplied slope bound.
+        m: Rational,
+        /// Supplied band half-width.
+        delta: Rational,
+    },
+    /// Level approximation error $\varepsilon$ is negative or $\varepsilon \ge m \delta$.
+    ErrorExceedsBand {
+        /// Level approximation error.
+        eps: Rational,
+        /// Band limit $m \delta$.
+        band_limit: Rational,
+    },
+    /// Underlying channel evaluation failed.
+    Channel(MultiChannelRefusal),
+    /// Exact rational arithmetic overflow or zero division.
+    Arithmetic(RatRefusal),
+}
+
+impl fmt::Display for MultiChannelF1Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoGmWitness => write!(f, "no G_m witness supplied for multi-channel SDF seam"),
+            Self::InvalidGmWitness { m, delta } => {
+                write!(
+                    f,
+                    "invalid G_m witness: m={m:?}, delta={delta:?} (both must be > 0)"
+                )
+            }
+            Self::ErrorExceedsBand { eps, band_limit } => {
+                write!(
+                    f,
+                    "MSDF error eps={eps:?} must satisfy 0 <= eps < m*delta={band_limit:?}"
+                )
+            }
+            Self::Channel(err) => write!(f, "multi-channel SDF refusal: {err:?}"),
+            Self::Arithmetic(err) => write!(f, "exact rational arithmetic refusal: {err:?}"),
+        }
+    }
+}
+
+impl From<RatRefusal> for MultiChannelF1Refusal {
+    fn from(err: RatRefusal) -> Self {
+        Self::Arithmetic(err)
     }
 }
