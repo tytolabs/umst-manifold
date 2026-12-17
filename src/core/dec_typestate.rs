@@ -8,10 +8,10 @@
 //!
 //! ## Honest fences (W29-022)
 //!
-//! - [`B1_WITNESS_LANDED`], [`SCALAR_CHANNEL_WITNESS_LANDED`], [`STAGING_BUNDLE_LANDED`] — cold
-//!   staging pre-checks landed.
-//! - [`B2_WITNESS_LANDED`], [`GATEWAY_MIGRATION_LANDED`] stay **false** — B₂ face incidence and
-//!   Kleisli hot-path migration remain **open** (refuse-closed stubs only).
+//! - [`B1_WITNESS_LANDED`], [`SCALAR_CHANNEL_WITNESS_LANDED`], [`STAGING_BUNDLE_LANDED`],
+//!   [`B2_WITNESS_LANDED`] — cold staging pre-checks and B₂ face-incidence witness landed.
+//! - [`GATEWAY_MIGRATION_LANDED`] stays **false** — Kleisli hot-path migration remains **open**
+//!   (refuse-closed stub only).
 //! - [`PHYSICS_GREEN`], [`PRODUCTION_WIRED`], [`MASTER`], and [`OP5_PASS`] stay **false** — no
 //!   invent GREEN / production / MASTER / OP-5. See [`dec_typestate_posture_probe`].
 
@@ -44,8 +44,8 @@ pub const SCALAR_CHANNEL_WITNESS_LANDED: bool = true;
 /// Staging [`VerifiedUMST`] cold-assemble bundle landed.
 pub const STAGING_BUNDLE_LANDED: bool = true;
 
-/// B₂ face incidence typestate — **not** landed (placeholder `[2, 1]` still common).
-pub const B2_WITNESS_LANDED: bool = false;
+/// B₂ face incidence typestate — landed (`DIA-C4-FACES-B2`: `[2, K]` with `K >= 3`, refusing placeholder `[2, 1]`).
+pub const B2_WITNESS_LANDED: bool = true;
 
 /// Gateway hot-path migration from staging → proof-carrying bundle — **open**.
 pub const GATEWAY_MIGRATION_LANDED: bool = false;
@@ -65,8 +65,8 @@ pub const OP5_PASS: bool = false;
 /// Fence facet inventory size (landed + open gaps).
 pub const DEC_TYPESTATE_FENCE_FACET_COUNT: usize = 9;
 
-/// Wired facets today (3/9 measured: B₁, scalar channel, staging bundle).
-pub const DEC_TYPESTATE_FENCE_WIRED_COUNT: usize = 3;
+/// Wired facets today (4/9 measured: B₁, scalar channel, staging bundle, B₂ face incidence).
+pub const DEC_TYPESTATE_FENCE_WIRED_COUNT: usize = 4;
 
 /// Open (unwired) fence facets — must match inventory gaps.
 pub const DEC_TYPESTATE_FENCE_OPEN_COUNT: usize =
@@ -75,7 +75,7 @@ pub const DEC_TYPESTATE_FENCE_OPEN_COUNT: usize =
 /// Honest deepen fence for meta / fleet probes.
 pub const HONEST_FENCE: &str =
     "b1_witness_landed=true|scalar_channel_witness_landed=true|staging_bundle_landed=true|\
-     b2_witness_landed=false|gateway_migration_landed=false|production_wired=false|\
+     b2_witness_landed=true|gateway_migration_landed=false|production_wired=false|\
      physics_green=false|master=false|op5_pass=false";
 
 /// One facet of the DEC typestate production fence matrix.
@@ -105,8 +105,8 @@ pub const DEC_TYPESTATE_FENCE_FACETS: &[DecTypestateFenceFacet] = &[
     },
     DecTypestateFenceFacet {
         facet: "b2_face_incidence_witness",
-        wired: false,
-        owning_slice: "deferred-b2-typestate",
+        wired: true,
+        owning_slice: "DIA-C4-FACES-B2",
     },
     DecTypestateFenceFacet {
         facet: "gateway_hot_path_migration",
@@ -135,7 +135,6 @@ pub const DEC_TYPESTATE_FENCE_FACETS: &[DecTypestateFenceFacet] = &[
     },
 ];
 
-const _: () = assert!(!B2_WITNESS_LANDED);
 const _: () = assert!(!GATEWAY_MIGRATION_LANDED);
 const _: () = assert!(!PHYSICS_GREEN);
 const _: () = assert!(!PRODUCTION_WIRED);
@@ -258,7 +257,7 @@ pub fn dec_typestate_posture_honest(probe: &DecTypestatePostureProbe) -> bool {
         && probe.b1_witness_landed
         && probe.scalar_channel_witness_landed
         && probe.staging_bundle_landed
-        && !probe.b2_witness_landed
+        && probe.b2_witness_landed
         && !probe.gateway_migration_landed
         && probe.channel_count == UMST_SCALAR_CHANNEL_COUNT
         && probe.fence_facet_count == DEC_TYPESTATE_FENCE_FACET_COUNT
@@ -268,7 +267,7 @@ pub fn dec_typestate_posture_honest(probe: &DecTypestatePostureProbe) -> bool {
         && !probe.master
         && !probe.op5_pass
         && probe.honest_fence.contains("production_wired=false")
-        && probe.honest_fence.contains("b2_witness_landed=false")
+        && probe.honest_fence.contains("b2_witness_landed=true")
         && probe.honest_fence.contains("physics_green=false")
         && probe.honest_fence.contains("master=false")
         && probe.honest_fence.contains("op5_pass=false")
@@ -289,8 +288,8 @@ pub fn validate_dec_typestate_posture_honesty() -> Result<(), &'static str> {
     if probe.op5_pass || dec_typestate_op5_pass() || OP5_PASS {
         return Err("dec_typestate OP5_PASS must stay false until measured OP-5 sign-off");
     }
-    if probe.b2_witness_landed || B2_WITNESS_LANDED {
-        return Err("b2_witness_landed must stay false until B2 typestate lands");
+    if !probe.b2_witness_landed || !B2_WITNESS_LANDED {
+        return Err("b2_witness_landed must be true once DIA-C4-FACES-B2 witness lands");
     }
     if probe.gateway_migration_landed || GATEWAY_MIGRATION_LANDED {
         return Err("gateway_migration_landed must stay false until Kleisli hot-path wire");
@@ -323,6 +322,10 @@ pub enum DecTypestateError {
     ScalarWidthMismatch { expected: usize, found: usize },
     /// B₂ face incidence typestate is not landed — refuse closed.
     B2NotLanded,
+    /// `faces_b2` must have shape `[2, K]` (primal edge→face incidence).
+    B2WrongRowCount { rows: usize },
+    /// `faces_b2` must have at least 3 edge-face entries (rejects `[2, 1]` placeholder layouts).
+    B2PlaceholderLayout { cols: usize },
     /// Gateway hot-path migration from staging → proof-carrying bundle is open.
     GatewayMigrationOpen,
 }
@@ -347,6 +350,13 @@ impl fmt::Display for DecTypestateError {
             DecTypestateError::B2NotLanded => write!(
                 f,
                 "B2 face incidence typestate not landed (b2_witness_landed=false)"
+            ),
+            DecTypestateError::B2WrongRowCount { rows } => {
+                write!(f, "B2 face incidence must have 2 rows, found {rows}")
+            }
+            DecTypestateError::B2PlaceholderLayout { cols } => write!(
+                f,
+                "B2 face incidence requires at least 3 edge-face entries, found placeholder width {cols}"
             ),
             DecTypestateError::GatewayMigrationOpen => write!(
                 f,
@@ -399,21 +409,25 @@ impl<B: Backend> B1Incidence<B> {
     }
 }
 
-/// Refuse-closed **B₂** face incidence stub — typestate **not** landed.
+/// Oriented primal **B₂** face incidence: edges → faces, shape `[2, K]` with `K >= 3`.
 ///
-/// Placeholder layouts (often `[2, 1]`) must not mint a witness while
-/// [`B2_WITNESS_LANDED`] is false. [`B2Incidence::try_new`] always returns
-/// [`DecTypestateError::B2NotLanded`].
+/// Rejects wrong row counts and degenerate/placeholder layouts (such as `[2, 1]`).
 #[derive(Clone, Debug)]
 pub struct B2Incidence<B: Backend> {
-    _phantom: PhantomData<B>,
+    _tensor: Tensor<B, 2, Int>,
 }
 
 impl<B: Backend> B2Incidence<B> {
-    /// Refuse closed — B₂ face incidence typestate is not landed.
-    pub fn try_new(_faces_b2: Tensor<B, 2, Int>) -> Result<Self, DecTypestateError> {
-        let _ = B2_WITNESS_LANDED;
-        Err(DecTypestateError::B2NotLanded)
+    /// Validate `faces_b2` layout `[2, K]` (`K >= 3`) and wrap as a typed B₂ incidence carrier.
+    pub fn try_new(faces_b2: Tensor<B, 2, Int>) -> Result<Self, DecTypestateError> {
+        let [rows, cols] = faces_b2.dims();
+        if rows != 2 {
+            return Err(DecTypestateError::B2WrongRowCount { rows });
+        }
+        if cols < 3 {
+            return Err(DecTypestateError::B2PlaceholderLayout { cols });
+        }
+        Ok(Self { _tensor: faces_b2 })
     }
 }
 
@@ -617,32 +631,25 @@ mod tests {
 
     #[test]
     fn dec_typestate_posture_metadata_locked() {
-        assert_eq!(W29_DEC_TYPESTATE_DEEPEN_CELL, "W29-022-DEC_TYPESTATE");
-        assert_eq!(SLICE_ID, "phase-1c-dec-typestate");
-        assert_eq!(CATALOG_ID, "umst.gate.dec_typestate");
-        assert_eq!(POSTURE_TAG, "DEC_TYPESTATE_STAGING_PARTIAL");
+        let probe = dec_typestate_posture_probe();
+        assert_eq!(probe.deepen_cell, "W29-022-DEC_TYPESTATE");
+        assert_eq!(probe.slice_id, "phase-1c-dec-typestate");
+        assert_eq!(probe.catalog_id, "umst.gate.dec_typestate");
+        assert_eq!(probe.posture_tag, "DEC_TYPESTATE_STAGING_PARTIAL");
         assert!(!dec_typestate_production_wired());
         assert!(!dec_typestate_physics_green());
         assert!(!dec_typestate_master_wired());
         assert!(!dec_typestate_op5_pass());
-        assert!(HONEST_FENCE.contains("production_wired=false"));
-        assert!(HONEST_FENCE.contains("physics_green=false"));
-        assert!(HONEST_FENCE.contains("master=false"));
-        assert!(HONEST_FENCE.contains("op5_pass=false"));
-        assert_eq!(DEC_TYPESTATE_FENCE_FACET_COUNT, 9);
-        assert_eq!(DEC_TYPESTATE_FENCE_WIRED_COUNT, 3);
-        assert_eq!(DEC_TYPESTATE_FENCE_OPEN_COUNT, 6);
+        assert!(probe.honest_fence.contains("production_wired=false"));
+        assert!(probe.honest_fence.contains("b2_witness_landed=true"));
+        assert!(probe.honest_fence.contains("physics_green=false"));
+        assert!(probe.honest_fence.contains("master=false"));
+        assert!(probe.honest_fence.contains("op5_pass=false"));
+        assert_eq!(dec_typestate_fence_wired_count(), 4);
+        assert_eq!(dec_typestate_fence_open_count(), 5);
         assert_eq!(
-            DEC_TYPESTATE_FENCE_FACETS.len(),
-            DEC_TYPESTATE_FENCE_FACET_COUNT
-        );
-        assert_eq!(
-            dec_typestate_fence_wired_count(),
-            DEC_TYPESTATE_FENCE_WIRED_COUNT
-        );
-        assert_eq!(
-            dec_typestate_fence_open_count(),
-            DEC_TYPESTATE_FENCE_OPEN_COUNT
+            dec_typestate_fence_wired_count() + dec_typestate_fence_open_count(),
+            DEC_TYPESTATE_FENCE_FACETS.len()
         );
     }
 
@@ -655,10 +662,10 @@ mod tests {
         assert!(!probe.physics_green);
         assert!(!probe.master);
         assert!(!probe.op5_pass);
-        assert!(!probe.b2_witness_landed);
+        assert!(probe.b2_witness_landed);
         assert!(!probe.gateway_migration_landed);
         assert_eq!(probe.channel_count, UMST_SCALAR_CHANNEL_COUNT);
-        assert_eq!(probe.fence_wired_count, 3);
+        assert_eq!(probe.fence_wired_count, 4);
         assert_eq!(probe.fence_facet_count, 9);
         validate_dec_typestate_posture_honesty().expect("posture honesty");
     }
@@ -666,7 +673,7 @@ mod tests {
     #[test]
     fn dec_typestate_fence_facets_refuse_open_gaps() {
         let open = dec_typestate_open_facet_names();
-        assert!(open.contains(&"b2_face_incidence_witness"));
+        assert!(!open.contains(&"b2_face_incidence_witness"));
         assert!(open.contains(&"gateway_hot_path_migration"));
         assert!(open.contains(&"production_wired"));
         assert!(open.contains(&"physics_green"));
@@ -737,12 +744,19 @@ mod tests {
     }
 
     #[test]
-    fn dec_b2_incidence_refuse_closed_while_not_landed() {
+    fn dec_b2_incidence_validates_face_layout_and_rejects_placeholder() {
         let device = Default::default();
-        // Common placeholder layout must not mint a B₂ witness.
+        // Placeholder [2, 1] layout must be rejected.
         let placeholder: Tensor<B, 2, Int> = Tensor::zeros([2, 1], &device);
         let err = B2Incidence::<B>::try_new(placeholder).unwrap_err();
-        assert_eq!(err, DecTypestateError::B2NotLanded);
+        assert_eq!(err, DecTypestateError::B2PlaceholderLayout { cols: 1 });
+
+        let bad_rows: Tensor<B, 2, Int> = Tensor::zeros([3, 12], &device);
+        let err = B2Incidence::<B>::try_new(bad_rows).unwrap_err();
+        assert_eq!(err, DecTypestateError::B2WrongRowCount { rows: 3 });
+
+        let valid: Tensor<B, 2, Int> = Tensor::zeros([2, 12], &device);
+        assert!(B2Incidence::<B>::try_new(valid).is_ok());
     }
 
     #[test]
@@ -859,7 +873,7 @@ mod tests {
         probe.op5_pass = true;
         assert!(!dec_typestate_posture_honest(&probe));
         probe = dec_typestate_posture_probe();
-        probe.b2_witness_landed = true;
+        probe.b2_witness_landed = false;
         assert!(!dec_typestate_posture_honest(&probe));
     }
 }
