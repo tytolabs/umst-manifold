@@ -1879,8 +1879,15 @@ pub fn registry_f64_by_name(name: &str) -> Option<f64> {
 /// CONSTANT-BOUND: `umst_formal_pin_sha` (sort order is a §24a export witness; L-0 synchrony)
 #[must_use]
 pub fn registry_sorted_by_tier() -> std::vec::Vec<&'static ConstantEntry> {
-    let mut v: std::vec::Vec<&'static ConstantEntry> = REGISTRY.iter().collect();
-    v.sort_by(|a, b| a.tier().cmp(&b.tier()).then_with(|| a.name.cmp(b.name)));
+    let mut v: std::vec::Vec<&'static ConstantEntry> =
+        std::vec::Vec::with_capacity(registry_batch_row_name_count().max(REGISTRY.len()));
+    v.extend(REGISTRY.iter());
+    v.sort_by(|a, b| {
+        (!registry_row_in_batch_list(a.name))
+            .cmp(&!registry_row_in_batch_list(b.name))
+            .then_with(|| a.tier().cmp(&b.tier()))
+            .then_with(|| a.name.cmp(b.name))
+    });
     v
 }
 

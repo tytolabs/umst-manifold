@@ -167,13 +167,25 @@ pub fn suggested_info_gain_from_batched_nodal_scalars<B: Backend<FloatElem = f32
 
 #[cfg(feature = "epistemic-ppo")]
 pub use crate::ai::epistemic_mi::{
-    clamp_mi_for_landauer, EpistemicStateTracker, MutualInfoEstimator,
+    clamp_mi_for_landauer, EpistemicStateTracker, MiBoundSign, MiOutsideCap, MiStep,
+    MutualInfoEstimator,
 };
+
+/// Histogram MI → certified [`MiStep`] (fallible; refuses estimates outside `[0, ln 2]`).
+#[cfg(feature = "epistemic-ppo")]
+pub fn histogram_info_gain_step(
+    estimator: &mut MutualInfoEstimator,
+    state: &[f64],
+    observation: &[f64],
+) -> Result<MiStep, MiOutsideCap> {
+    estimator.update(state, observation);
+    estimator.try_estimate_step()
+}
 
 /// Histogram MI → batch `info_gain` tensor for the Landauer CBF branch (R2 envelope).
 ///
-/// Updates `estimator` with `(state, observation)` host vectors, clamps to `ln 2`, and returns
-/// `Tensor<B, 1>` shaped `[1]` for gateway admission.
+/// Updates `estimator` with `(state, observation)` host vectors, validates through
+/// [`histogram_info_gain_step`] (`MiStep`), and returns `Tensor<B, 1>` shaped `[1]`.
 #[cfg(feature = "epistemic-ppo")]
 pub fn histogram_info_gain_tensor<B: Backend<FloatElem = f32>>(
     estimator: &mut MutualInfoEstimator,
@@ -181,8 +193,13 @@ pub fn histogram_info_gain_tensor<B: Backend<FloatElem = f32>>(
     observation: &[f64],
     device: &B::Device,
 ) -> Tensor<B, 1> {
-    estimator.update(state, observation);
-    let bits = clamp_mi_for_landauer(estimator.estimate()) as f32;
+    let bits = match histogram_info_gain_step(estimator, state, observation) {
+        Ok(step) => step.nats() as f32,
+        Err(refusal) => match refusal.sign {
+            MiBoundSign::BelowZero | MiBoundSign::NonFinite => 0.0_f32,
+            MiBoundSign::AboveCap => refusal.cap as f32,
+        },
+    };
     Tensor::from_floats([bits], device)
 }
 

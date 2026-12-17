@@ -298,11 +298,22 @@ impl<B: Backend> DesignQueryResult<B> {
     }
 }
 
+pub use super::section_query::{BoundSectionQuery, SectionQuery, SectionQueryRefusal};
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DesignQueryError {
     Decode(DesignDecodeError),
     Compliance(crate::physics::compliance_functional::PhysicsError),
     NonFiniteGradient,
+    NonFiniteMargin,
+}
+
+fn eval_section_port(
+    port: &dyn SectionQuery,
+    section_id: &str,
+) -> Result<AdmissibilityMargin, DesignQueryError> {
+    port.query_section(section_id)
+        .map_err(|_| DesignQueryError::NonFiniteMargin)
 }
 
 /// Agent entry port: v0 read-only, v1 with sensitivities.
@@ -384,11 +395,10 @@ where
             ctx.new_free_energy.clone(),
             ctx.dt_s.clone(),
         );
-        let m = margin_tensor
-            .into_data()
-            .value
-            .into_iter()
-            .fold(0.0_f32, |a, b| if b < a { b } else { a });
+        let margin_values = margin_tensor.into_data().value;
+        let sections = [("v0", margin_values.as_slice())];
+        let bound = BoundSectionQuery::new(&sections);
+        let margin = eval_section_port(&bound, "v0")?;
 
         Ok(DesignQueryResult {
             geometry,
@@ -399,7 +409,7 @@ where
                 penalization_p_gate: gate.penalization_p,
                 eq_rel: opt.eq_rel,
             },
-            margin: AdmissibilityMargin(m),
+            margin,
             d_metric_dz: None,
             d_margin_dz: None,
             witness: DesignQueryWitness {

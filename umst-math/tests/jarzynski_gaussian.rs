@@ -122,7 +122,7 @@ fn gaussian_entropy_production_estimator_and_integral_fluctuation_meter() {
     let n_gore = 2048usize;
     let level = Level::new(1, 20).expect("level");
     let support = (mu - 4.0 * sigma, mu + 4.0 * sigma);
-    let mut rng = SplitMix64(0xa055_1a42_026u64);
+    let mut rng = SplitMix64(0x0a05_51a4_2026_u64);
 
     let mut gore_works = None;
     while gore_works.is_none() {

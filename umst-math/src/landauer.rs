@@ -207,7 +207,7 @@ pub fn landauer_price(bits: u64, temperature: Kelvin) -> Result<Joule, LandauerR
     }
     let (kb_num, kb_den) = boltzmann_exact()?;
     let ln2 = round_outward(ln2_enclosure()?, 10_000_000_000)?;
-    let bits_r = ExactRat::int(i128::try_from(bits).map_err(|_| LandauerRefuse::Overflow)?);
+    let bits_r = ExactRat::int(i128::from(bits));
     let t_iv = temperature.interval();
     let corners = [
         corner_kt(kb_num, bits_r, t_iv.lo(), ln2.lo())?,
@@ -216,6 +216,91 @@ pub fn landauer_price(bits: u64, temperature: Kelvin) -> Result<Joule, LandauerR
         corner_kt(kb_num, bits_r, t_iv.hi(), ln2.hi())?,
     ];
     Joule::from_corners(&corners, kb_den)
+}
+
+/// Direction of a per-step mutual-information bound violation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MiBoundSign {
+    /// Estimate is strictly below `-rounding_bound`.
+    BelowZero,
+    /// Estimate is strictly above `ln2_cap + rounding_bound`.
+    AboveCap,
+    /// Estimate is `NaN` or `±∞`.
+    NonFinite,
+}
+
+/// Typed refusal returned by [`MiStep::try_new`] when a binary-readout MI estimate
+/// lies outside `[0, ln 2]` beyond its floating-point rounding bound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MiOutsideCap {
+    /// Raw estimated mutual information (nats).
+    pub estimate: f64,
+    /// Upper bound derived from the exact `ln 2` rational enclosure (nats).
+    pub cap: f64,
+    /// Sign/kind of the violation.
+    pub sign: MiBoundSign,
+}
+
+/// Typed per-step mutual-information value proved within `[0, ln 2]` up to estimator rounding
+/// (`EPISTEMIC-STEP-REFUSES-OUTSIDE-THE-PROVED-CAP`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MiStep {
+    value: f64,
+}
+
+impl MiStep {
+    /// Upper endpoint of the exact rational `ln 2` enclosure from `crate::stats::interval`.
+    #[must_use]
+    pub fn ln2_cap_from_enclosure() -> f64 {
+        match ln2_enclosure() {
+            Ok(iv) => (iv.hi().num() as f64) / (iv.hi().den() as f64),
+            Err(_) => core::f64::consts::LN_2,
+        }
+    }
+
+    /// Floating-point rounding bound `fp_ops * u` where `u = f64::EPSILON / 2`.
+    #[must_use]
+    pub fn estimator_rounding_bound(fp_ops: usize) -> f64 {
+        (fp_ops as f64) * (f64::EPSILON / f64::from(2u8))
+    }
+
+    /// Construct a certified per-step MI value or refuse with [`MiOutsideCap`].
+    ///
+    /// # Errors
+    /// Returns [`MiOutsideCap`] when `estimate` is non-finite, below `-rounding_bound`,
+    /// or above `ln2_cap + rounding_bound`.
+    pub fn try_new(estimate: f64, fp_ops: usize) -> Result<Self, MiOutsideCap> {
+        let cap = Self::ln2_cap_from_enclosure();
+        let rounding_bound = Self::estimator_rounding_bound(fp_ops);
+        if !estimate.is_finite() {
+            return Err(MiOutsideCap {
+                estimate,
+                cap,
+                sign: MiBoundSign::NonFinite,
+            });
+        }
+        if estimate < -rounding_bound {
+            return Err(MiOutsideCap {
+                estimate,
+                cap,
+                sign: MiBoundSign::BelowZero,
+            });
+        }
+        if estimate > cap + rounding_bound {
+            return Err(MiOutsideCap {
+                estimate,
+                cap,
+                sign: MiBoundSign::AboveCap,
+            });
+        }
+        Ok(Self { value: estimate })
+    }
+
+    /// Certified mutual information in nats.
+    #[must_use]
+    pub const fn nats(self) -> f64 {
+        self.value
+    }
 }
 
 fn corner_kt(

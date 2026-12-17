@@ -4,3 +4,4 @@
 
 #[cfg(feature = "design-query")]
 pub mod query;
+pub mod section_query;

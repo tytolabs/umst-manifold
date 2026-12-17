@@ -229,11 +229,16 @@ impl EmittedStepRecord {
         if temperature_k < 0.0 {
             return Err(EmittedStepWellFormedError::TemperatureNegative);
         }
-        if self.step_mi < 0.0 {
-            return Err(EmittedStepWellFormedError::StepMiNegative);
-        }
-        if self.step_mi > LN_2 {
-            return Err(EmittedStepWellFormedError::StepMiExceedsLog2);
+        if let Err(err) = umst_math::landauer::MiStep::try_new(self.step_mi, 0) {
+            return Err(match err.sign {
+                umst_math::landauer::MiBoundSign::BelowZero => {
+                    EmittedStepWellFormedError::StepMiNegative
+                }
+                umst_math::landauer::MiBoundSign::AboveCap
+                | umst_math::landauer::MiBoundSign::NonFinite => {
+                    EmittedStepWellFormedError::StepMiExceedsLog2
+                }
+            });
         }
         if self.step_cost < 0.0 {
             return Err(EmittedStepWellFormedError::StepCostNegative);

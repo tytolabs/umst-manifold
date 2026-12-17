@@ -450,10 +450,25 @@ impl MutualInfoEstimator {
         self.mi_estimate.max(0.0)
     }
 
+    /// Fallible per-step MI readout checked against the exact `ln 2` enclosure
+    /// (`EPISTEMIC-STEP-REFUSES-OUTSIDE-THE-PROVED-CAP`).
+    pub fn try_estimate_step(&self) -> Result<MiStep, MiOutsideCap> {
+        let samples = if self.total_samples == 0 {
+            1
+        } else {
+            self.total_samples
+        };
+        let fp_ops = usize::try_from(samples).map_or(usize::MAX / 4, |n| n.saturating_mul(4));
+        MiStep::try_new(self.mi_estimate, fp_ops)
+    }
+
     /// MI estimate after Landauer clamp — post-composition scalar for R2 envelope only.
     #[must_use]
     pub fn estimate_clamped_for_landauer(&self) -> f64 {
-        clamp_mi_for_landauer(self.estimate())
+        match self.try_estimate_step() {
+            Ok(step) => step.nats(),
+            Err(_) => clamp_mi_for_landauer(self.estimate()),
+        }
     }
 
     #[must_use]
@@ -714,6 +729,8 @@ pub fn epistemic_bonus_from_mi(beta: f64, mi: f64, prior_mi: Option<f64>) -> f64
     beta * mi + exploration
 }
 
+pub use umst_math::landauer::{MiBoundSign, MiOutsideCap, MiStep};
+
 /// Per-step MI upper bound from catalog trace contract (`stepMI ≤ ln 2`).
 #[must_use]
 pub fn clamp_mi_for_landauer(mi: f64) -> f64 {
@@ -825,7 +842,7 @@ mod tests {
         let mut est = MutualInfoEstimator::new(2, 2);
         const SAMPLE_N: u64 = 300;
         for i in 0..SAMPLE_N {
-            let x = i as f64 / f64::from(SAMPLE_N);
+            let x = i as f64 / (SAMPLE_N as f64);
             est.update(&[x, x], &[x, x]);
         }
         assert!(est.is_warm());
@@ -996,5 +1013,43 @@ mod tests {
         assert_eq!(probe.fence_deferred_count, 2);
         assert_eq!(probe.wire_hops_closed, 3);
         validate_epistemic_mi_honesty().expect("honesty");
+    }
+
+    #[test]
+    fn mi_step_refuses_outside_cap_and_agrees_with_trace_check() {
+        let over = 2.0 * std::f64::consts::LN_2;
+        let err_over = MiStep::try_new(over, 16).expect_err("2*ln2 must be refused");
+        assert_eq!(err_over.sign, MiBoundSign::AboveCap);
+        assert!((err_over.estimate - over).abs() < 1e-15);
+        assert!(err_over.cap > 0.693_147_18 && err_over.cap < 0.693_147_19);
+
+        let neg = -0.25_f64;
+        let err_neg = MiStep::try_new(neg, 16).expect_err("negative MI must be refused");
+        assert_eq!(err_neg.sign, MiBoundSign::BelowZero);
+        assert!((err_neg.estimate - neg).abs() < 1e-15);
+
+        let inside = 0.35_f64;
+        let ok_step = MiStep::try_new(inside, 16).expect("in-cap MI must pass unchanged");
+        assert!((ok_step.nats() - inside).abs() < 1e-15);
+
+        #[cfg(feature = "ros2-contract")]
+        {
+            use crate::ros::epistemic_trace::{EmittedStepRecord, EmittedStepWellFormedError};
+            let t_k = 300.0_f64;
+            let rec_ok = EmittedStepRecord::new(ok_step.nats(), 1.0e-21);
+            assert!(rec_ok.check_emitted_trace_well_formed(t_k).is_ok());
+
+            let rec_over = EmittedStepRecord::new(over, 1.0e-21);
+            assert_eq!(
+                rec_over.check_emitted_trace_well_formed(t_k),
+                Err(EmittedStepWellFormedError::StepMiExceedsLog2)
+            );
+
+            let rec_neg = EmittedStepRecord::new(neg, 1.0e-21);
+            assert_eq!(
+                rec_neg.check_emitted_trace_well_formed(t_k),
+                Err(EmittedStepWellFormedError::StepMiNegative)
+            );
+        }
     }
 }

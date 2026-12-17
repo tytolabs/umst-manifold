@@ -202,11 +202,13 @@ fn compute_keyed_mac(
     *hasher.finalize().as_bytes()
 }
 
+type KemEncryptedParts = (Vec<u8>, Vec<u8>, [u8; 32]);
+
 fn encrypt_with_kem(
     recipient_kem_pk: &[u8],
     associated_data: &[u8],
     plaintext: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>, [u8; 32]), PqJobBundleError> {
+) -> Result<KemEncryptedParts, PqJobBundleError> {
     let pk = kyber1024::PublicKey::from_bytes(recipient_kem_pk)
         .map_err(|_| PqJobBundleError::MalformedCryptoMaterial("ML-KEM-1024 public key"))?;
     let (ss, ct) = kyber1024::encapsulate(&pk);
@@ -635,28 +637,30 @@ fn result_associated_data(
     ad
 }
 
-fn result_signing_transcript(
-    schema: &str,
+struct ResultSigningTranscriptInput<'a> {
+    schema: &'a str,
     ucrs_seq: u64,
-    job_id: &str,
-    input_bundle_sha256: &[u8; 32],
-    output_sha256: &[u8; 32],
-    ephemeral_sign_pk: &[u8],
-    kem_ct: &[u8],
-    ciphertext: &[u8],
-    mac: &[u8; 32],
-) -> Vec<u8> {
+    job_id: &'a str,
+    input_bundle_sha256: &'a [u8; 32],
+    output_sha256: &'a [u8; 32],
+    ephemeral_sign_pk: &'a [u8],
+    kem_ct: &'a [u8],
+    ciphertext: &'a [u8],
+    mac: &'a [u8; 32],
+}
+
+fn result_signing_transcript(input: &ResultSigningTranscriptInput<'_>) -> Vec<u8> {
     let mut msg = Vec::new();
     push_len_prefixed(&mut msg, RESULT_SIG_DOMAIN);
-    push_len_prefixed(&mut msg, schema.as_bytes());
-    msg.extend_from_slice(&ucrs_seq.to_le_bytes());
-    push_len_prefixed(&mut msg, job_id.as_bytes());
-    msg.extend_from_slice(input_bundle_sha256);
-    msg.extend_from_slice(output_sha256);
-    push_len_prefixed(&mut msg, ephemeral_sign_pk);
-    push_len_prefixed(&mut msg, kem_ct);
-    push_len_prefixed(&mut msg, ciphertext);
-    msg.extend_from_slice(mac);
+    push_len_prefixed(&mut msg, input.schema.as_bytes());
+    msg.extend_from_slice(&input.ucrs_seq.to_le_bytes());
+    push_len_prefixed(&mut msg, input.job_id.as_bytes());
+    msg.extend_from_slice(input.input_bundle_sha256);
+    msg.extend_from_slice(input.output_sha256);
+    push_len_prefixed(&mut msg, input.ephemeral_sign_pk);
+    push_len_prefixed(&mut msg, input.kem_ct);
+    push_len_prefixed(&mut msg, input.ciphertext);
+    msg.extend_from_slice(input.mac);
     msg
 }
 
@@ -814,17 +818,17 @@ pub fn pack_result_envelope(
     let (kem_ciphertext, ciphertext, mac) =
         encrypt_with_kem(node0_kem_pk, &ad, plaintext_result)?;
 
-    let transcript = result_signing_transcript(
-        PQ_RESULT_ENVELOPE_SCHEMA,
+    let transcript = result_signing_transcript(&ResultSigningTranscriptInput {
+        schema: PQ_RESULT_ENVELOPE_SCHEMA,
         ucrs_seq,
         job_id,
-        &input_bundle_sha256,
-        &output_sha256,
-        &ephemeral_pk,
-        &kem_ciphertext,
-        &ciphertext,
-        &mac,
-    );
+        input_bundle_sha256: &input_bundle_sha256,
+        output_sha256: &output_sha256,
+        ephemeral_sign_pk: &ephemeral_pk,
+        kem_ct: &kem_ciphertext,
+        ciphertext: &ciphertext,
+        mac: &mac,
+    });
     let sig = dilithium3::detached_sign(&transcript, &eph_sk);
     drop(ephemeral);
 
@@ -874,17 +878,17 @@ pub fn verify_and_unpack_result(
     let sig = dilithium3::DetachedSignature::from_bytes(&envelope.signature)
         .map_err(|_| PqJobBundleError::MalformedCryptoMaterial("ML-DSA-65 signature"))?;
 
-    let transcript = result_signing_transcript(
-        &envelope.schema,
-        envelope.ucrs_seq,
-        &envelope.job_id,
-        &envelope.input_bundle_sha256,
-        &envelope.output_sha256,
-        &envelope.ephemeral_sign_pk,
-        &envelope.kem_ciphertext,
-        &envelope.ciphertext,
-        &envelope.mac,
-    );
+    let transcript = result_signing_transcript(&ResultSigningTranscriptInput {
+        schema: &envelope.schema,
+        ucrs_seq: envelope.ucrs_seq,
+        job_id: &envelope.job_id,
+        input_bundle_sha256: &envelope.input_bundle_sha256,
+        output_sha256: &envelope.output_sha256,
+        ephemeral_sign_pk: &envelope.ephemeral_sign_pk,
+        kem_ct: &envelope.kem_ciphertext,
+        ciphertext: &envelope.ciphertext,
+        mac: &envelope.mac,
+    });
     dilithium3::verify_detached_signature(&sig, &transcript, &pk)
         .map_err(|_| PqJobBundleError::InvalidSignature)?;
 

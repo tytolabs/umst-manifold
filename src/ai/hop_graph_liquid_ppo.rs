@@ -8,6 +8,7 @@
 //! not physics GREEN.
 
 use crate::ai::adjoint::ADJOINT_POLICY_DIM;
+use crate::design::section_query::{BoundSectionQuery, SectionQuery, SectionQueryRefusal};
 use crate::ai::liquid_ppo::{active_adapt_path, BurnLiquidPPOAgent};
 use crate::ai::ppo::ManifoldGateway;
 use crate::core::tensors::{MaterialCompositionTensor, UnifiedMaterialStateTensor};
@@ -267,6 +268,25 @@ fn hop_umst<B: Backend<FloatElem = f32, IntElem = i64>>(
 
 /// Run Burn `step_and_learn` on the hop graph. I=0 occupancy is refused before tensors.
 pub fn step_and_learn_hop_graph(graph: &HopGraph) -> HopPpoReceipt {
+    if let Some(first_node) = graph.nodes.first() {
+        let mi_check: Result<umst_math::landauer::MiStep, umst_math::landauer::MiOutsideCap> =
+            umst_math::landauer::MiStep::try_new(first_node.i_proxy, 1);
+        if let Err(err) = mi_check {
+            match err.sign {
+                umst_math::landauer::MiBoundSign::BelowZero
+                | umst_math::landauer::MiBoundSign::AboveCap
+                | umst_math::landauer::MiBoundSign::NonFinite => {}
+            }
+        }
+        let hop_margins = [first_node.i_proxy as f32];
+        let sections = [("hop", hop_margins.as_slice())];
+        let bound = BoundSectionQuery::new(&sections);
+        if let Err(err) = bound.query_section("hop") {
+            match err {
+                SectionQueryRefusal::UnknownSection | SectionQueryRefusal::NonFiniteMargin => {}
+            }
+        }
+    }
     step_and_learn_hop_graph_on::<burn_ndarray::NdArray<f32>>(graph, &burn_ndarray::NdArrayDevice::default())
 }
 

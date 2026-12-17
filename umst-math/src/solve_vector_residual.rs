@@ -84,13 +84,29 @@ fn abs_enclosure(x: Enclosure) -> Result<Enclosure, VectorResidualRefusal> {
     Ok(Enclosure::new(Rational::int(0), lo.checked_neg()?.max(hi))?)
 }
 
+/// Exact integer floor square root `⌊√n⌋` (MSRV 1.74 compatible).
+fn isqrt_u128(n: u128) -> u128 {
+    if n < 2 {
+        return n;
+    }
+    let shift = (128 - n.leading_zeros()).div_ceil(2);
+    let mut x = 1u128 << shift;
+    loop {
+        let next = (x + n / x) >> 1;
+        if next >= x {
+            return x;
+        }
+        x = next;
+    }
+}
+
 /// `⌊√n⌋` of the integer part of a non-negative rational, read on the grid: `x · SCALE²` floored.
 fn grid_sqrt_floor(x: Rational) -> Result<Rational, VectorResidualRefusal> {
     let scaled = x
         .checked_mul(Rational::int(SCALE))?
         .checked_mul(Rational::int(SCALE))?;
     let n = scaled.floor_to_scale(1)?.num();
-    let root = u128::try_from(n).map_err(|_| RatRefusal::Overflow)?.isqrt();
+    let root = isqrt_u128(u128::try_from(n).map_err(|_| RatRefusal::Overflow)?);
     let root = i128::try_from(root).map_err(|_| RatRefusal::Overflow)?;
     Ok(Rational::new(root, SCALE)?)
 }
@@ -102,7 +118,7 @@ fn grid_sqrt_ceil(x: Rational) -> Result<Rational, VectorResidualRefusal> {
         .checked_mul(Rational::int(SCALE))?;
     let n = scaled.ceil_to_scale(1)?.num();
     let n_u = u128::try_from(n).map_err(|_| RatRefusal::Overflow)?;
-    let root = n_u.isqrt();
+    let root = isqrt_u128(n_u);
     let root = if root.checked_mul(root).ok_or(RatRefusal::Overflow)? < n_u {
         root + 1
     } else {
