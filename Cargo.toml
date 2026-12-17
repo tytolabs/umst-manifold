@@ -39,7 +39,7 @@ categories = ["science", "mathematics", "simulation"]
 autobins = false
 
 [features]
-default = ["ndarray"]
+default = ["ndarray", "ucrs-provenance"]
 # CPU backend — always builds in CI without system libraries.
 ndarray = []
 # macOS: link Apple Accelerate (vecLib) for BLAS-heavy matmul; forward-only to burn-ndarray.
@@ -196,6 +196,11 @@ path = "src/bin/mitc_slender_column_cli.rs"
 [[bin]]
 name = "rk4_step_cli"
 path = "src/bin/rk4_step_cli.rs"
+
+[[bin]]
+name = "cold_wire_origin_check"
+path = "src/bin/cold_wire_origin_check.rs"
+required-features = ["ucrs-provenance"]
 
 [[test]]
 name = "fracture_gamma_convergence"

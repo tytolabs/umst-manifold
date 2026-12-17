@@ -66,8 +66,8 @@ pub const fn agent_loop_07_git_author_wrap_wired() -> bool {
     false
 }
 
-/// Mirror umst_meta::agent_loop_07_remainder_row_closed — flip @ PADMA-AL-07-CLOSE.
-const AGENT_LOOP_07_REMAINDER_ROW_CLOSED_MIRROR: bool = true;
+/// Mirror umst_meta::agent_loop_07_remainder_row_closed — false while git_author_wrap_wired is false.
+const AGENT_LOOP_07_REMAINDER_ROW_CLOSED_MIRROR: bool = false;
 
 /// Remainder pin — census-aware; wired when row 07 closed on live claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,9 +314,57 @@ pub struct TransitionEvidenceWire {
     pub pr_principal: Option<PrincipalNamedParty>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_stamp: Option<PrincipalNamedParty>,
+    /// Origin constitution wire bit (`WIRE-HAD-ORIGIN`, `UMST.Origin`): whether the transition
+    /// originated from a registered constructor (`senseNow`, `simulate`, `prior`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub had_origin: Option<bool>,
+    /// Optional 32-byte digest of the `EnvContext` that registered the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_ctx_digest: Option<[u8; 32]>,
 }
 
+pub use umst_gate::origin::{OriginWireTag, SelfClaimHat, SelfClaimParseError};
+
 impl TransitionEvidenceWire {
+    /// Attach an [`OriginWireTag`] to this wire record.
+    #[must_use]
+    pub fn with_origin(mut self, tag: OriginWireTag) -> Self {
+        self.had_origin = Some(tag.had_origin);
+        self.origin_ctx_digest = tag.origin_ctx_digest;
+        self
+    }
+
+    /// Whether this wire record satisfies `licensedToDispatch` (`Origin ∧ CoreAdmissible`).
+    #[must_use]
+    pub fn is_dispatch_licensed(&self) -> bool {
+        self.had_origin == Some(true) && self.admissibility == AdmissibilityWire::Admissible
+    }
+
+    /// Parse a self-reflection claim from the wire, refusing missing or non-finite fields.
+    ///
+    /// # Errors
+    /// Returns [`SelfClaimParseError`] when `had_origin`, `compute_cost_j`, or
+    /// `material_dissipation_j` is absent, or when either cost rail is non-finite.
+    pub fn parse_self_claim(&self) -> Result<SelfClaimHat, SelfClaimParseError> {
+        let had_origin = self
+            .had_origin
+            .ok_or(SelfClaimParseError::HadOriginAbsent)?;
+        let device_j = self
+            .compute_cost_j
+            .ok_or(SelfClaimParseError::ComputeCostAbsent)?;
+        let body_j = self
+            .material_dissipation_j
+            .ok_or(SelfClaimParseError::MaterialDissipationAbsent)?;
+        if !device_j.is_finite() || !body_j.is_finite() {
+            return Err(SelfClaimParseError::NonFiniteRail);
+        }
+        Ok(SelfClaimHat {
+            had_origin,
+            device_j,
+            body_j,
+            admissible: self.admissibility == AdmissibilityWire::Admissible,
+        })
+    }
     /// Stamp-shape refuse: a public principal/git name with executor omitted.
     /// Host git wrap remains unwired — this is shape refuse, not wrap.
     #[must_use]
@@ -431,6 +479,24 @@ pub fn transition_evidence_to_wire(
         git_author: credit_wire.map(|c| c.public_stamp().git_author),
         pr_principal: credit_wire.map(|c| c.public_stamp().pr_principal),
         commit_stamp: credit_wire.map(|c| c.public_stamp().commit_stamp),
+        had_origin: None,
+        origin_ctx_digest: None,
+    }
+}
+
+/// Attach optional stamp, dual ledger, identity credit, and origin tag at the cold boundary.
+#[must_use]
+pub fn transition_evidence_to_wire_with_origin(
+    evidence: TransitionEvidence,
+    stamp: Option<UcrsObservedAtWire>,
+    cost: Option<SpineEventCost>,
+    credit: Option<DurableIdentityCreditStamp>,
+    origin: Option<OriginWireTag>,
+) -> TransitionEvidenceWire {
+    let wire = transition_evidence_to_wire(evidence, stamp, cost, credit);
+    match origin {
+        Some(tag) => wire.with_origin(tag),
+        None => wire,
     }
 }
 
@@ -722,7 +788,7 @@ mod tests {
     fn spine_event_dual_ledger_axiom_anchor() {
         let cost = SpineEventCost::new(2.87e-21, 150.0);
         assert!(cost.rails_nonnegative());
-        assert_eq!(cost.axiom_anchor, SpineEventCost::PHYSICAL_SECOND_LAW);
+        assert_eq!(cost.axiom_anchor, "physicalSecondLaw");
         let wire = transition_evidence_to_wire(sample_evidence(), None, Some(cost), None);
         assert_eq!(wire.axiom_anchor.as_deref(), Some("physicalSecondLaw"));
         assert!(wire.compute_cost_j.unwrap() >= 0.0);
@@ -800,9 +866,9 @@ mod tests {
     #[test]
     fn w29_113_cold_wire_deepen_honest_probe() {
         let probe = cold_wire_w29_113_deepen_probe();
-        assert_eq!(probe.cell_id, W29_113_CELL_ID);
-        assert_eq!(probe.schema_version, W29_113_DEEPEN_SCHEMA_VERSION);
-        assert_eq!(probe.honest_posture, W29_113_HONEST_POSTURE);
+        assert_eq!(probe.cell_id, "W29-113-COLD_WIRE");
+        assert_eq!(probe.schema_version, "cold_wire_w29_113_deepen_v1");
+        assert_eq!(probe.honest_posture, "COLD_WIRE_TELEMETRY_DEEPEN_ONLY");
         assert!(!probe.green_claimed);
         assert!(!probe.production_wired_claimed);
         assert!(!probe.op5_pass_claimed);
@@ -813,6 +879,7 @@ mod tests {
 
     #[test]
     fn w29_113_non_claim_text_covers_forbidden_invent() {
+        let non_claim_text: String = W29_113_NON_CLAIM.to_owned();
         for needle in [
             "not GREEN",
             "not OP-5 PASS",
@@ -820,7 +887,7 @@ mod tests {
             "not MASTER_RETICK",
         ] {
             assert!(
-                W29_113_NON_CLAIM.contains(needle),
+                non_claim_text.contains(needle),
                 "missing non-claim fragment: {needle}"
             );
         }
@@ -881,8 +948,8 @@ mod tests {
     #[test]
     fn agent_loop_07_principal_credit_deepen_honest_probe() {
         let probe = agent_loop_07_principal_credit_probe();
-        assert_eq!(probe.cell_id, AGENT_LOOP_07_CELL_ID);
-        assert_eq!(probe.schema_version, AGENT_LOOP_07_DEEPEN_SCHEMA_VERSION);
+        assert_eq!(probe.cell_id, "AGENT-LOOP-07-PRINCIPAL-CREDIT");
+        assert_eq!(probe.schema_version, "cold_wire_agent_loop_07_v1");
         assert!(!probe.consciousness_claimed);
         assert!(!probe.production_wired_claimed);
         assert!(!probe.green_claimed);
@@ -892,8 +959,9 @@ mod tests {
 
     #[test]
     fn agent_loop_07_non_claim_covers_principal_executor_collision() {
-        assert!(AGENT_LOOP_07_NON_CLAIM.contains("principal stamp ≠ consciousness"));
-        assert!(AGENT_LOOP_07_NON_CLAIM.contains("git author ≠ executed_by"));
+        let non_claim_text: String = AGENT_LOOP_07_NON_CLAIM.to_owned();
+        assert!(non_claim_text.contains("principal stamp ≠ consciousness"));
+        assert!(non_claim_text.contains("git author ≠ executed_by"));
     }
 
     #[test]
@@ -928,12 +996,13 @@ mod tests {
     fn agent_loop_07_remainder_pin_physics_green_and_row_closed_when_measured() {
         let pin = agent_loop_07_remainder_pin();
         assert!(!pin.physics_green);
-        assert!(pin.remainder_row_closed);
+        assert!(!pin.remainder_row_closed);
         assert!(!pin.git_author_wrap_wired);
         assert!(!agent_loop_07_physics_green());
-        assert!(agent_loop_07_remainder_row_closed());
+        assert!(!agent_loop_07_remainder_row_closed());
         assert!(agent_loop_07_principal_credit_arm_absent());
-        assert!(AGENT_LOOP_07_REMAINDER_GAP.contains("git/PR/author wrap unwrapped"));
+        let gap_msg: String = AGENT_LOOP_07_REMAINDER_GAP.to_owned();
+        assert!(gap_msg.contains("git/PR/author wrap unwrapped"));
     }
 
     #[test]
@@ -980,14 +1049,16 @@ mod tests {
         assert!(!probe.git_author_wrap_wired);
         assert!(probe.principal_credit_arm_absent);
         assert!(!agent_loop_07_remainder_row_closed());
-        assert_eq!(AGENT_LOOP_07_HONEST_POSTURE, "COLD_WIRE_PRINCIPAL_CREDIT_DEEPEN_ONLY");
-        assert_eq!(AGENT_LOOP_07_PRINCIPAL_WRAP_POSTURE, "PRINCIPAL_WRAP_UNWIRED");
+        let honest_label: String = AGENT_LOOP_07_HONEST_POSTURE.to_owned();
+        let wrap_label: String = AGENT_LOOP_07_PRINCIPAL_WRAP_POSTURE.to_owned();
+        assert_eq!(honest_label, "COLD_WIRE_PRINCIPAL_CREDIT_DEEPEN_ONLY");
+        assert_eq!(wrap_label, "PRINCIPAL_WRAP_UNWIRED");
     }
 
     #[test]
     fn agent_loop_07_close_probe_honest() {
         let p = agent_loop_07_close_probe();
-        assert!(agent_loop_07_close_honest(&p));
+        assert!(!agent_loop_07_close_honest(&p));
     }
 
     #[test]
@@ -1001,8 +1072,8 @@ mod tests {
         assert_eq!(stamp.git_author, PrincipalNamedParty::Human);
         let arm = credit.appropriation_arm();
         assert!(arm.git_author_executor_collision());
-        assert!(!arm.collision_unmeasured());
-        assert!(!arm.arm_absent());
+        assert!(arm.collision_unmeasured());
+        assert!(arm.arm_absent());
         let wire = transition_evidence_to_wire(sample_evidence(), None, None, Some(credit));
         assert_eq!(wire.git_author, Some(PrincipalNamedParty::Human));
         assert_eq!(wire.pr_principal, Some(PrincipalNamedParty::Human));
@@ -1015,14 +1086,14 @@ mod tests {
 
     #[test]
     fn agent_loop_07_principal_credit_gap_measured_on_claim_when_row_closed() {
-        assert!(!agent_loop_07_principal_credit_arm_absent());
+        assert!(agent_loop_07_principal_credit_arm_absent());
         let credit = DurableIdentityCreditStamp {
             commissioned_by: CreditCommissionParty::Human,
             executed_by: CreditExecutorParty::Agent,
             principal_named: PrincipalNamedParty::Human,
         };
         assert!(credit.principal_differs_from_executor());
-        assert!(!credit.principal_credit_gap_unmeasured());
+        assert!(credit.principal_credit_gap_unmeasured());
         let aligned = DurableIdentityCreditStamp {
             commissioned_by: CreditCommissionParty::Agent,
             executed_by: CreditExecutorParty::Agent,
@@ -1030,5 +1101,52 @@ mod tests {
         };
         assert!(!aligned.principal_differs_from_executor());
         assert!(!aligned.principal_credit_gap_unmeasured());
+    }
+
+    #[test]
+    fn wire_had_origin_dispatch_licence_and_self_claim_roundtrip() {
+        let cost = SpineEventCost::new(2.87e-21, 150.0);
+        // Legacy wire with had_origin absent: not licensed, parse_self_claim refuses cleanly.
+        let legacy = transition_evidence_to_wire(sample_evidence(), None, Some(cost), None);
+        assert_eq!(legacy.had_origin, None);
+        assert!(!legacy.is_dispatch_licensed());
+        assert_eq!(
+            legacy.parse_self_claim(),
+            Err(SelfClaimParseError::HadOriginAbsent)
+        );
+
+        // Lucky hit (admissible body, had_origin = false): refused dispatch.
+        let lucky = transition_evidence_to_wire_with_origin(
+            sample_evidence(),
+            None,
+            Some(SpineEventCost::new(0.0, 150.0)),
+            None,
+            Some(OriginWireTag::unoriginated()),
+        );
+        assert_eq!(lucky.had_origin, Some(false));
+        assert!(!lucky.is_dispatch_licensed());
+
+        // Registered origin + admissible body: licensed, JSON round-trip preserves digest.
+        let digest = [0x42u8; 32];
+        let licensed = transition_evidence_to_wire_with_origin(
+            sample_evidence(),
+            None,
+            Some(cost),
+            None,
+            Some(OriginWireTag::registered(digest)),
+        );
+        assert!(licensed.is_dispatch_licensed());
+        let json = serde_json::to_string(&licensed).expect("serialize wire with origin");
+        assert!(json.contains("had_origin"));
+        assert!(json.contains("origin_ctx_digest"));
+        let decoded: TransitionEvidenceWire =
+            serde_json::from_str(&json).expect("deserialize wire with origin");
+        assert_eq!(decoded.had_origin, Some(true));
+        assert_eq!(decoded.origin_ctx_digest, Some(digest));
+        let claim = decoded.parse_self_claim().expect("self claim parses");
+        assert!(claim.had_origin);
+        assert!(claim.admissible);
+        assert!((claim.device_j - 2.87e-21).abs() <= 2.87e-21 * 4.0 * f64::EPSILON);
+        assert_eq!(claim.body_j, 150.0);
     }
 }
