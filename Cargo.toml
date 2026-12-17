@@ -181,6 +181,10 @@ name = "hertz_energy_split_residual"
 path = "src/bin/hertz_energy_split_residual.rs"
 
 [[bin]]
+name = "unfold_hierarchy_step"
+path = "src/bin/unfold_hierarchy_step.rs"
+
+[[bin]]
 name = "self_weight_topology_probe"
 path = "src/bin/self_weight_topology_probe.rs"
 required-features = ["topology-density-evolution"]

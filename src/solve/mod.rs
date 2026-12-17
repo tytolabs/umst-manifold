@@ -5,19 +5,50 @@
 //! Termination is energy + problem-derived tolerance, not a compiled `max_iters` ceiling.
 //! Physics solver sites adopt these wrappers in follow-on cells; this crate stays honest open.
 
+pub mod adaptive_atlas_burn_blocks;
+pub mod atlas;
 pub mod calibration_fit;
 pub mod cap_migration;
 pub mod combinator_posture;
 pub mod control_flow_iterate_budget;
 pub mod dissipation_step;
+pub mod distributed;
+pub mod entropy_flux_step;
 pub mod implicit_adjoint;
 pub mod jarzynski_work;
+pub mod lens_bayes;
 pub mod manifold_state;
+pub mod marking_policy;
 pub mod package_energy_meter;
+pub mod receding;
 pub mod scalar_residual_unfold;
+pub mod stochastic_outcome;
+pub mod surrogate_certified;
 pub mod tensor_state_certificate;
+pub mod transfer_lens;
 
+pub use adaptive_atlas_burn_blocks::{BlockTensor, BlockTensorRefusal, ForwardErrorGrade};
+pub use atlas::{Atlas, AtlasRefusal, FaceLaw, MaterialState, Move, Section};
 pub use calibration_fit::{calibrate, CalibrationModel, CalibrationRefuse};
+pub use distributed::{merge_consensus_unfold, DistributedParticipant, DistributedRefusal, MergedCertificate};
+pub use entropy_flux_step::{
+    check_entropy_flux_step, chorin_split_energy_balance, ChorinSplitBalance, EntropyFluxRefusal,
+    EntropyFluxStepReport,
+};
+pub use lens_bayes::{AtlasBayesLens, AtlasSolveLens, AtlasSolveView, BayesianPosterior, LensBayesRefusal};
+pub use marking_policy::{
+    hysteresis_decision, independent_set_rounds, select_by, MarkingCandidate, MarkingOutcomeRow,
+    MarkingPolicy, MarkingRefusal,
+};
+pub use receding::{certify_receding_horizon, RecedingRefusal, RecedingStepOutcome};
+pub use stochastic_outcome::{
+    evaluate_stochastic_outcome, gelman_rubin_r_hat, StochasticOutcome, StochasticRefusal,
+};
+pub use surrogate_certified::{
+    certify_proposal, CertificateKind, CertificateRefusal, Certified, CheckedCertificate,
+    LyapunovCert, Proposer, ResidualCert,
+};
+pub use transfer_lens::{TransferDefect, TransferLens};
 pub use cap_migration::{CapMigrationDisposition, CapMigrationSite, CAP_MIGRATION_SITES};
 pub use combinator_posture::{
     manifold_solve_combinator_honest, manifold_solve_combinator_probe,

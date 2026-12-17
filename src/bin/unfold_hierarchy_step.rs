@@ -1,0 +1,474 @@
+// SPDX-FileCopyrightText: 2026 Santhosh Shyamsundar and Santosh Prabhu Shenbagamoorthy
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Dedicated CLI entry point for the adaptive unfold hierarchy (`PACK-09` Slice 1).
+//!
+//! Usage: `unfold_hierarchy_step --input <path.json>`
+//!
+//! Reads a JSON specification of an adaptive unfold hierarchy step (atlas section, block tensor,
+//! marking candidates, hysteresis parameters, distributed consensus participants, receding-horizon
+//! barriers, stochastic chains, and coarse/fine lax discretisations), executes every stage of the
+//! 10 `umst_manifold::solve::*` modules on the caller-supplied state, and surfaces any typed
+//! domain refusal honestly on stderr with exit code 2 (zero error hiding, zero defaults).
+
+use core::fmt;
+use core::num::NonZeroU32;
+use std::process::ExitCode;
+
+use serde::Deserialize;
+use umst_algebra::refine_or_coarsen::{DwellRule, DwellState, Enclosure, RefineInput};
+use umst_algebra::ExactRat;
+use umst_manifold::solve::adaptive_atlas_burn_blocks::{
+    BlockTensor, BlockTensorRefusal, ForwardErrorGrade,
+};
+use umst_manifold::solve::atlas::{
+    compose_unfold_hierarchy_step, Atlas, AtlasRefusal, FaceLaw, MaterialState, Move, Section,
+};
+use umst_manifold::solve::distributed::{
+    merge_consensus_unfold, DistributedParticipant, DistributedRefusal, MergedCertificate,
+};
+use umst_manifold::solve::entropy_flux_step::{
+    check_entropy_flux_step, chorin_split_energy_balance, ChorinSplitBalance, EntropyFluxRefusal,
+    EntropyFluxStepReport,
+};
+use umst_manifold::solve::lens_bayes::{
+    atlas_lens_roundtrip, AtlasBayesLens, AtlasSolveLens, AtlasSolveView, BayesianPosterior,
+    LensBayesRefusal,
+};
+use umst_manifold::solve::marking_policy::{
+    hysteresis_decision, independent_set_rounds, select_by, MarkingCandidate, MarkingOutcomeRow,
+    MarkingPolicy, MarkingRefusal,
+};
+use umst_manifold::solve::receding::{
+    certify_receding_horizon, RecedingRefusal, RecedingStepOutcome,
+};
+use umst_manifold::solve::stochastic_outcome::{
+    evaluate_stochastic_outcome, gelman_rubin_r_hat, StochasticOutcome, StochasticRefusal,
+};
+use umst_manifold::solve::surrogate_certified::{
+    certify_proposal, CertificateKind, CertificateRefusal, Certified, CheckedCertificate,
+    LyapunovCert, Proposer, ResidualCert,
+};
+use umst_manifold::solve::transfer_lens::{TransferDefect, TransferLens};
+use umst_math::solve_combinator::EnergySpendProvenance;
+use umst_math::solve_lax_discretisation::{
+    DiscretisationGrade, DiscretisationRefusal, EventLedger, LaxDiscretised,
+};
+
+/// Typed top-level refusals for `unfold_hierarchy_step`.
+#[derive(Debug)]
+enum UnfoldHierarchyRefusal {
+    MissingInputPath,
+    Io(std::io::Error),
+    Parse(serde_json::Error),
+    InvalidRational(&'static str),
+    ZeroDwellEvaluations,
+    Atlas(AtlasRefusal),
+    BlockTensor(BlockTensorRefusal),
+    Marking(MarkingRefusal),
+    Certificate(CertificateRefusal),
+    Discretisation(DiscretisationRefusal),
+    Distributed(DistributedRefusal),
+    EntropyFlux(EntropyFluxRefusal),
+    LensBayes(LensBayesRefusal),
+    Receding(RecedingRefusal),
+    Stochastic(StochasticRefusal),
+    Composition(String),
+}
+
+impl fmt::Display for UnfoldHierarchyRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingInputPath => write!(f, "usage: unfold_hierarchy_step --input <path.json>"),
+            Self::Io(e) => write!(f, "io error: {e}"),
+            Self::Parse(e) => write!(f, "json parse error: {e}"),
+            Self::InvalidRational(field) => write!(f, "invalid exact rational in field {field}"),
+            Self::ZeroDwellEvaluations => write!(f, "dwell_evaluations must be positive"),
+            Self::Atlas(e) => write!(f, "atlas refusal: {e}"),
+            Self::BlockTensor(e) => write!(f, "block tensor refusal: {e}"),
+            Self::Marking(e) => write!(f, "marking policy refusal: {e}"),
+            Self::Certificate(e) => write!(f, "certificate refusal: {e}"),
+            Self::Discretisation(e) => write!(f, "discretisation refusal: {e:?}"),
+            Self::Distributed(e) => write!(f, "distributed consensus refusal: {e}"),
+            Self::EntropyFlux(e) => write!(f, "entropy flux refusal: {e}"),
+            Self::LensBayes(e) => write!(f, "lens/bayes refusal: {e}"),
+            Self::Receding(e) => write!(f, "receding horizon refusal: {e}"),
+            Self::Stochastic(e) => write!(f, "stochastic outcome refusal: {e}"),
+            Self::Composition(msg) => write!(f, "hierarchy composition refusal: {msg}"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RatSpec {
+    num: i128,
+    den: i128,
+}
+
+#[derive(Deserialize)]
+struct CellSpec {
+    cell_id: u64,
+    level: u32,
+    free_energy: f64,
+    conserved_mass: f64,
+}
+
+#[derive(Deserialize)]
+struct SeamSpec {
+    seam: u32,
+    left_cell: u64,
+    right_cell: u64,
+    flux: f64,
+}
+
+#[derive(Deserialize)]
+struct CandidateSpec {
+    cell_id: u64,
+    bits: f64,
+    joules: f64,
+    neighbors: Vec<u64>,
+}
+
+#[derive(Deserialize)]
+struct ParticipantSpec {
+    node_id: String,
+    local_state: f64,
+    energy_joules: f64,
+}
+
+#[derive(Deserialize)]
+struct HierarchyStepRequest {
+    cells: Vec<CellSpec>,
+    seams: Vec<SeamSpec>,
+    target_cell_id: u64,
+    refine_child_a: u64,
+    refine_child_b: u64,
+    interior_seam: u32,
+    retention: f64,
+    block_level: u32,
+    block_len: usize,
+    block_data: Vec<f64>,
+    candidates: Vec<CandidateSpec>,
+    bulk_theta: f64,
+    voi_lo: RatSpec,
+    voi_hi: RatSpec,
+    price: RatSpec,
+    cost_delta: RatSpec,
+    distortion_hi: RatSpec,
+    tolerance: RatSpec,
+    band: RatSpec,
+    migration_cost: RatSpec,
+    dwell_evaluations: u32,
+    residual_hi: RatSpec,
+    residual_tol: RatSpec,
+    lyapunov_before: RatSpec,
+    lyapunov_after: RatSpec,
+    lyapunov_supply: RatSpec,
+    lyapunov_dissipation: RatSpec,
+    admissible_min: f64,
+    admissible_max: f64,
+    coarse_h: f64,
+    coarse_val: f64,
+    fine_h: f64,
+    fine_val: f64,
+    approx_error: f64,
+    measured_joules: f64,
+    landauer_floor_joules: f64,
+    info_bits: f64,
+    participants: Vec<ParticipantSpec>,
+    consensus_tol: f64,
+    entropy_before: f64,
+    entropy_after: f64,
+    boundary_entropy_flux: f64,
+    dissipation: f64,
+    entropy_tol: f64,
+    kinetic_before: f64,
+    kinetic_after_l: f64,
+    kinetic_after_m: f64,
+    chorin_tol: f64,
+    barrier_margins: Vec<f64>,
+    chains: Vec<Vec<f64>>,
+    stochastic_epsilon: f64,
+    stochastic_delta: f64,
+    r_hat_threshold: f64,
+    prior_mean: f64,
+    prior_variance: f64,
+    noise_variance: f64,
+}
+
+fn to_rat(r: &RatSpec, field: &'static str) -> Result<ExactRat, UnfoldHierarchyRefusal> {
+    ExactRat::new(r.num, r.den).map_err(|_| UnfoldHierarchyRefusal::InvalidRational(field))
+}
+
+fn parse_input_path() -> Result<String, UnfoldHierarchyRefusal> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--input" {
+            return args.next().ok_or(UnfoldHierarchyRefusal::MissingInputPath);
+        }
+    }
+    Err(UnfoldHierarchyRefusal::MissingInputPath)
+}
+
+fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal> {
+    let section = Section {
+        cells: req
+            .cells
+            .iter()
+            .map(|c| MaterialState {
+                cell_id: c.cell_id,
+                level: c.level,
+                free_energy: c.free_energy,
+                conserved_mass: c.conserved_mass,
+            })
+            .collect(),
+        seams: req
+            .seams
+            .iter()
+            .map(|s| FaceLaw {
+                seam: s.seam,
+                left_cell: s.left_cell,
+                right_cell: s.right_cell,
+                flux: s.flux,
+            })
+            .collect(),
+    };
+
+    let (rt_flux, rt_energy) =
+        atlas_lens_roundtrip(section.clone()).map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let mut atlas = Atlas::new(section).map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let refined = Atlas::refine(
+        &atlas,
+        req.target_cell_id,
+        req.refine_child_a,
+        req.refine_child_b,
+        req.interior_seam,
+    )
+    .map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let coarsened = Atlas::coarsen(
+        &refined,
+        req.refine_child_a,
+        req.refine_child_b,
+        req.target_cell_id,
+    )
+    .map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let moved = Atlas::then(
+        &coarsened,
+        &Move::Relax {
+            cell_id: req.target_cell_id,
+            retention: req.retention,
+        },
+    )
+    .map_err(UnfoldHierarchyRefusal::Atlas)?;
+    Atlas::adapt(
+        &mut atlas,
+        &[Move::Relax {
+            cell_id: req.target_cell_id,
+            retention: req.retention,
+        }],
+    )
+    .map_err(UnfoldHierarchyRefusal::Atlas)?;
+    let sec_ref = Atlas::section(&moved);
+    let flux_sum = Section::total_face_flux(sec_ref) + rt_flux;
+    let energy_sum = Section::total_free_energy(sec_ref) + rt_energy;
+
+    let bt = BlockTensor::new(req.block_level, req.block_len, req.block_data.clone())
+        .map_err(UnfoldHierarchyRefusal::BlockTensor)?;
+    let n_blocks = BlockTensor::block_count(&bt);
+    let (sub, g_sub): (BlockTensor, ForwardErrorGrade) =
+        BlockTensor::gather_substitute(&bt, &[0]).map_err(UnfoldHierarchyRefusal::BlockTensor)?;
+    let (crs, g_crs): (BlockTensor, ForwardErrorGrade) =
+        BlockTensor::scatter_coarsen(&sub, &[(0, 0)])
+            .map_err(UnfoldHierarchyRefusal::BlockTensor)?;
+
+    let voi = Enclosure::new(
+        to_rat(&req.voi_lo, "voi_lo")?,
+        to_rat(&req.voi_hi, "voi_hi")?,
+    )
+    .map_err(|_| UnfoldHierarchyRefusal::InvalidRational("voi"))?;
+    let evals = NonZeroU32::new(req.dwell_evaluations)
+        .ok_or(UnfoldHierarchyRefusal::ZeroDwellEvaluations)?;
+    let refine_in = RefineInput {
+        voi,
+        price: to_rat(&req.price, "price")?,
+        cost_delta: to_rat(&req.cost_delta, "cost_delta")?,
+        distortion_hi: to_rat(&req.distortion_hi, "distortion_hi")?,
+        tolerance: to_rat(&req.tolerance, "tolerance")?,
+        band: to_rat(&req.band, "band")?,
+        migration_cost: to_rat(&req.migration_cost, "migration_cost")?,
+        dwell_rule: DwellRule { evaluations: evals },
+        dwell: Some(DwellState::START),
+    };
+    let dec = hysteresis_decision(&refine_in).map_err(UnfoldHierarchyRefusal::Marking)?;
+    let candidates: Vec<MarkingCandidate> = req
+        .candidates
+        .iter()
+        .map(|c| MarkingCandidate {
+            cell_id: c.cell_id,
+            bits: c.bits,
+            joules: c.joules,
+            neighbors: c.neighbors.clone(),
+        })
+        .collect();
+    let sel = select_by(&candidates, MarkingPolicy::Bulk { theta: req.bulk_theta })
+        .map_err(UnfoldHierarchyRefusal::Marking)?;
+    let rounds: Vec<MarkingOutcomeRow> = independent_set_rounds(&sel);
+    let bpj = match sel.first() {
+        Some(c) => MarkingCandidate::bits_per_joule(c),
+        None => 0.0,
+    };
+
+    let res_cert = ResidualCert {
+        residual_hi: to_rat(&req.residual_hi, "residual_hi")?,
+        tolerance: to_rat(&req.residual_tol, "residual_tol")?,
+    };
+    let lyap = LyapunovCert {
+        storage_before: to_rat(&req.lyapunov_before, "lyapunov_before")?,
+        storage_after: to_rat(&req.lyapunov_after, "lyapunov_after")?,
+        supply: to_rat(&req.lyapunov_supply, "lyapunov_supply")?,
+        dissipation: to_rat(&req.lyapunov_dissipation, "lyapunov_dissipation")?,
+    };
+    struct RequestProposer(ResidualCert);
+    impl Proposer for RequestProposer {
+        type Query = f64;
+        type Proposal = f64;
+        fn propose(&self, q: &f64) -> (f64, CertificateKind) {
+            (*q, CertificateKind::Residual(self.0))
+        }
+    }
+    let certified: Certified<f64> = certify_proposal(&RequestProposer(res_cert), &bpj)
+        .map_err(UnfoldHierarchyRefusal::Certificate)?;
+    let prop_val = *Certified::proposal(&certified);
+    let checked_ref: &CheckedCertificate = Certified::certificate(&certified);
+    let kind_ref = CheckedCertificate::kind(checked_ref);
+
+    let lens = TransferLens::new(req.admissible_min, req.admissible_max)
+        .map_err(UnfoldHierarchyRefusal::Discretisation)?;
+    let (proj, _) = TransferLens::project_admissible(&lens, prop_val)
+        .map_err(UnfoldHierarchyRefusal::Discretisation)?;
+    let grade = DiscretisationGrade::new(
+        req.approx_error,
+        req.measured_joules,
+        req.landauer_floor_joules,
+        req.info_bits,
+        EnergySpendProvenance::Measured,
+    )
+    .map_err(UnfoldHierarchyRefusal::Discretisation)?;
+    let coarse = LaxDiscretised::new(req.coarse_h, req.coarse_val, grade)
+        .map_err(UnfoldHierarchyRefusal::Discretisation)?;
+    let fine = LaxDiscretised::new(req.fine_h, req.fine_val, grade)
+        .map_err(UnfoldHierarchyRefusal::Discretisation)?;
+    let mut ledger = EventLedger::new();
+    let defect: TransferDefect = TransferLens::transfer(
+        &lens,
+        &coarse,
+        &fine,
+        req.target_cell_id,
+        1,
+        &mut ledger,
+    )
+    .map_err(UnfoldHierarchyRefusal::Discretisation)?;
+
+    let participants: Vec<DistributedParticipant> = req
+        .participants
+        .iter()
+        .map(|p| DistributedParticipant {
+            node_id: p.node_id.clone(),
+            local_state: p.local_state,
+            certificate: CertificateKind::Residual(res_cert),
+            energy_joules: p.energy_joules,
+        })
+        .collect();
+    let merged: MergedCertificate = merge_consensus_unfold(&participants, req.consensus_tol)
+        .map_err(UnfoldHierarchyRefusal::Distributed)?;
+
+    let ef: EntropyFluxStepReport = check_entropy_flux_step(
+        req.entropy_before,
+        req.entropy_after,
+        req.boundary_entropy_flux,
+        req.dissipation,
+        req.entropy_tol,
+    )
+    .map_err(UnfoldHierarchyRefusal::EntropyFlux)?;
+    let cb: ChorinSplitBalance = chorin_split_energy_balance(
+        req.kinetic_before,
+        req.kinetic_after_l,
+        req.kinetic_after_m,
+        req.chorin_tol,
+    )
+    .map_err(UnfoldHierarchyRefusal::EntropyFlux)?;
+
+    let rec: RecedingStepOutcome = certify_receding_horizon(&req.barrier_margins, lyap)
+        .map_err(UnfoldHierarchyRefusal::Receding)?;
+
+    let chain_slices: Vec<&[f64]> = req.chains.iter().map(Vec::as_slice).collect();
+    let r_hat = gelman_rubin_r_hat(&chain_slices).map_err(UnfoldHierarchyRefusal::Stochastic)?;
+    let st: StochasticOutcome = evaluate_stochastic_outcome(
+        &chain_slices,
+        req.stochastic_epsilon,
+        req.stochastic_delta,
+        req.r_hat_threshold,
+    )
+    .map_err(UnfoldHierarchyRefusal::Stochastic)?;
+
+    let solve_lens = AtlasSolveLens {
+        retention: req.retention,
+    };
+    let (_, view): (Atlas<u32>, AtlasSolveView) =
+        AtlasSolveLens::evaluate(&solve_lens, &atlas, req.target_cell_id)
+            .map_err(UnfoldHierarchyRefusal::LensBayes)?;
+    let bayes_lens = AtlasBayesLens {
+        prior_mean: req.prior_mean,
+        prior_variance: req.prior_variance,
+        noise_variance: req.noise_variance,
+    };
+    let post: BayesianPosterior =
+        AtlasBayesLens::condition(&bayes_lens, view.forward_free_energy)
+            .map_err(UnfoldHierarchyRefusal::LensBayes)?;
+
+    let composed = compose_unfold_hierarchy_step(
+        crs,
+        &candidates,
+        &refine_in,
+        &participants,
+        lyap,
+        &chain_slices,
+        &coarse,
+        &fine,
+        &mut ledger,
+    )
+    .map_err(UnfoldHierarchyRefusal::Composition)?;
+
+    Ok(format!(
+        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6}",
+        rounds.len(),
+        defect.projection_defect,
+        merged.consensus_state,
+        ef.balance_residual,
+        cb.split_dissipation,
+        rec.horizon,
+        post.mean,
+        g_sub.rel_bound + g_crs.rel_bound
+    ))
+}
+
+fn run() -> Result<String, UnfoldHierarchyRefusal> {
+    let path = parse_input_path()?;
+    let raw = std::fs::read_to_string(&path).map_err(UnfoldHierarchyRefusal::Io)?;
+    let req: HierarchyStepRequest =
+        serde_json::from_str(&raw).map_err(UnfoldHierarchyRefusal::Parse)?;
+    execute(&req)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("unfold_hierarchy_step refusal: {refusal}");
+            ExitCode::from(2)
+        }
+    }
+}
