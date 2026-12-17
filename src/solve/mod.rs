@@ -7,6 +7,7 @@
 
 pub mod adaptive_atlas_burn_blocks;
 pub mod adaptive_guaranteed_estimator_equilibrated;
+pub mod adaptive_seam_passivity_certificate;
 pub mod atlas;
 pub mod calibration_cert;
 pub mod calibration_fit;
@@ -38,6 +39,10 @@ pub use adaptive_atlas_burn_blocks::{BlockTensor, BlockTensorRefusal, ForwardErr
 pub use adaptive_guaranteed_estimator_equilibrated::{
     certify_frictional_contact, certify_prager_synge, EquilibratedRefusal,
     FrictionalContactCertificate, PragerSyngeCertificate,
+};
+pub use adaptive_seam_passivity_certificate::{
+    certify_seam_passivity, MacroStepBarrierInput, SeamFacePayload, SeamPassivityCertificate,
+    SeamPassivityRefusal,
 };
 pub use atlas::{Atlas, AtlasRefusal, FaceLaw, MaterialState, Move, Section};
 pub use calibration_cert::{

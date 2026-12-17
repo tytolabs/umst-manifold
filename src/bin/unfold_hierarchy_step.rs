@@ -44,6 +44,10 @@ use umst_manifold::solve::adaptive_guaranteed_estimator_equilibrated::{
     certify_frictional_contact, certify_prager_synge, EquilibratedRefusal,
     FrictionalContactCertificate, PragerSyngeCertificate,
 };
+use umst_manifold::solve::adaptive_seam_passivity_certificate::{
+    certify_seam_passivity, MacroStepBarrierInput, SeamFacePayload, SeamPassivityCertificate,
+    SeamPassivityRefusal,
+};
 use umst_manifold::solve::atlas::{
     compose_unfold_hierarchy_step, Atlas, AtlasRefusal, FaceLaw, MaterialState, Move, Section,
 };
@@ -134,6 +138,7 @@ enum UnfoldHierarchyRefusal {
     FluidFactor(FluidFactorRefusal),
     LandscapeComposite(LandscapeCompositeRefusal),
     KernelCensus(KernelCensusRefusal),
+    SeamPassivity(SeamPassivityRefusal),
     Composition(String),
 }
 
@@ -166,6 +171,7 @@ impl fmt::Display for UnfoldHierarchyRefusal {
             Self::FluidFactor(e) => write!(f, "fluid factor refusal: {e:?}"),
             Self::LandscapeComposite(e) => write!(f, "landscape composite refusal: {e:?}"),
             Self::KernelCensus(e) => write!(f, "kernel census refusal: {e:?}"),
+            Self::SeamPassivity(e) => write!(f, "seam passivity refusal: {e}"),
             Self::Composition(msg) => write!(f, "hierarchy composition refusal: {msg}"),
         }
     }
@@ -191,6 +197,9 @@ struct SeamSpec {
     left_cell: u64,
     right_cell: u64,
     flux: f64,
+    dissipation: RatSpec,
+    l_ds: RatSpec,
+    m_de: RatSpec,
 }
 
 #[derive(Deserialize)]
@@ -317,6 +326,9 @@ struct HierarchyStepRequest {
     composite_start_seq: u64,
     composite_end_seq: u64,
     composite_conserving_work: RatSpec,
+    seam_cbf_h_prev: Option<RatSpec>,
+    seam_cbf_h_next: RatSpec,
+    seam_cbf_gamma: RatSpec,
 }
 
 fn to_rat(r: &RatSpec, field: &'static str) -> Result<ExactRat, UnfoldHierarchyRefusal> {
@@ -865,8 +877,41 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
     let audited =
         audit_kernel_census(&["fluid_flow"]).map_err(UnfoldHierarchyRefusal::KernelCensus)?;
 
+    let to_cbf_rat = |r: &RatSpec, field: &'static str| -> Result<CbfExactRat, UnfoldHierarchyRefusal> {
+        CbfExactRat::new(r.num, r.den)
+            .map_err(|_| UnfoldHierarchyRefusal::InvalidRational(field))
+    };
+    let mut seam_payloads = Vec::with_capacity(req.seams.len());
+    for (idx, s) in req.seams.iter().enumerate() {
+        seam_payloads.push(SeamFacePayload {
+            face_id: idx as u64,
+            face_law: FaceLaw {
+                seam: s.seam,
+                left_cell: s.left_cell,
+                right_cell: s.right_cell,
+                flux: s.flux,
+            },
+            dissipation: to_cbf_rat(&s.dissipation, "seam.dissipation")?,
+            l_ds: to_cbf_rat(&s.l_ds, "seam.l_ds")?,
+            m_de: to_cbf_rat(&s.m_de, "seam.m_de")?,
+        });
+    }
+    let seam_h_prev = match &req.seam_cbf_h_prev {
+        Some(r) => Some(to_cbf_rat(r, "seam_cbf_h_prev")?),
+        None => None,
+    };
+    let seam_cert: SeamPassivityCertificate = certify_seam_passivity(
+        &seam_payloads,
+        MacroStepBarrierInput {
+            h_prev: seam_h_prev,
+            h_next: to_cbf_rat(&req.seam_cbf_h_next, "seam_cbf_h_next")?,
+            gamma: to_cbf_rat(&req.seam_cbf_gamma, "seam_cbf_gamma")?,
+        },
+    )
+    .map_err(UnfoldHierarchyRefusal::SeamPassivity)?;
+
     Ok(format!(
-        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} msdf_defect={msdf_defect:.6} msdf_seam={msdf_seam_count} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?} sheaf={sheaf_diss} col={proc_col:?}/{:?}/{first_deg:?} cfd={flow_regime:?}:{:.6}/{:.6}/{drag_re:.3}:{drag_cd:.3}:{drag_f:.3} lcomp={}:{audited}:{first_disp:?}",
+        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} msdf_defect={msdf_defect:.6} msdf_seam={msdf_seam_count} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?} sheaf={sheaf_diss} col={proc_col:?}/{:?}/{first_deg:?} cfd={flow_regime:?}:{:.6}/{:.6}/{drag_re:.3}:{drag_cd:.3}:{drag_f:.3} lcomp={}:{audited}:{first_disp:?} seam={}:{:?}:{:.6}:{}",
         rounds.len(),
         defect.projection_defect,
         merged.consensus_state,
@@ -888,6 +933,10 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
         pois.discrete_dissipation_w_m2,
         couette.discrete_dissipation_w_m2,
         composite.total_dissipation,
+        seam_cert.face_count,
+        seam_cert.total_dissipation,
+        seam_cert.total_face_flux,
+        seam_cert.cbf_verdict.admits(),
     ))
 }
 
