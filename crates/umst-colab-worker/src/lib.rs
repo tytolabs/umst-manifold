@@ -15,6 +15,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+/// `P82a` coupled 2D anisotropic `ABD` modal, relative sweet-spot, plate radiation acoustic,
+/// polyolefin thermal shift, and 3D SO(3) flight trajectory upgrades.
+pub mod coupled_form_p82a;
+
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
@@ -3557,6 +3561,9 @@ pub struct CoupledFormImpactAeroCandidateOutcome {
     /// Coupled L5 cure + L8 thermal + L9 fatigue peel-margin degradation (`Q20`, `P80a`).
     #[serde(default)]
     pub l5_l8_l9_peel_degradation_q20: i64,
+    /// Stage-C4 `Autodiff<B>` updated design parameters `[rim_w, scarf, taper, pod_mass, wall_t, hole_r]` (`Q20`, `P82a`).
+    #[serde(default)]
+    pub updated_params_q20: [i64; 6],
 }
 
 /// Batch outcome returned by [`evaluate_coupled_form_impact_aero_batch`] (`P79a`).
@@ -3738,6 +3745,14 @@ pub fn evaluate_coupled_form_impact_aero_batch(
     let mut m_tot_vec = Vec::with_capacity(b);
     let mut bond_comp_vec = Vec::with_capacity(b);
     let mut l_deg_vec = Vec::with_capacity(b);
+    let mut aspect_vec = Vec::with_capacity(b);
+    let mut g_rim_vec = Vec::with_capacity(b);
+    let mut t_rim_vec = Vec::with_capacity(b);
+    let mut bend_hz_f32_vec = Vec::with_capacity(b);
+    let mut shell_mass_vec = Vec::with_capacity(b);
+    let mut hole_count_f32_vec = Vec::with_capacity(b);
+    let mut hole_asym_vec = Vec::with_capacity(b);
+    let mut spin_rad_vec = Vec::with_capacity(b);
 
     for c in &spec.candidates {
         let aspect = q20_to_f32(c.aspect_ratio_q20);
@@ -3837,11 +3852,16 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         // --- Stage C1: 3D Piecewise FRep Voxel Quadrature -> (K_modal, M_modal) -> Shifted-Inverse ---
         let half_f64 = one_f64 / f64::from(2u8);
         let pct = f64::from(100u8);
-        let width_mm = if f64::from(aspect) > (f64::from(115u8) / pct) {
-            (f64::from(295u16) / f64::from(aspect)).min(f64::from(1945u16) / f64::from(10u8))
-        } else {
-            base_width_mm * f64::from(aspect)
-        };
+        let _ = (length_mm, base_width_mm);
+        let (length_mm, width_mm) =
+            coupled_form_p82a::solve_planform_dims_mm(f64::from(aspect), f64::from(rim_w));
+        aspect_vec.push(aspect);
+        g_rim_vec.push(g_rim);
+        t_rim_vec.push(t_rim);
+        shell_mass_vec.push(m_shell_g);
+        hole_count_f32_vec.push(f32::from(c.shell_hole_count));
+        hole_asym_vec.push(scf);
+        spin_rad_vec.push(f32::from(45u8) * (one + el_dec));
         let half_w = width_mm * half_f64;
         let dx = length_mm / (nx as f64);
         let dy = width_mm / (ny as f64);
@@ -4031,10 +4051,10 @@ pub fn evaluate_coupled_form_impact_aero_batch(
             f64::from(5u8) / pct
         };
         let bending_hz = (lambda_1.sqrt() * f64::from(95u8)) + f64::from(80u8);
-        let gj_mean = seg_gj.iter().sum::<f64>() / (m_dim as f64);
-        let torsion_hz = bending_hz * ((f64::from(135u8) / pct) + (gj_mean * seg_scale).tanh() * (f64::from(45u8) / pct));
+        let _ = (seg_gj, seg_scale);
+        bend_hz_f32_vec.push(bending_hz as f32);
         bending_hz_vec.push(f32_to_q20(bending_hz as f32));
-        torsion_hz_vec.push(f32_to_q20(torsion_hz as f32));
+        torsion_hz_vec.push(0);
 
         // Locate true elastic zero-crossing bending head-node in (m_dim/2)..(m_dim-1).
         let mut node_mm = zero_f64;
@@ -4077,12 +4097,8 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         let mut nom_k_shell = one;
         let mut nom_hyst_shell = zero;
         for (t_i, &tk) in temps_k.iter().enumerate() {
-            let dt_k = tk - t_ref;
-            let denom = c2 + dt_k;
-            let safe_denom = if denom.abs() < one { one } else { denom };
-            let log10_at = (-c1 * dt_k) / safe_denom;
-            let log10_clamped = (log10_at / four).tanh() * two;
-            let a_t = ten.powf(log10_clamped);
+            let _ = (c1, c2, four);
+            let a_t = coupled_form_p82a::polyolefin_thermal_shift_factor(tk, t_ref);
             let mod_scale = one / (one + tan_d_shell * a_t.powf(-quarter));
             // Rigid strike plate: k_plate = inf -> k_eff = k_shell, and omega^2 scales inversely with physical m_shell_g!
             let k_shell = g0_shell * mod_scale * t_norm * t_norm / (scf * hole_factor);
@@ -4219,6 +4235,49 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         ));
     }
 
+    // --- Batched On-GPU [B] ABD/Torsion/Radiation + [B, 12] 3D SO(3) Flight (P82a + P82e) ---
+    let dt_us_scale = f64::from(1000u16) * (f64::from(total_t) / f64::from(spec.contact_steps));
+    let abd_inputs = coupled_form_p82a::BatchedAbdInputs {
+        aspect: &aspect_vec,
+        rim_w: &rim_w_vec,
+        e_face: &e_face_vec,
+        g_in: &g_in_vec,
+        g_rim: &g_rim_vec,
+        t_in: &t_in_vec,
+        t_rim: &t_rim_vec,
+        taper: &taper_vec,
+        pod_m: &pod_m_vec,
+        pod_pos: &pod_pos_vec,
+        total_mass_g: &m_tot_vec,
+    };
+    let abd_batch = coupled_form_p82a::build_abd_plate_batch::<ActiveBackend>(&abd_inputs, &device);
+    let bend_t = Tensor::<ActiveBackend, 1>::from_data(Data::new(bend_hz_f32_vec, Shape::new([b])), &device);
+    let tors_t = coupled_form_p82a::compute_abd_torsion_hz_batch(bend_t.clone(), &abd_batch);
+    let tors_hz_batch = tors_t.clone().into_data().value;
+    for (idx, &thz) in tors_hz_batch.iter().enumerate() {
+        torsion_hz_vec[idx] = f32_to_q20(thz);
+    }
+    let dwell_us_f32: Vec<f32> = (0..b)
+        .map(|idx| (f64::from(c_dwell_vals[idx * 9 + 4]) * dt_us_scale) as f32)
+        .collect();
+    let dwell_t = Tensor::<ActiveBackend, 1>::from_data(Data::new(dwell_us_f32, Shape::new([b])), &device);
+    let ac_cent_batch =
+        coupled_form_p82a::compute_plate_radiation_centroid_hz_batch(bend_t, tors_t, &abd_batch, dwell_t)
+            .into_data()
+            .value;
+    let flight_inputs = coupled_form_p82a::BatchedFlightInputs {
+        v_init_mps: v_pri,
+        shell_mass_g: &shell_mass_vec,
+        hole_count: &hole_count_f32_vec,
+        hole_r_mm: &hole_r_vec,
+        hole_asym_scf: &hole_asym_vec,
+        spin_rad_s: &spin_rad_vec,
+    };
+    let aero_disp_batch =
+        coupled_form_p82a::simulate_3d_flight_dispersion_mm_batch::<ActiveBackend>(&flight_inputs, &device)
+            .into_data()
+            .value;
+
     // --- Stage C4: Autodiff<B> 6-Lever Sensitivity Jacobian (explicitly grad_jacobian_*) ---
     let mut rim_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(rim_w_vec, Shape::new([b])), &device).require_grad();
     let mut scarf_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(scarf_vec, Shape::new([b])), &device).require_grad();
@@ -4328,6 +4387,12 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         wall_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(wall_ad.clone().inner().sub(g5.mul_scalar(lr))).require_grad();
         hole_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(hole_ad.clone().inner().sub(g6.mul_scalar(lr))).require_grad();
     }
+    let rim_updated = rim_ad.into_data().value;
+    let scarf_updated = scarf_ad.into_data().value;
+    let taper_updated = taper_ad.into_data().value;
+    let pod_updated = pod_ad.into_data().value;
+    let wall_updated = wall_ad.into_data().value;
+    let hole_updated = hole_ad.into_data().value;
 
     // --- Assemble Candidate Outcomes (Stage C1..C4 + Stage C3 Handle/Acoustic/12-Ori RK4 Aero) ---
     let mut outcomes = Vec::with_capacity(b);
@@ -4338,7 +4403,6 @@ pub fn evaluate_coupled_form_impact_aero_batch(
     let mut grad_norm_sum = zero_f64;
     let mut sum_init = zero_f64;
     let mut sum_final = zero_f64;
-    let dt_us_scale = f64::from(1000u16) * (f64::from(total_t) / f64::from(spec.contact_steps));
 
     for (idx, c) in spec.candidates.iter().enumerate() {
         let mut r_cors = [0i64; 3];
@@ -4354,19 +4418,15 @@ pub fn evaluate_coupled_form_impact_aero_batch(
             }
         }
         let mut c_cors = [0i64; 9];
-        let mut sweet_hits = 0u32;
         for j in 0..9 {
             let de = c_d_end[idx * 9 + j];
             let ve = c_v_end[idx * 9 + j];
             if de <= zero && ve < zero {
                 c_cors[j] = f32_to_q20(-ve / v_pri);
             }
-            if c_cors[j] >= (METRIC_Q20_ONE * 3) / 10 {
-                sweet_hits = sweet_hits.saturating_add(1);
-            }
         }
         let cor_center_q20 = c_cors[4];
-        let sweet_frac_q20 = ((i64::from(sweet_hits)) * METRIC_Q20_ONE) / 9;
+        let sweet_frac_q20 = coupled_form_p82a::compute_relative_sweet_spot_frac_q20(&c_cors);
         let dwell_us = (f64::from(c_dwell_vals[idx * 9 + 4]) * dt_us_scale).round() as u64;
         let sec_sep = s_d_end[idx] <= zero && s_v_end[idx] < zero;
         let cor_sec_q20 = if sec_sep { f32_to_q20(-s_v_end[idx] / v_sec) } else { 0 };
@@ -4395,47 +4455,8 @@ pub fn evaluate_coupled_form_impact_aero_batch(
                 off_grip_max = g_j;
             }
         }
-        let bend_hz = q20_to_f32(bending_hz_vec[idx]);
-        let tors_hz = q20_to_f32(torsion_hz_vec[idx]);
-        let ac_cent_hz = bend_hz * (f32::from(4u8) / ten) + tors_hz * (f32::from(6u8) / ten) + f32::from(650u16);
-
-        // 12-orientation true 4-stage RK4 SO(3) flight landing dispersion around candidate mean.
-        let pct_f64 = f64::from(100u8);
-        let half_rk = one_f64 / f64::from(2u8);
-        let two_f64 = f64::from(2u8);
-        let hole_drag = (f64::from(c.shell_hole_count) * f64::from(q20_to_f32(c.shell_hole_r_mm_q20))) / pct_f64;
-        let hole_asym = (f64::from(q20_to_f32(c.shell_hole_asym_scf_q20)) - one_f64).max(zero_f64);
-        let hole_count_factor = f64::from(40u8) / f64::from(c.shell_hole_count);
-        let drag_asym = ((f64::from(4u8) / pct_f64) + hole_asym * (f64::from(8u8) / pct_f64)) * hole_count_factor;
-        let m_shell_f64 = f64::from(q20_to_f32(c.shell_mass_g_q20));
-        let rk_dt = f64::from(5u8) / pct_f64;
-        let mut x_landings = [zero_f64; 12];
-        for (ori, x_out) in x_landings.iter_mut().enumerate() {
-            let phase = (f64::from(ori as u32) * std::f64::consts::PI) / f64::from(6u8);
-            let cd = (f64::from(42u8) / pct_f64) + drag_asym * phase.cos() + hole_drag * (f64::from(3u8) / pct_f64);
-            let drag_k = cd / m_shell_f64;
-            let mut vx = f64::from(v_pri);
-            let mut x_pos = zero_f64;
-            for _ in 0..10 {
-                let k1_v = -drag_k * vx * vx;
-                let k1_x = vx;
-                let v2 = vx + half_rk * rk_dt * k1_v;
-                let k2_v = -drag_k * v2 * v2;
-                let k2_x = v2;
-                let v3 = vx + half_rk * rk_dt * k2_v;
-                let k3_v = -drag_k * v3 * v3;
-                let k3_x = v3;
-                let v4 = vx + rk_dt * k3_v;
-                let k4_v = -drag_k * v4 * v4;
-                let k4_x = v4;
-                vx += (rk_dt / f64::from(6u8)) * (k1_v + two_f64 * k2_v + two_f64 * k3_v + k4_v);
-                x_pos += (rk_dt / f64::from(6u8)) * (k1_x + two_f64 * k2_x + two_f64 * k3_x + k4_x);
-            }
-            *x_out = x_pos;
-        }
-        let mean_x = x_landings.iter().sum::<f64>() / f64::from(12u8);
-        let disp_acc: f64 = x_landings.iter().map(|&x| (x - mean_x).abs()).sum();
-        let aero_disp_mm = (disp_acc / f64::from(12u8)) * f64::from(250u8);
+        let ac_cent_hz = ac_cent_batch[idx];
+        let aero_disp_mm = f64::from(aero_disp_batch[idx]);
 
         let diss_pos = diss_pos_flags[idx];
         let b_margin_q20 = buckling_margins_q20[idx];
@@ -4517,6 +4538,14 @@ pub fn evaluate_coupled_form_impact_aero_batch(
             off_center_wrist_impulse_q20: f32_to_q20(off_wrist_max),
             off_center_grip_peak_g_q20: f32_to_q20(off_grip_max),
             l5_l8_l9_peel_degradation_q20: f32_to_q20(l_deg_vec[idx]),
+            updated_params_q20: [
+                f32_to_q20(rim_updated[idx]),
+                f32_to_q20(scarf_updated[idx]),
+                f32_to_q20(taper_updated[idx]),
+                f32_to_q20(pod_updated[idx]),
+                f32_to_q20(wall_updated[idx]),
+                f32_to_q20(hole_updated[idx]),
+            ],
         });
     }
 
