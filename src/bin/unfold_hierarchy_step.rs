@@ -16,8 +16,22 @@ use core::num::NonZeroU32;
 use std::process::ExitCode;
 
 use serde::Deserialize;
+use umst_algebra::discrete_cbf::{BarrierRate, ExactRat as CbfExactRat};
 use umst_algebra::refine_or_coarsen::{DwellRule, DwellState, Enclosure, RefineInput};
-use umst_algebra::ExactRat;
+use umst_algebra::{ExactRat, Rat};
+use umst_cartridge_api::material_class::GradeId;
+use umst_cartridge_api::material_term::{
+    AtomKind, AtomSet, MaterialTerm, RefineWindow, StateOfMatter,
+};
+use umst_manifold::core::dec_typestate::ScalarChannelIdx;
+use umst_manifold::core::material_state_lattice::{
+    FaceExchange, LatticeCell, LatticeSheafRefusal, MaterialStateLattice,
+};
+use umst_manifold::core::material_term_layout::{
+    lower_material_term, DecDegree, EnergyFormGroup, LayoutColumn, MaterialTermStateLayout,
+    TermLayoutRefusal,
+};
+use umst_ucrs::observation::{StampTier, UcrsObservedAt};
 use umst_manifold::solve::adaptive_atlas_burn_blocks::{
     BlockTensor, BlockTensorRefusal, ForwardErrorGrade,
 };
@@ -96,6 +110,8 @@ enum UnfoldHierarchyRefusal {
     Knowing(KnowingPostRefusal),
     Equilibrated(EquilibratedRefusal),
     Combinator(CombinatorRefuse),
+    LatticeSheaf(LatticeSheafRefusal),
+    TermLayout(TermLayoutRefusal),
     Composition(String),
 }
 
@@ -122,6 +138,8 @@ impl fmt::Display for UnfoldHierarchyRefusal {
             Self::Knowing(e) => write!(f, "knowing post refusal: {e}"),
             Self::Equilibrated(e) => write!(f, "equilibrated estimator refusal: {e}"),
             Self::Combinator(e) => write!(f, "combinator energy refusal: {e:?}"),
+            Self::LatticeSheaf(e) => write!(f, "lattice sheaf refusal: {e:?}"),
+            Self::TermLayout(e) => write!(f, "term layout refusal: {e:?}"),
             Self::Composition(msg) => write!(f, "hierarchy composition refusal: {msg}"),
         }
     }
@@ -243,6 +261,17 @@ struct HierarchyStepRequest {
     fc_mu: RatSpec,
     fc_tau_abs: RatSpec,
     fc_gap_sq: RatSpec,
+    sheaf_temp_a_k: RatSpec,
+    sheaf_temp_b_k: RatSpec,
+    sheaf_chem_a_j_mol: RatSpec,
+    sheaf_chem_b_j_mol: RatSpec,
+    sheaf_heat_flux_w: RatSpec,
+    sheaf_thermal_force_inv_k: RatSpec,
+    sheaf_barrier_gamma: RatSpec,
+    sheaf_ucrs_seq: u64,
+    term_phase_id: String,
+    term_process_label: String,
+    term_faces_b2: Vec<[usize; 2]>,
 }
 
 fn to_rat(r: &RatSpec, field: &'static str) -> Result<ExactRat, UnfoldHierarchyRefusal> {
@@ -584,8 +613,100 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
     )
     .map_err(UnfoldHierarchyRefusal::Equilibrated)?;
 
+    let to_q = |r: &RatSpec, field: &'static str| {
+        umst_math::exact::Rational::new(r.num, r.den)
+            .map_err(|_| UnfoldHierarchyRefusal::InvalidRational(field))
+    };
+    let dec_ch = ScalarChannelIdx::try_new(1)
+        .map_err(|e| UnfoldHierarchyRefusal::LatticeSheaf(LatticeSheafRefusal::from(e)))?;
+    let barrier_gamma = CbfExactRat::new(
+        req.sheaf_barrier_gamma.num,
+        req.sheaf_barrier_gamma.den,
+    )
+    .map_err(|_| UnfoldHierarchyRefusal::InvalidRational("sheaf_barrier_gamma"))?;
+    let barrier_rate = BarrierRate::try_new(barrier_gamma)
+        .map_err(|_| UnfoldHierarchyRefusal::InvalidRational("sheaf_barrier_gamma"))?;
+    let sheaf_stamp = UcrsObservedAt {
+        stamp_tier: StampTier::UcrsTier2,
+        ucrs_seq: Some(req.sheaf_ucrs_seq),
+        phase_entropy_bits_q: None,
+        phase_entropy_bits_scale: None,
+        credit_head_bits_q: None,
+        credit_head_bits_scale: None,
+        wall_ms: None,
+    };
+    let cell_a = LatticeCell {
+        id: 1,
+        material_tag: req.term_phase_id.clone(),
+        dec_channel: dec_ch,
+        temperature_k: to_q(&req.sheaf_temp_a_k, "sheaf_temp_a_k")?,
+        chemical_potential_j_mol: to_q(&req.sheaf_chem_a_j_mol, "sheaf_chem_a_j_mol")?,
+    };
+    let cell_b = LatticeCell {
+        id: 2,
+        material_tag: req.term_phase_id.clone(),
+        dec_channel: dec_ch,
+        temperature_k: to_q(&req.sheaf_temp_b_k, "sheaf_temp_b_k")?,
+        chemical_potential_j_mol: to_q(&req.sheaf_chem_b_j_mol, "sheaf_chem_b_j_mol")?,
+    };
+    let lat_a = MaterialStateLattice {
+        cells: vec![cell_a, cell_b.clone()],
+        faces: vec![FaceExchange {
+            face_id: 1,
+            left_cell: 1,
+            right_cell: 2,
+            heat_flux_w: Some(to_q(&req.sheaf_heat_flux_w, "sheaf_heat_flux_w")?),
+            mass_flux_mol_s: None,
+            thermal_force_inv_k: to_q(&req.sheaf_thermal_force_inv_k, "sheaf_thermal_force_inv_k")?,
+            chemical_force_j_mol_k: umst_math::exact::Rational::int(0),
+        }],
+        stamp: sheaf_stamp.clone(),
+    };
+    let lat_glued = lat_a
+        .glue(
+            &MaterialStateLattice {
+                cells: vec![cell_b],
+                faces: Vec::new(),
+                stamp: sheaf_stamp,
+            },
+            barrier_rate,
+        )
+        .map_err(UnfoldHierarchyRefusal::LatticeSheaf)?;
+    let lat_refined = lat_glued
+        .refine_scale()
+        .map_err(UnfoldHierarchyRefusal::LatticeSheaf)?;
+    let sheaf_diss = lat_refined
+        .verify_admissible(barrier_rate)
+        .map_err(UnfoldHierarchyRefusal::LatticeSheaf)?;
+
+    let grade_id = GradeId::new(&req.term_phase_id);
+    let atoms = AtomSet::try_new([AtomKind::Continuum])
+        .map_err(|_| UnfoldHierarchyRefusal::Composition("invalid atom set".to_owned()))?;
+    let term = MaterialTerm::Process {
+        window: RefineWindow {
+            label: req.term_process_label.clone(),
+            delta_f: Rat::new(0, 1),
+            work_in: Rat::new(1, 1),
+            kbt_info: Rat::new(0, 1),
+        },
+        material: Box::new(MaterialTerm::Phase {
+            row: grade_id,
+            atoms,
+            state: StateOfMatter::Solid,
+        }),
+    };
+    let layout: MaterialTermStateLayout = lower_material_term(
+        &term,
+        &[("heat_flux", "W/m^2", EnergyFormGroup::Thermal)],
+        &req.term_faces_b2,
+    )
+    .map_err(UnfoldHierarchyRefusal::TermLayout)?;
+    let proc_col: Option<usize> = layout.column_index(&req.term_process_label);
+    let first_col: Option<&LayoutColumn> = layout.columns.first();
+    let first_deg: Option<DecDegree> = first_col.map(|c| c.dec_degree);
+
     Ok(format!(
-        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?}",
+        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?} sheaf={sheaf_diss} col={proc_col:?}/{:?}/{first_deg:?}",
         rounds.len(),
         defect.projection_defect,
         merged.consensus_state,
@@ -603,6 +724,7 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
         k_entry.cell_count,
         ps.guaranteed_upper_sq,
         fc.guaranteed_upper_sq,
+        first_col.map(|c| c.index),
     ))
 }
 

@@ -8,6 +8,8 @@ pub mod field;
 pub mod field_algebra;
 pub mod iterate_until;
 pub mod material_phase;
+pub mod material_state_lattice;
+pub mod material_term_layout;
 pub mod material_transition;
 pub mod semantic_lane_schema;
 pub mod solver_unwrap_inventory;
@@ -29,6 +31,13 @@ pub use field::{
 };
 pub use material_phase::{
     MaterialPhase, MaterialPhaseKind, MechanicsState, RheologyState, SettingState, ThmcEnvelope,
+};
+pub use material_state_lattice::{
+    FaceExchange, LatticeCell, LatticeSheafRefusal, MaterialStateLattice,
+};
+pub use material_term_layout::{
+    lower_material_term, DecDegree, EnergyFormGroup, LayoutColumn, MaterialTermStateLayout,
+    TermLayoutRefusal,
 };
 pub use material_transition::{
     MaterialTransitionParams, ReactionExtentKineticsSpec, SubstrateMaterialParams,
