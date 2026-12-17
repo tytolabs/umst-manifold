@@ -17,6 +17,7 @@ use std::process::ExitCode;
 
 use serde::Deserialize;
 use umst_algebra::discrete_cbf::{BarrierRate, ExactRat as CbfExactRat};
+use umst_algebra::landscape_regime::LandscapeRegime;
 use umst_algebra::refine_or_coarsen::{DwellRule, DwellState, Enclosure, RefineInput};
 use umst_algebra::{ExactRat, Rat};
 use umst_cartridge_api::material_class::GradeId;
@@ -32,6 +33,10 @@ use umst_manifold::core::material_term_layout::{
     TermLayoutRefusal,
 };
 use umst_ucrs::observation::{StampTier, UcrsObservedAt};
+use umst_manifold::physics::solvers::fluid_flow::{
+    classify_fluid_regime, solve_couette_sdf, solve_poiseuille_sdf, sphere_drag_force_n,
+    ChannelFlowProfile, DragLawParams, FluidFlowRefusal, FluidRegime,
+};
 use umst_manifold::solve::adaptive_atlas_burn_blocks::{
     BlockTensor, BlockTensorRefusal, ForwardErrorGrade,
 };
@@ -49,7 +54,17 @@ use umst_manifold::solve::entropy_flux_step::{
     check_entropy_flux_step, chorin_split_energy_balance, ChorinSplitBalance, EntropyFluxRefusal,
     EntropyFluxStepReport,
 };
+use umst_manifold::solve::fluid_factor::{
+    compose_fluid_unfold_factor, FieldAtomCoupling, FluidFactorRefusal, FluidUnfoldFactor,
+};
+use umst_manifold::solve::kernel_census::{
+    audit_kernel_census, KernelCensusRefusal, KernelCensusRow, KernelDisposition,
+    SOLVER_KERNEL_CENSUS,
+};
 use umst_manifold::solve::knowing_post::{KnowingLedger, KnowingPostEntry, KnowingPostRefusal};
+use umst_manifold::solve::landscape_composite::{
+    compose_landscape_step, CompositeFactor, LandscapeCompositeRefusal, LandscapeCompositeStep,
+};
 use umst_manifold::solve::lens_bayes::{
     atlas_lens_roundtrip, AtlasBayesLens, AtlasSolveLens, AtlasSolveView, BayesianPosterior,
     LensBayesRefusal,
@@ -112,6 +127,10 @@ enum UnfoldHierarchyRefusal {
     Combinator(CombinatorRefuse),
     LatticeSheaf(LatticeSheafRefusal),
     TermLayout(TermLayoutRefusal),
+    FluidFlow(FluidFlowRefusal),
+    FluidFactor(FluidFactorRefusal),
+    LandscapeComposite(LandscapeCompositeRefusal),
+    KernelCensus(KernelCensusRefusal),
     Composition(String),
 }
 
@@ -140,6 +159,10 @@ impl fmt::Display for UnfoldHierarchyRefusal {
             Self::Combinator(e) => write!(f, "combinator energy refusal: {e:?}"),
             Self::LatticeSheaf(e) => write!(f, "lattice sheaf refusal: {e:?}"),
             Self::TermLayout(e) => write!(f, "term layout refusal: {e:?}"),
+            Self::FluidFlow(e) => write!(f, "fluid flow refusal: {e:?}"),
+            Self::FluidFactor(e) => write!(f, "fluid factor refusal: {e:?}"),
+            Self::LandscapeComposite(e) => write!(f, "landscape composite refusal: {e:?}"),
+            Self::KernelCensus(e) => write!(f, "kernel census refusal: {e:?}"),
             Self::Composition(msg) => write!(f, "hierarchy composition refusal: {msg}"),
         }
     }
@@ -272,6 +295,25 @@ struct HierarchyStepRequest {
     term_phase_id: String,
     term_process_label: String,
     term_faces_b2: Vec<[usize; 2]>,
+    cfd_channel_height_m: f64,
+    cfd_pressure_grad_pa_m: f64,
+    cfd_viscosity_pa_s: f64,
+    cfd_top_speed_m_s: f64,
+    cfd_mach_number: f64,
+    cfd_n_intervals: usize,
+    cfd_sphere_diameter_m: f64,
+    cfd_stream_speed_m_s: f64,
+    cfd_density_kg_m3: f64,
+    cfd_stokes_coeff: f64,
+    cfd_schiller_alpha: f64,
+    cfd_schiller_beta: f64,
+    cfd_newton_cd_inf: f64,
+    fluid_dissipation: RatSpec,
+    fluid_coupling_dissipation: RatSpec,
+    fluid_coupling_residual: RatSpec,
+    composite_start_seq: u64,
+    composite_end_seq: u64,
+    composite_conserving_work: RatSpec,
 }
 
 fn to_rat(r: &RatSpec, field: &'static str) -> Result<ExactRat, UnfoldHierarchyRefusal> {
@@ -705,8 +747,89 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
     let first_col: Option<&LayoutColumn> = layout.columns.first();
     let first_deg: Option<DecDegree> = first_col.map(|c| c.dec_degree);
 
+    let flow_regime: FluidRegime =
+        classify_fluid_regime(req.cfd_mach_number).map_err(UnfoldHierarchyRefusal::FluidFlow)?;
+    let pois: ChannelFlowProfile = solve_poiseuille_sdf(
+        req.cfd_channel_height_m,
+        req.cfd_pressure_grad_pa_m,
+        req.cfd_viscosity_pa_s,
+        req.cfd_mach_number,
+        req.cfd_n_intervals,
+    )
+    .map_err(UnfoldHierarchyRefusal::FluidFlow)?;
+    let couette: ChannelFlowProfile = solve_couette_sdf(
+        req.cfd_channel_height_m,
+        req.cfd_top_speed_m_s,
+        req.cfd_viscosity_pa_s,
+        req.cfd_mach_number,
+        req.cfd_n_intervals,
+    )
+    .map_err(UnfoldHierarchyRefusal::FluidFlow)?;
+    let drag_params = DragLawParams {
+        stokes_coeff: req.cfd_stokes_coeff,
+        schiller_alpha: req.cfd_schiller_alpha,
+        schiller_beta: req.cfd_schiller_beta,
+        newton_cd_inf: req.cfd_newton_cd_inf,
+    };
+    let (drag_re, drag_cd, drag_f) = sphere_drag_force_n(
+        req.cfd_sphere_diameter_m,
+        req.cfd_stream_speed_m_s,
+        req.cfd_density_kg_m3,
+        req.cfd_viscosity_pa_s,
+        &drag_params,
+    )
+    .map_err(UnfoldHierarchyRefusal::FluidFlow)?;
+
+    let fluid_factor: FluidUnfoldFactor = compose_fluid_unfold_factor(
+        to_q(&req.fluid_dissipation, "fluid_dissipation")?,
+        &[FieldAtomCoupling {
+            label: "elastic_wall".to_owned(),
+            dissipation: to_q(&req.fluid_coupling_dissipation, "fluid_coupling_dissipation")?,
+            energy_balance_residual: to_q(&req.fluid_coupling_residual, "fluid_coupling_residual")?,
+        }],
+    )
+    .map_err(UnfoldHierarchyRefusal::FluidFactor)?;
+
+    let comp_start = UcrsObservedAt {
+        stamp_tier: StampTier::UcrsTier2,
+        ucrs_seq: Some(req.composite_start_seq),
+        phase_entropy_bits_q: None,
+        phase_entropy_bits_scale: None,
+        credit_head_bits_q: None,
+        credit_head_bits_scale: None,
+        wall_ms: None,
+    };
+    let comp_end = UcrsObservedAt {
+        stamp_tier: StampTier::UcrsTier2,
+        ucrs_seq: Some(req.composite_end_seq),
+        phase_entropy_bits_q: None,
+        phase_entropy_bits_scale: None,
+        credit_head_bits_q: None,
+        credit_head_bits_scale: None,
+        wall_ms: None,
+    };
+    let composite: LandscapeCompositeStep = compose_landscape_step(
+        LandscapeRegime::LocalEquilibrium,
+        comp_start,
+        comp_end,
+        &[CompositeFactor {
+            name: "fluid_channel".to_owned(),
+            regime: LandscapeRegime::LocalEquilibrium,
+            conserving_bracket_work: to_q(
+                &req.composite_conserving_work,
+                "composite_conserving_work",
+            )?,
+            dissipation: fluid_factor.total_dissipation,
+        }],
+    )
+    .map_err(UnfoldHierarchyRefusal::LandscapeComposite)?;
+    let census_rows: &[KernelCensusRow] = SOLVER_KERNEL_CENSUS;
+    let first_disp: Option<KernelDisposition> = census_rows.first().map(|r| r.disposition);
+    let audited =
+        audit_kernel_census(&["fluid_flow"]).map_err(UnfoldHierarchyRefusal::KernelCensus)?;
+
     Ok(format!(
-        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?} sheaf={sheaf_diss} col={proc_col:?}/{:?}/{first_deg:?}",
+        "unfold_hierarchy_step=ok flux={flux_sum:.6} energy={energy_sum:.6} blocks={n_blocks} rounds={} dec={dec:?} kind={kind_ref:?} proj={proj:.6} defect={:.6} merged={:.6} ef={:.6} cb={:.6} rec={} rhat={r_hat:.6} st={st:?} post={:.6} err_bound={:.6} composed={composed:.6} lat_ok={res_ok} km={:.6} fb={:.6} bb_par={:.6}/{:.6} bb_ser={:.6}/{:.6} know={k_len}:{knowing_empty_before}:{k_bits:.6}:{k_floor:.3e}:{} hal={hal_spent:?}/{fb_spent:?} ps={:?} fc={:?} sheaf={sheaf_diss} col={proc_col:?}/{:?}/{first_deg:?} cfd={flow_regime:?}:{:.6}/{:.6}/{drag_re:.3}:{drag_cd:.3}:{drag_f:.3} lcomp={}:{audited}:{first_disp:?}",
         rounds.len(),
         defect.projection_defect,
         merged.consensus_state,
@@ -725,6 +848,9 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
         ps.guaranteed_upper_sq,
         fc.guaranteed_upper_sq,
         first_col.map(|c| c.index),
+        pois.discrete_dissipation_w_m2,
+        couette.discrete_dissipation_w_m2,
+        composite.total_dissipation,
     ))
 }
 

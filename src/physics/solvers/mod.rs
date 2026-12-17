@@ -24,6 +24,7 @@ pub mod acoustics;
 pub mod electrochemistry;
 pub mod fixed_point;
 pub mod finite_cell;
+pub mod fluid_flow;
 pub mod fracture_field;
 pub mod krylov_host;
 /// Johnson–Zollweg–Gubbins (1993) LJ EOS — `f64` reference (teqp-aligned); not the Burn bridge.
@@ -55,6 +56,10 @@ pub use electrochemistry::pnp_backward_euler_residual_l2_chain_host_f64;
 #[cfg(feature = "electrochemistry-pnp")]
 pub use electrochemistry::ElectroChemicalSolver;
 pub use electrochemistry::NewtonPnpContext;
+pub use fluid_flow::{
+    classify_fluid_regime, solve_couette_sdf, solve_poiseuille_sdf, sphere_drag_force_n,
+    ChannelFlowProfile, DragLawParams, FluidFlowRefusal, FluidRegime,
+};
 pub use fracture_field::PhaseFieldFractureSolver;
 #[cfg(feature = "fracture-at2")]
 pub use fracture_field::{

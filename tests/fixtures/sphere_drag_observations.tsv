@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Santosh Prabhu Shenbagamoorthy and Santhosh Shyamsundar
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Published sphere drag benchmarks: Roos & Willmarth (1971) AIAA J. 9(2):285-291; Schlichting (1979) Boundary-Layer Theory Table 1.1
+reynolds	cd_observed	rel_tol	source
+0.1	242.0	0.05	roos_willmarth_1971
+1.0	26.5	0.10	roos_willmarth_1971
+10.0	4.3	0.12	roos_willmarth_1971
+100.0	1.09	0.12	roos_willmarth_1971
+1000.0	0.46	0.15	schlichting_1979
+10000.0	0.42	0.15	schlichting_1979

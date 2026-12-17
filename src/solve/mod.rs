@@ -15,9 +15,12 @@ pub mod control_flow_iterate_budget;
 pub mod dissipation_step;
 pub mod distributed;
 pub mod entropy_flux_step;
+pub mod fluid_factor;
 pub mod implicit_adjoint;
 pub mod jarzynski_work;
+pub mod kernel_census;
 pub mod knowing_post;
+pub mod landscape_composite;
 pub mod lens_bayes;
 pub mod manifold_state;
 pub mod marking_policy;
@@ -41,7 +44,17 @@ pub use entropy_flux_step::{
     check_entropy_flux_step, chorin_split_energy_balance, ChorinSplitBalance, EntropyFluxRefusal,
     EntropyFluxStepReport,
 };
+pub use fluid_factor::{
+    compose_fluid_unfold_factor, FieldAtomCoupling, FluidFactorRefusal, FluidUnfoldFactor,
+};
+pub use kernel_census::{
+    audit_kernel_census, KernelCensusRefusal, KernelCensusRow, KernelDisposition,
+    SOLVER_KERNEL_CENSUS,
+};
 pub use knowing_post::{KnowingLedger, KnowingPostEntry, KnowingPostRefusal};
+pub use landscape_composite::{
+    compose_landscape_step, CompositeFactor, LandscapeCompositeRefusal, LandscapeCompositeStep,
+};
 pub use lens_bayes::{AtlasBayesLens, AtlasSolveLens, AtlasSolveView, BayesianPosterior, LensBayesRefusal};
 pub use marking_policy::{
     hysteresis_decision, independent_set_rounds, select_by, MarkingCandidate, MarkingOutcomeRow,
