@@ -774,9 +774,8 @@ pub const RUSTC_TOOLCHAIN_PIN_DERIVATION: Derivation = Derivation::Pin {
 };
 
 /// `python_version_pin` — retired under `TOOLCHAIN-PIN-DROPS-PYTHON-ROW-IN-MANIFOLD` (Rust-only policy).
-pub const PYTHON_VERSION_PIN_DERIVATION: Derivation = Derivation::Definition {
-    authority_url: "workspace/ops/UMST_WORKLIST.json#TOOLCHAIN-PIN-DROPS-PYTHON-ROW-IN-MANIFOLD",
-    expected_sha256: "retired-rust-only-policy",
+pub const PYTHON_VERSION_PIN_DERIVATION: Derivation = Derivation::Absent {
+    reason: "python_version_pin retired under Rust-only policy (follow-up TOOLCHAIN-PIN-DROPS-PYTHON-ROW-IN-MANIFOLD); docs/PENDING_GAPS_PLAIN.md#python-version-pin-retired",
 };
 
 /// Authority anchor for L-0 `umst_formal_pin_sha`: the file `umst-adk formal-pins` renders the pin into.

@@ -277,7 +277,7 @@ pub const M_0_MANIFOLD_AUTHORITY: &str = "umst-math/src/manifold/mod.rs#M-Arc";
 
 /// Pinned SHA-256 of `umst-math/src/manifold/mod.rs`.
 pub const M_0_MANIFOLD_MOD_SHA256: &str =
-    "2bfa38e51cad1008efb178f973a6f45e117cb37cac4d37540298e3ba1f608523";
+    "f5321cb74146c8971a7a6c1cc253391f218a27d99beadf3ebcd0146fe2fc8052";
 
 /// Shared `Derivation::Definition` for §14bis.f-M-0 manifold policy constants.
 pub const M_0_MANIFOLD_DEFINITION: Derivation = Derivation::Definition {

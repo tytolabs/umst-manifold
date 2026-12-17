@@ -373,6 +373,16 @@ These anchors are cited by `umst-math` `REGISTRY` rows that carry no invented p9
 
 **Close when:** a recorded `CockpitHub` run (one `CockpitSnapshot` per line, at least 60 finite raw values per lane) is committed, and `python3 umst/egoff/.umst-ci/measurement-receipts/measure_smoother_qr.py <run.jsonl>` appends the ten receipts: Q and R by covariance matching of first differences under the local-level model, with a moving-block bootstrap interval. The script refuses a path under `tests/` or named as a fixture.
 
+### python-version-pin-retired
+
+**Status:** open (retired toolchain row; follow-up `TOOLCHAIN-PIN-DROPS-PYTHON-ROW-IN-MANIFOLD`)
+
+**Row:** `python_version_pin`.
+
+**Plain read:** The Python runtime row is retired under the Rust-only kernel policy and stays a typed `Absent` until `TOOLCHAIN-PIN-DROPS-PYTHON-ROW-IN-MANIFOLD` removes the row from the manifold registry.
+
+**Close when:** `TOOLCHAIN-PIN-DROPS-PYTHON-ROW-IN-MANIFOLD` drops `python_version_pin` from `umst-math` and its parity table.
+
 ---
 
 ## Suggested close order

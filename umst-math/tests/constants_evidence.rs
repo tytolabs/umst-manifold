@@ -31,6 +31,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn workspace_root() -> PathBuf {
+    for var in ["UMST_WORKSPACE_ROOT", "TYTO_ROOT"] {
+        if let Ok(val) = std::env::var(var) {
+            let p = PathBuf::from(val);
+            if p.join("umst/umst-manifold").is_dir() {
+                return p;
+            }
+        }
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
