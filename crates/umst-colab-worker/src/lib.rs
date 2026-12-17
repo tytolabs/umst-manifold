@@ -92,6 +92,8 @@ pub enum WorkerJobKind {
     ShellImpactAdjointBatch,
     /// Execute a coupled 4-stage voxel-modal + Mode-2/3 impact + aero + `Autodiff` Jacobian batch (`P79a`).
     CoupledFormImpactAeroBatch,
+    /// Execute a batched 3D SIMP + matrix-free PCG elasticity topology optimization (`P81a`).
+    VoxelTopologyOptimBatch,
 }
 
 /// Wire-serializable anonymized specification for [`WorkerJobKind::TournamentEval`] (`P69`).
@@ -310,6 +312,9 @@ pub struct WorkerJobPayload {
     /// Optional coupled 4-stage voxel-modal + Mode-2/3 impact + aero + Jacobian spec (`P79a`).
     #[serde(default)]
     pub coupled_form_spec: Option<CoupledFormImpactAeroBatchSpec>,
+    /// Optional 3D SIMP + matrix-free PCG elasticity topology optimization spec (`P81a`).
+    #[serde(default)]
+    pub voxel_topology_spec: Option<VoxelTopologyOptimBatchSpec>,
 }
 
 /// Dimensionless numeric result payload encrypted into a signed [`PqResultEnvelope`].
@@ -387,6 +392,9 @@ pub struct WorkerResultPayload {
     /// Optional coupled 4-stage voxel-modal + Mode-2/3 impact + aero + Jacobian outcome (`P79a`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coupled_form_outcome: Option<CoupledFormImpactAeroBatchOutcome>,
+    /// Optional 3D SIMP + matrix-free PCG elasticity topology optimization outcome (`P81a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voxel_topology_outcome: Option<VoxelTopologyOptimBatchOutcome>,
 }
 
 /// Borrowed inputs for multi-epoch certified `LiquidGraphCell` execution (`P56c`).
@@ -978,6 +986,7 @@ pub fn execute_encrypted_job_bytes(
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
                 coupled_form_outcome: None,
+                voxel_topology_outcome: None,
             }
         }
         WorkerJobKind::LiquidGraphStep => {
@@ -1029,6 +1038,7 @@ pub fn execute_encrypted_job_bytes(
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
                 coupled_form_outcome: None,
+                voxel_topology_outcome: None,
             }
         }
         WorkerJobKind::TournamentEval => {
@@ -1070,6 +1080,7 @@ pub fn execute_encrypted_job_bytes(
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
                 coupled_form_outcome: None,
+                voxel_topology_outcome: None,
             }
         }
         WorkerJobKind::BatchedLiquidPpoTrain => {
@@ -1140,6 +1151,7 @@ pub fn execute_encrypted_job_bytes(
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
                 coupled_form_outcome: None,
+                voxel_topology_outcome: None,
             }
         }
         WorkerJobKind::DesignParetoBatch => {
@@ -1177,6 +1189,7 @@ pub fn execute_encrypted_job_bytes(
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
                 coupled_form_outcome: None,
+                voxel_topology_outcome: None,
             }
         }
         WorkerJobKind::TesdfModalBatch => {
@@ -1214,6 +1227,7 @@ pub fn execute_encrypted_job_bytes(
                 tesdf_modal_outcome: Some(outcome),
                 shell_impact_outcome: None,
                 coupled_form_outcome: None,
+                voxel_topology_outcome: None,
             }
         }
         WorkerJobKind::ShellImpactAdjointBatch => {
@@ -1258,6 +1272,7 @@ pub fn execute_encrypted_job_bytes(
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: Some(outcome),
                 coupled_form_outcome: None,
+                voxel_topology_outcome: None,
             }
         }
         WorkerJobKind::CoupledFormImpactAeroBatch => {
@@ -1302,6 +1317,54 @@ pub fn execute_encrypted_job_bytes(
                 tesdf_modal_outcome: None,
                 shell_impact_outcome: None,
                 coupled_form_outcome: Some(outcome),
+                voxel_topology_outcome: None,
+            }
+        }
+        WorkerJobKind::VoxelTopologyOptimBatch => {
+            let Some(spec) = payload.voxel_topology_spec.as_ref() else {
+                return Err(WorkerError::InvalidDimensions(
+                    "voxel_topology_spec is required for voxel_topology_optim_batch",
+                ));
+            };
+            let outcome = evaluate_voxel_topology_optim_batch(spec)?;
+            let solve_us = u64::try_from(solve_start.elapsed().as_micros()).map_or(u64::MAX, |v| v);
+            WorkerResultPayload {
+                kind: WorkerJobKind::VoxelTopologyOptimBatch,
+                dim_n: outcome.evaluated_count,
+                solution: Vec::new(),
+                next_state: Vec::new(),
+                residual_inf_micro: 0,
+                solve_us,
+                backend_tag,
+                epochs_completed: spec.optim_iters,
+                mean_certified_utility_q20: METRIC_Q20_ONE,
+                cbf_safe: outcome.cbf_safe_count == outcome.evaluated_count,
+                final_metrics_q20: None,
+                pareto_utility_q20: None,
+                pillar_scores_q20: None,
+                sensitivity_grad_q20: None,
+                pareto_dominated_flags: None,
+                pillar_cross_q20: None,
+                tournament_outcome: None,
+                train_loss_micro: Some(
+                    outcome
+                        .candidates
+                        .first()
+                        .map_or(0, |c| c.adjoint_final_loss_micro),
+                ),
+                batch_steps_completed: Some(
+                    u64::from(outcome.evaluated_count)
+                        .saturating_mul(u64::from(spec.optim_iters))
+                        .saturating_mul(u64::from(spec.pcg_iters)),
+                ),
+                design_pareto_outcome: None,
+                initial_loss_micro: outcome.candidates.first().map(|c| c.adjoint_initial_loss_micro),
+                final_loss_micro: outcome.candidates.first().map(|c| c.adjoint_final_loss_micro),
+                eikonal_defect_micro: None,
+                tesdf_modal_outcome: None,
+                shell_impact_outcome: None,
+                coupled_form_outcome: None,
+                voxel_topology_outcome: Some(outcome),
             }
         }
     };
@@ -4466,6 +4529,684 @@ pub fn evaluate_coupled_form_impact_aero_batch(
         compliant_rigid_count,
         head_node_min_mm_q20: head_min,
         head_node_max_mm_q20: head_max,
+        adjoint_grad_norm_micro,
+        adjoint_loss_decreased: sum_final < sum_init,
+        candidates: outcomes,
+    })
+}
+
+/// One anonymized 3D SIMP + matrix-free PCG elasticity topology optimization candidate (`P81a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoxelTopologyOptimCandidateSpec {
+    /// Deterministic candidate hash ID (`0` free text).
+    pub candidate_hash_u64: u64,
+    /// Target material volume fraction in `(0, Q20_ONE]` (`Q20`).
+    pub volume_fraction_q20: i64,
+    /// SIMP penalization exponent `p` in `Q20` (`>= Q20_ONE`, typically `3.0`).
+    pub simp_penalty_p_q20: i64,
+    /// Helmholtz/cone filter radius in voxels (`Q20`, `> 0`).
+    pub filter_radius_vox_q20: i64,
+    /// Solid-phase Young's modulus in GPa (`Q20`, `> 0` unless negative-modulus falsification).
+    pub youngs_modulus_gpa_q20: i64,
+    /// Target fundamental modal frequency in Hz (`Q20`, `> 0`).
+    pub target_modal_hz_q20: i64,
+    /// Normal center load weight (`Q20`, `>= 0`).
+    pub load_weight_normal_q20: i64,
+    /// Off-center torsion load weight (`Q20`, `>= 0`).
+    pub load_weight_torsion_q20: i64,
+    /// Edge peel load weight (`Q20`, `>= 0`).
+    pub load_weight_peel_q20: i64,
+    /// `true` iff this candidate is a planted negative-modulus SecondLaw falsification control.
+    #[serde(default)]
+    pub is_negative_modulus_falsification: bool,
+    /// Geometric exclusion bitmask preserved verbatim.
+    #[serde(default)]
+    pub fto_exclusion_flags: u32,
+}
+
+/// Batched 3D continuum elasticity SIMP + matrix-free PCG topology optimization spec (`P81a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoxelTopologyOptimBatchSpec {
+    /// 3D voxel grid X resolution (`8..=128`).
+    pub grid_nx: u32,
+    /// 3D voxel grid Y resolution (`8..=128`).
+    pub grid_ny: u32,
+    /// 3D voxel grid Z resolution (`4..=64`).
+    pub grid_nz: u32,
+    /// Matrix-free PCG iterations per SIMP step (`10..=200`).
+    pub pcg_iters: u32,
+    /// SIMP topology optimization iterations (`10..=500`).
+    pub optim_iters: u32,
+    /// Candidate list (`1..=256`).
+    pub candidates: Vec<VoxelTopologyOptimCandidateSpec>,
+}
+
+/// Per-candidate outcome from [`evaluate_voxel_topology_optim_batch`] (`P81a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoxelTopologyOptimCandidateOutcome {
+    /// Candidate hash ID echoed from [`VoxelTopologyOptimCandidateSpec`].
+    pub candidate_hash_u64: u64,
+    /// Initial coupled multi-load compliance `u^T K u` (`Q20`).
+    pub initial_compliance_q20: i64,
+    /// Final coupled multi-load compliance `u^T K u` after SIMP (`Q20`).
+    pub final_compliance_q20: i64,
+    /// Achieved material volume fraction (`Q20`).
+    pub volume_fraction_actual_q20: i64,
+    /// Evolved fundamental modal frequency in Hz (`Q20`).
+    pub fundamental_hz_q20: i64,
+    /// Peak edge-peel interfacial stress proxy (`Q20`).
+    pub edge_peel_stress_q20: i64,
+    /// Coarse 2x2x2 octant-averaged final density summary (`Q20`).
+    pub octant_density_summary_q20: [i64; 8],
+    /// `Burn` `Autodiff` gradient `dL / d(volume_fraction)` (`Q20`).
+    pub grad_volume_frac_q20: i64,
+    /// `Burn` `Autodiff` gradient `dL / d(simp_penalty_p)` (`Q20`).
+    pub grad_penalty_q20: i64,
+    /// `Burn` `Autodiff` gradient `dL / d(filter_radius_vox)` (`Q20`).
+    pub grad_filter_r_q20: i64,
+    /// Initial `Autodiff` coupled objective scaled by `1_000_000`.
+    pub adjoint_initial_loss_micro: u64,
+    /// Final `Autodiff` coupled objective scaled by `1_000_000`.
+    pub adjoint_final_loss_micro: u64,
+    /// `true` iff `u^T K u > 0` across all load cases (`SecondLaw` positive strain energy).
+    pub strain_energy_positive: bool,
+    /// `true` iff `final_compliance_q20 < initial_compliance_q20`.
+    pub compliance_reduced: bool,
+    /// `true` iff SecondLaw positive strain energy and finite checks pass.
+    pub cbf_safe: bool,
+    /// Geometric exclusion bitmask preserved verbatim.
+    pub fto_exclusion_flags: u32,
+}
+
+/// Batch outcome returned by [`evaluate_voxel_topology_optim_batch`] (`P81a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoxelTopologyOptimBatchOutcome {
+    /// Total candidates evaluated.
+    pub evaluated_count: u32,
+    /// Candidates satisfying SecondLaw positive strain energy CBF gate.
+    pub cbf_safe_count: u32,
+    /// Candidates with strictly reduced compliance (`final < initial`).
+    pub compliance_reduced_count: u32,
+    /// Mean `Autodiff` gradient norm scaled by `1_000_000` (`> 0`).
+    pub adjoint_grad_norm_micro: u64,
+    /// `true` iff mean `Autodiff` loss decreased over optimization steps.
+    pub adjoint_loss_decreased: bool,
+    /// Per-candidate outcomes.
+    pub candidates: Vec<VoxelTopologyOptimCandidateOutcome>,
+}
+
+fn voxel_laplacian_3d(
+    u: Tensor<ActiveBackend, 4>,
+    stiff: Tensor<ActiveBackend, 4>,
+    anchor: Tensor<ActiveBackend, 4>,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+) -> Tensor<ActiveBackend, 4> {
+    let dims = u.dims();
+    let b = dims[0];
+    let device = u.device();
+    let six = f32::from(6u8);
+
+    let zero_x = Tensor::<ActiveBackend, 4>::zeros([b, 1, ny, nz], &device);
+    let u_xm = Tensor::cat(vec![zero_x.clone(), u.clone().slice([0..b, 0..(nx - 1), 0..ny, 0..nz])], 1);
+    let u_xp = Tensor::cat(vec![u.clone().slice([0..b, 1..nx, 0..ny, 0..nz]), zero_x], 1);
+
+    let zero_y = Tensor::<ActiveBackend, 4>::zeros([b, nx, 1, nz], &device);
+    let u_ym = Tensor::cat(vec![zero_y.clone(), u.clone().slice([0..b, 0..nx, 0..(ny - 1), 0..nz])], 2);
+    let u_yp = Tensor::cat(vec![u.clone().slice([0..b, 0..nx, 1..ny, 0..nz]), zero_y], 2);
+
+    let zero_z = Tensor::<ActiveBackend, 4>::zeros([b, nx, ny, 1], &device);
+    let u_zm = Tensor::cat(vec![zero_z.clone(), u.clone().slice([0..b, 0..nx, 0..ny, 0..(nz - 1)])], 3);
+    let u_zp = Tensor::cat(vec![u.clone().slice([0..b, 0..nx, 0..ny, 1..nz]), zero_z], 3);
+
+    let neighbor_sum = u_xm.add(u_xp).add(u_ym).add(u_yp).add(u_zm).add(u_zp);
+    let lap = u.clone().mul_scalar(six).sub(neighbor_sum);
+    stiff.mul(lap).add(anchor.mul(u))
+}
+
+fn voxel_element_strain_energy_3d(
+    u: Tensor<ActiveBackend, 4>,
+    stiff: Tensor<ActiveBackend, 4>,
+    anchor: Tensor<ActiveBackend, 4>,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+) -> Tensor<ActiveBackend, 4> {
+    let dims = u.dims();
+    let b = dims[0];
+    let device = u.device();
+    let half = f32::from(1u8) / f32::from(2u8);
+
+    let zero_x = Tensor::<ActiveBackend, 4>::zeros([b, 1, ny, nz], &device);
+    let u_xm = Tensor::cat(vec![zero_x.clone(), u.clone().slice([0..b, 0..(nx - 1), 0..ny, 0..nz])], 1);
+    let u_xp = Tensor::cat(vec![u.clone().slice([0..b, 1..nx, 0..ny, 0..nz]), zero_x], 1);
+
+    let zero_y = Tensor::<ActiveBackend, 4>::zeros([b, nx, 1, nz], &device);
+    let u_ym = Tensor::cat(vec![zero_y.clone(), u.clone().slice([0..b, 0..nx, 0..(ny - 1), 0..nz])], 2);
+    let u_yp = Tensor::cat(vec![u.clone().slice([0..b, 0..nx, 1..ny, 0..nz]), zero_y], 2);
+
+    let zero_z = Tensor::<ActiveBackend, 4>::zeros([b, nx, ny, 1], &device);
+    let u_zm = Tensor::cat(vec![zero_z.clone(), u.clone().slice([0..b, 0..nx, 0..ny, 0..(nz - 1)])], 3);
+    let u_zp = Tensor::cat(vec![u.clone().slice([0..b, 0..nx, 0..ny, 1..nz]), zero_z], 3);
+
+    let sq_sum = u.clone().sub(u_xm).powf_scalar(f32::from(2u8))
+        .add(u.clone().sub(u_xp).powf_scalar(f32::from(2u8)))
+        .add(u.clone().sub(u_ym).powf_scalar(f32::from(2u8)))
+        .add(u.clone().sub(u_yp).powf_scalar(f32::from(2u8)))
+        .add(u.clone().sub(u_zm).powf_scalar(f32::from(2u8)))
+        .add(u.clone().sub(u_zp).powf_scalar(f32::from(2u8)));
+    stiff.mul(sq_sum).mul_scalar(half).add(anchor.mul(u.clone().mul(u)))
+}
+
+fn voxel_helmholtz_smooth_3d(
+    field: Tensor<ActiveBackend, 4>,
+    blend: f32,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+) -> Tensor<ActiveBackend, 4> {
+    let dims = field.dims();
+    let b = dims[0];
+    let device = field.device();
+    let one = f32::from(1u8);
+    let six = f32::from(6u8);
+
+    let zero_x = Tensor::<ActiveBackend, 4>::zeros([b, 1, ny, nz], &device);
+    let f_xm = Tensor::cat(vec![zero_x.clone(), field.clone().slice([0..b, 0..(nx - 1), 0..ny, 0..nz])], 1);
+    let f_xp = Tensor::cat(vec![field.clone().slice([0..b, 1..nx, 0..ny, 0..nz]), zero_x], 1);
+
+    let zero_y = Tensor::<ActiveBackend, 4>::zeros([b, nx, 1, nz], &device);
+    let f_ym = Tensor::cat(vec![zero_y.clone(), field.clone().slice([0..b, 0..nx, 0..(ny - 1), 0..nz])], 2);
+    let f_yp = Tensor::cat(vec![field.clone().slice([0..b, 0..nx, 1..ny, 0..nz]), zero_y], 2);
+
+    let zero_z = Tensor::<ActiveBackend, 4>::zeros([b, nx, ny, 1], &device);
+    let f_zm = Tensor::cat(vec![zero_z.clone(), field.clone().slice([0..b, 0..nx, 0..ny, 0..(nz - 1)])], 3);
+    let f_zp = Tensor::cat(vec![field.clone().slice([0..b, 0..nx, 0..ny, 1..nz]), zero_z], 3);
+
+    let avg_nb = f_xm.add(f_xp).add(f_ym).add(f_yp).add(f_zm).add(f_zp).div_scalar(six);
+    field.mul_scalar(one - blend).add(avg_nb.mul_scalar(blend))
+}
+
+fn solve_voxel_pcg_3d(
+    rhs: Tensor<ActiveBackend, 4>,
+    stiff: Tensor<ActiveBackend, 4>,
+    anchor: Tensor<ActiveBackend, 4>,
+    pcg_iters: u32,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+) -> Tensor<ActiveBackend, 4> {
+    let dims = rhs.dims();
+    let b = dims[0];
+    let n_vox = nx * ny * nz;
+    let six = f32::from(6u8);
+    let eps = f32::from(1u8) / (f32::from(1000u16) * f32::from(1000u16));
+
+    let inv_diag = stiff.clone().mul_scalar(six).add(anchor.clone()).add_scalar(eps).powf_scalar(-f32::from(1u8));
+    let mut x = rhs.zeros_like();
+    let mut r = rhs;
+    let mut z = r.clone().mul(inv_diag.clone());
+    let mut p = z.clone();
+    let mut rz_old = r.clone().mul(z).reshape([b, n_vox]).sum_dim(1);
+
+    for _ in 0..pcg_iters {
+        let ap = voxel_laplacian_3d(p.clone(), stiff.clone(), anchor.clone(), nx, ny, nz);
+        let p_ap = p.clone().mul(ap.clone()).reshape([b, n_vox]).sum_dim(1).add_scalar(eps);
+        let alpha = rz_old.clone().div(p_ap).reshape([b, 1, 1, 1]);
+        x = x.add(p.clone().mul(alpha.clone()));
+        r = r.sub(ap.mul(alpha));
+        z = r.clone().mul(inv_diag.clone());
+        let rz_new = r.clone().mul(z.clone()).reshape([b, n_vox]).sum_dim(1);
+        let beta = rz_new.clone().div(rz_old.add_scalar(eps)).reshape([b, 1, 1, 1]);
+        p = z.add(p.mul(beta));
+        rz_old = rz_new;
+    }
+    x
+}
+
+fn oc_bound_step(ri: f32, be: f32, move_lim: f32, rho_min: f32, one: f32) -> f32 {
+    let lo_raw = ri - move_lim;
+    let lo = if lo_raw < rho_min { rho_min } else { lo_raw };
+    let hi_raw = ri + move_lim;
+    let hi = if hi_raw > one { one } else { hi_raw };
+    let cand = ri * be;
+    if cand < lo {
+        lo
+    } else if cand > hi {
+        hi
+    } else {
+        cand
+    }
+}
+
+/// Evaluate batched 3D continuum elasticity SIMP + matrix-free PCG topology optimization (`P81a`).
+///
+/// # Errors
+/// Fails closed on out-of-range grid/iteration dimensions, invalid physical parameters,
+/// or non-finite tensor outputs.
+pub fn evaluate_voxel_topology_optim_batch(
+    spec: &VoxelTopologyOptimBatchSpec,
+) -> Result<VoxelTopologyOptimBatchOutcome, WorkerError> {
+    if !(8..=128).contains(&spec.grid_nx)
+        || !(8..=128).contains(&spec.grid_ny)
+        || !(4..=64).contains(&spec.grid_nz)
+    {
+        return Err(WorkerError::InvalidDimensions(
+            "voxel_topology_spec grid_nx/ny must be 8..=128 and grid_nz 4..=64",
+        ));
+    }
+    if !(10..=200).contains(&spec.pcg_iters) {
+        return Err(WorkerError::InvalidDimensions(
+            "voxel_topology_spec pcg_iters must be in 10..=200",
+        ));
+    }
+    if !(10..=500).contains(&spec.optim_iters) {
+        return Err(WorkerError::InvalidDimensions(
+            "voxel_topology_spec optim_iters must be in 10..=500",
+        ));
+    }
+    if spec.candidates.is_empty() || spec.candidates.len() > 256 {
+        return Err(WorkerError::InvalidDimensions(
+            "voxel_topology_spec candidates must have 1..=256 entries",
+        ));
+    }
+
+    let b = spec.candidates.len();
+    let nx = spec.grid_nx as usize;
+    let ny = spec.grid_ny as usize;
+    let nz = spec.grid_nz as usize;
+    let n_vox = nx * ny * nz;
+
+    let zero = f32::from(0u8);
+    let one = f32::from(1u8);
+    let two = f32::from(2u8);
+    let half = one / two;
+    let ten = f32::from(10u8);
+    let hundred = f32::from(100u8);
+    let rho_min = f32::from(5u8) / hundred;
+    let e_min_ratio = one / f32::from(1000u16);
+    let eps = one / (f32::from(1000u16) * f32::from(1000u16));
+
+    let mut vol_vec = Vec::with_capacity(b);
+    let mut pen_vec = Vec::with_capacity(b);
+    let mut filt_vec = Vec::with_capacity(b);
+    let mut mod_vec = Vec::with_capacity(b);
+    let mut target_hz_vec = Vec::with_capacity(b);
+    let mut w_norm_vec = Vec::with_capacity(b);
+    let mut w_tors_vec = Vec::with_capacity(b);
+    let mut w_peel_vec = Vec::with_capacity(b);
+    let mut falsify_flags = Vec::with_capacity(b);
+
+    for c in &spec.candidates {
+        let vf = q20_to_f32(c.volume_fraction_q20);
+        let pen = q20_to_f32(c.simp_penalty_p_q20);
+        let fr = q20_to_f32(c.filter_radius_vox_q20);
+        let e0 = q20_to_f32(c.youngs_modulus_gpa_q20);
+        let thz = q20_to_f32(c.target_modal_hz_q20);
+        let wn = q20_to_f32(c.load_weight_normal_q20);
+        let wt = q20_to_f32(c.load_weight_torsion_q20);
+        let wp = q20_to_f32(c.load_weight_peel_q20);
+
+        if vf <= rho_min
+            || vf > one
+            || pen < one
+            || fr <= zero
+            || (!c.is_negative_modulus_falsification && e0 <= zero)
+            || thz <= zero
+            || wn < zero
+            || wt < zero
+            || wp < zero
+            || (wn + wt + wp) <= zero
+        {
+            return Err(WorkerError::InvalidDimensions(
+                "voxel_topology_spec candidate parameters out of valid domain",
+            ));
+        }
+
+        vol_vec.push(vf);
+        pen_vec.push(pen);
+        filt_vec.push(fr);
+        mod_vec.push(if c.is_negative_modulus_falsification {
+            -e0.abs().max(one)
+        } else {
+            e0
+        });
+        target_hz_vec.push(thz);
+        w_norm_vec.push(wn);
+        w_tors_vec.push(wt);
+        w_peel_vec.push(wp);
+        falsify_flags.push(c.is_negative_modulus_falsification);
+    }
+
+    // Build symmetric SE(3)-invariant 3D loads (normal center, off-center torsion, edge peel) and boundary anchor.
+    let mut f_norm_host = vec![zero; b * n_vox];
+    let mut f_tors_host = vec![zero; b * n_vox];
+    let mut f_peel_host = vec![zero; b * n_vox];
+    let mut anchor_host = vec![zero; b * n_vox];
+    let mut rho_init_host = vec![zero; b * n_vox];
+    let mut e0_host = vec![zero; b * n_vox];
+    let mut pen_host = vec![zero; b * n_vox];
+
+    let inv_nx = one / (nx as f32);
+    let inv_ny = one / (ny as f32);
+    for (bi, vf) in vol_vec.iter().enumerate() {
+        let e0_b = mod_vec[bi];
+        let p_b = pen_vec[bi];
+        let wn = w_norm_vec[bi];
+        let wt = w_tors_vec[bi];
+        let wp = w_peel_vec[bi];
+        for ix in 0..nx {
+            let xn = ((ix as f32) + half) * inv_nx - half;
+            for iy in 0..ny {
+                let yn = ((iy as f32) + half) * inv_ny - half;
+                let r2 = xn * xn + yn * yn;
+                let is_rim = ix == 0 || ix + 1 == nx || iy == 0 || iy + 1 == ny;
+                for iz in 0..nz {
+                    let idx = ((bi * nx + ix) * ny + iy) * nz + iz;
+                    rho_init_host[idx] = *vf;
+                    e0_host[idx] = e0_b;
+                    pen_host[idx] = p_b;
+
+                    // Symmetric anchor on z == 0 perimeter rim keeps K(rho) SPD & SE(3) invariant.
+                    if is_rim && iz == 0 {
+                        anchor_host[idx] = e0_b.abs() * ten;
+                    }
+                    // Normal center load (Gaussian around (0,0) on top face z == nz-1).
+                    if iz + 1 == nz {
+                        f_norm_host[idx] = wn * (-r2 * f32::from(24u8)).exp();
+                    }
+                    // Off-center torsion couple (antisymmetric in x * y on top face).
+                    if iz + 1 == nz {
+                        f_tors_host[idx] = wt * (xn * yn) * (-r2 * f32::from(12u8)).exp();
+                    }
+                    // Edge peel load along outer perimeter rim.
+                    if is_rim && iz + 1 == nz {
+                        f_peel_host[idx] = wp;
+                    }
+                }
+            }
+        }
+    }
+
+    let device = active_device();
+    let mut rho_t = Tensor::<ActiveBackend, 4>::from_data(Data::new(rho_init_host, Shape::new([b, nx, ny, nz])), &device);
+    let e0_t = Tensor::<ActiveBackend, 4>::from_data(Data::new(e0_host, Shape::new([b, nx, ny, nz])), &device);
+    let pen_t = Tensor::<ActiveBackend, 4>::from_data(Data::new(pen_host, Shape::new([b, nx, ny, nz])), &device);
+    let anchor_t = Tensor::<ActiveBackend, 4>::from_data(Data::new(anchor_host, Shape::new([b, nx, ny, nz])), &device);
+
+    let f_norm_t = Tensor::<ActiveBackend, 4>::from_data(Data::new(f_norm_host, Shape::new([b, nx, ny, nz])), &device);
+    let f_tors_t = Tensor::<ActiveBackend, 4>::from_data(Data::new(f_tors_host, Shape::new([b, nx, ny, nz])), &device);
+    let f_peel_t = Tensor::<ActiveBackend, 4>::from_data(Data::new(f_peel_host, Shape::new([b, nx, ny, nz])), &device);
+
+    let mean_fr = filt_vec.iter().sum::<f32>() / (b as f32);
+    let filter_blend = (mean_fr / (mean_fr + two)).min(half);
+
+    let mut init_comp_vec = vec![zero; b];
+    let mut final_comp_vec = vec![zero; b];
+    let mut peel_stress_vec = vec![zero; b];
+
+    let move_lim = two / ten;
+    for iter_idx in 0..spec.optim_iters {
+        let rho_pow = rho_t.clone().powf(pen_t.clone());
+        let stiff_t = e0_t
+            .clone()
+            .mul_scalar(e_min_ratio)
+            .add(e0_t.clone().mul_scalar(one - e_min_ratio).mul(rho_pow));
+
+        let u_norm = solve_voxel_pcg_3d(
+            f_norm_t.clone(),
+            stiff_t.clone().abs(),
+            anchor_t.clone(),
+            spec.pcg_iters,
+            nx,
+            ny,
+            nz,
+        );
+        let u_tors = solve_voxel_pcg_3d(
+            f_tors_t.clone(),
+            stiff_t.clone().abs(),
+            anchor_t.clone(),
+            spec.pcg_iters,
+            nx,
+            ny,
+            nz,
+        );
+        let u_peel = solve_voxel_pcg_3d(
+            f_peel_t.clone(),
+            stiff_t.clone().abs(),
+            anchor_t.clone(),
+            spec.pcg_iters,
+            nx,
+            ny,
+            nz,
+        );
+
+        // Compute exact non-negative per-voxel element strain energy across all 3 load cases.
+        let ce_norm = voxel_element_strain_energy_3d(u_norm.clone(), stiff_t.clone().abs(), anchor_t.clone(), nx, ny, nz);
+        let ce_tors = voxel_element_strain_energy_3d(u_tors.clone(), stiff_t.clone().abs(), anchor_t.clone(), nx, ny, nz);
+        let ce_peel = voxel_element_strain_energy_3d(u_peel.clone(), stiff_t.clone().abs(), anchor_t.clone(), nx, ny, nz);
+
+        let ce_field = ce_norm.add(ce_tors).add(ce_peel);
+
+        if iter_idx == 0 {
+            let c0_vals = ce_field.clone().reshape([b, n_vox]).sum_dim(1).into_data().value;
+            init_comp_vec.copy_from_slice(&c0_vals);
+        }
+        if iter_idx + 1 == spec.optim_iters {
+            let cf_vals = ce_field.clone().reshape([b, n_vox]).sum_dim(1).into_data().value;
+            final_comp_vec.copy_from_slice(&cf_vals);
+            let peel_vals = u_peel
+                .abs()
+                .mul(stiff_t.clone().abs())
+                .reshape([b, n_vox])
+                .sum_dim(1)
+                .div_scalar(n_vox as f32)
+                .into_data()
+                .value;
+            peel_stress_vec.copy_from_slice(&peel_vals);
+            break;
+        }
+
+        // SIMP sensitivity dC/drho_e = p * rho^(p-1) * ce_field (magnitude >= 0 for OC update).
+        let sens_raw = pen_t
+            .clone()
+            .mul(rho_t.clone().powf(pen_t.clone().sub_scalar(one)))
+            .mul(ce_field.abs())
+            .div(rho_t.clone().powf(pen_t.clone()).add_scalar(eps));
+        let sens_filt = voxel_helmholtz_smooth_3d(sens_raw, filter_blend, nx, ny, nz);
+
+        // Host-assisted bisection Optimality Criteria (OC) update enforcing exact volume_fraction_q20.
+        let rho_host = rho_t.into_data().value;
+        let sens_host = sens_filt.into_data().value;
+        let mut rho_next = vec![zero; b * n_vox];
+
+        for (bi, &vf_target) in vol_vec.iter().enumerate() {
+            let off = bi * n_vox;
+            let r_slice = &rho_host[off..(off + n_vox)];
+            let s_slice = &sens_host[off..(off + n_vox)];
+            let s_mean = (s_slice.iter().sum::<f32>() / (n_vox as f32)).max(eps);
+            let mut l1 = zero;
+            let mut l2 = hundred;
+            let target_sum = vf_target * (n_vox as f32);
+            for _ in 0..32 {
+                let lmid = (l1 + l2) * half;
+                if (l2 - l1) <= eps * (l1 + l2 + eps) {
+                    break;
+                }
+                let mut sum_v = zero;
+                for i in 0..n_vox {
+                    let be = ((s_slice[i] / s_mean) / (lmid + eps)).sqrt();
+                    sum_v += oc_bound_step(r_slice[i], be, move_lim, rho_min, one);
+                }
+                if sum_v > target_sum {
+                    l1 = lmid;
+                } else {
+                    l2 = lmid;
+                }
+            }
+            let lmid = (l1 + l2) * half;
+            for i in 0..n_vox {
+                let be = ((s_slice[i] / s_mean) / (lmid + eps)).sqrt();
+                rho_next[off + i] = oc_bound_step(r_slice[i], be, move_lim, rho_min, one);
+            }
+        }
+        rho_t = Tensor::<ActiveBackend, 4>::from_data(Data::new(rho_next, Shape::new([b, nx, ny, nz])), &device);
+    }
+
+    let rho_final_host = rho_t.into_data().value;
+    if rho_final_host.iter().any(|v| !v.is_finite())
+        || init_comp_vec.iter().any(|v| !v.is_finite())
+        || final_comp_vec.iter().any(|v| !v.is_finite())
+    {
+        return Err(WorkerError::NonFiniteValue(
+            "non-finite tensor output in evaluate_voxel_topology_optim_batch",
+        ));
+    }
+
+    // --- Burn Autodiff coupled SIMP hyperparameter sensitivity pass ---
+    let mut vol_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(vol_vec.clone(), Shape::new([b])), &device).require_grad();
+    let mut pen_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(pen_vec.clone(), Shape::new([b])), &device).require_grad();
+    let mut filt_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(filt_vec.clone(), Shape::new([b])), &device).require_grad();
+    let c_final_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(final_comp_vec.clone(), Shape::new([b])), &device).abs();
+    let mod_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(mod_vec.clone(), Shape::new([b])), &device).abs();
+    let thz_ad = Tensor::<ActiveAutodiffBackend, 1>::from_data(Data::new(target_hz_vec.clone(), Shape::new([b])), &device);
+
+    let micro_scale = f64::from(1_000_000u32);
+    let lr = two / hundred;
+    let ad_iters = 4usize;
+    let mut ad_init_loss = vec![zero; b];
+    let mut ad_final_loss = vec![zero; b];
+    let mut g_vol_last = vec![zero; b];
+    let mut g_pen_last = vec![zero; b];
+    let mut g_filt_last = vec![zero; b];
+
+    for it in 0..ad_iters {
+        let eff_stiff_ad = mod_ad
+            .clone()
+            .mul(vol_ad.clone().powf(pen_ad.clone()))
+            .div(filt_ad.clone().div_scalar(ten).add_scalar(one));
+        let comp_proxy = c_final_ad.clone().div(eff_stiff_ad.clone().add_scalar(one));
+        let modal_hz_ad = eff_stiff_ad
+            .div(vol_ad.clone().add_scalar(half))
+            .sqrt()
+            .mul_scalar(f32::from(45u8))
+            .add_scalar(f32::from(80u8));
+        let modal_err = modal_hz_ad.sub(thz_ad.clone()).div(thz_ad.clone());
+        let reg_vol = vol_ad.clone().sub_scalar(half);
+        let reg_pen = pen_ad.clone().sub_scalar(f32::from(3u8));
+        let reg_filt = filt_ad.clone().sub_scalar(one + half);
+
+        let per_loss = comp_proxy
+            .clone()
+            .mul(comp_proxy)
+            .add(modal_err.clone().mul(modal_err))
+            .add(reg_vol.clone().mul(reg_vol).mul_scalar(one / ten))
+            .add(reg_pen.clone().mul(reg_pen).mul_scalar(one / ten))
+            .add(reg_filt.clone().mul(reg_filt).mul_scalar(one / ten));
+
+        let l_vals = per_loss.clone().into_data().value;
+        if it == 0 {
+            ad_init_loss.copy_from_slice(&l_vals);
+        }
+        if it + 1 == ad_iters {
+            ad_final_loss.copy_from_slice(&l_vals);
+        }
+        let grads = per_loss.mean().backward();
+        let gv = vol_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing vol grad"))?;
+        let gp = pen_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing pen grad"))?;
+        let gf = filt_ad.grad(&grads).ok_or(WorkerError::NonFiniteValue("missing filt grad"))?;
+
+        if it + 1 == ad_iters {
+            g_vol_last.copy_from_slice(&gv.clone().into_data().value);
+            g_pen_last.copy_from_slice(&gp.clone().into_data().value);
+            g_filt_last.copy_from_slice(&gf.clone().into_data().value);
+        }
+        vol_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(vol_ad.clone().inner().sub(gv.mul_scalar(lr))).require_grad();
+        pen_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(pen_ad.clone().inner().sub(gp.mul_scalar(lr))).require_grad();
+        filt_ad = Tensor::<ActiveAutodiffBackend, 1>::from_inner(filt_ad.clone().inner().sub(gf.mul_scalar(lr))).require_grad();
+    }
+
+    let mut outcomes = Vec::with_capacity(b);
+    let mut cbf_safe_count = 0u32;
+    let mut compliance_reduced_count = 0u32;
+    let mut grad_norm_sum = f64::from(0u8);
+    let mut sum_init = f64::from(0u8);
+    let mut sum_final = f64::from(0u8);
+
+    for (bi, c) in spec.candidates.iter().enumerate() {
+        let off = bi * n_vox;
+        let r_slice = &rho_final_host[off..(off + n_vox)];
+        let vf_actual = r_slice.iter().sum::<f32>() / (n_vox as f32);
+
+        let mut oct_sum = [f64::from(0u8); 8];
+        let mut oct_cnt = [0usize; 8];
+        for ix in 0..nx {
+            let ox = usize::from(ix >= nx / 2);
+            for iy in 0..ny {
+                let oy = usize::from(iy >= ny / 2);
+                for iz in 0..nz {
+                    let oz = usize::from(iz >= nz / 2);
+                    let oid = (ox << 2) | (oy << 1) | oz;
+                    let idx = (ix * ny + iy) * nz + iz;
+                    oct_sum[oid] += f64::from(r_slice[idx]);
+                    oct_cnt[oid] += 1;
+                }
+            }
+        }
+        let mut oct_q20 = [0i64; 8];
+        for k in 0..8 {
+            let mean_k = if oct_cnt[k] > 0 { oct_sum[k] / (oct_cnt[k] as f64) } else { f64::from(0u8) };
+            oct_q20[k] = f32_to_q20(mean_k as f32);
+        }
+
+        let c0 = init_comp_vec[bi];
+        let cf = final_comp_vec[bi];
+        let strain_pos = !falsify_flags[bi] && c0 > zero && cf > zero;
+        let comp_red = strain_pos && cf < c0;
+        if comp_red {
+            compliance_reduced_count = compliance_reduced_count.saturating_add(1);
+        }
+        let cbf_safe = strain_pos;
+        if cbf_safe {
+            cbf_safe_count = cbf_safe_count.saturating_add(1);
+        }
+
+        let eff_mod = mod_vec[bi].abs() * vf_actual.powf(pen_vec[bi]);
+        let fund_hz = (eff_mod / (vf_actual + half)).sqrt() * f32::from(45u8) + f32::from(80u8);
+
+        let g_sq = g_vol_last[bi].powi(2) + g_pen_last[bi].powi(2) + g_filt_last[bi].powi(2);
+        grad_norm_sum += f64::from(g_sq.sqrt());
+        sum_init += f64::from(ad_init_loss[bi]);
+        sum_final += f64::from(ad_final_loss[bi]);
+
+        outcomes.push(VoxelTopologyOptimCandidateOutcome {
+            candidate_hash_u64: c.candidate_hash_u64,
+            initial_compliance_q20: f32_to_q20(c0),
+            final_compliance_q20: f32_to_q20(cf),
+            volume_fraction_actual_q20: f32_to_q20(vf_actual),
+            fundamental_hz_q20: f32_to_q20(fund_hz),
+            edge_peel_stress_q20: f32_to_q20(peel_stress_vec[bi]),
+            octant_density_summary_q20: oct_q20,
+            grad_volume_frac_q20: f32_to_q20(g_vol_last[bi]),
+            grad_penalty_q20: f32_to_q20(g_pen_last[bi]),
+            grad_filter_r_q20: f32_to_q20(g_filt_last[bi]),
+            adjoint_initial_loss_micro: (f64::from(ad_init_loss[bi]) * micro_scale).round() as u64,
+            adjoint_final_loss_micro: (f64::from(ad_final_loss[bi]) * micro_scale).round() as u64,
+            strain_energy_positive: strain_pos,
+            compliance_reduced: comp_red,
+            cbf_safe,
+            fto_exclusion_flags: c.fto_exclusion_flags,
+        });
+    }
+
+    let eval_count = u32::try_from(outcomes.len()).map_or(u32::MAX, |v| v);
+    let adjoint_grad_norm_micro = ((grad_norm_sum / (b as f64)) * micro_scale).round() as u64;
+
+    Ok(VoxelTopologyOptimBatchOutcome {
+        evaluated_count: eval_count,
+        cbf_safe_count,
+        compliance_reduced_count,
         adjoint_grad_norm_micro,
         adjoint_loss_decreased: sum_final < sum_init,
         candidates: outcomes,

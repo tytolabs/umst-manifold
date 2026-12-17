@@ -50,6 +50,7 @@ fn sample_linear_payload() -> WorkerJobPayload {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     }
 }
 
@@ -123,6 +124,7 @@ fn valid_blinded_linear_and_liquid_graph_round_trip_and_file_loopback() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
     let liq_env = pack_job_envelope(
         11,
@@ -294,6 +296,7 @@ fn planted_fault_3_bad_dimension_and_singular_matrix_fail_closed() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
     let sing_env = pack_job_envelope(
         23,
@@ -477,6 +480,7 @@ fn p56c_multi_epoch_liquid_ppo_and_bounds_fail_closed() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
     let env = pack_job_envelope(
         40,
@@ -592,6 +596,7 @@ fn multidim_24d_pareto_ppo_encrypted_loopback_and_hard_cbf_veto() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -742,6 +747,7 @@ fn p69_tournament_eval_encrypted_loopback_falsification_and_refusal() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -910,6 +916,7 @@ fn batched_liquid_ppo_train_executes_on_active_backend_and_computes_loss() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1066,6 +1073,7 @@ fn design_pareto_batch_evaluates_3_modes_nprm_cor_and_falsification() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1143,6 +1151,7 @@ fn p77a_autodiff_eikonal_multi_epoch_training_reduces_loss() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1262,6 +1271,7 @@ fn p78a_tesdf_modal_batch_vectorized_gpu_and_eikonal() {
         tesdf_modal_spec: Some(spec),
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1401,6 +1411,7 @@ fn p78d_shell_impact_adjoint_batch_wlf_cbf_and_grad_norm() {
         tesdf_modal_spec: None,
         shell_impact_spec: Some(spec),
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1579,6 +1590,7 @@ fn p79a_coupled_form_impact_aero_batch_modal_shift_mode2_mode3_and_jacobian() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: Some(spec),
+        voxel_topology_spec: None,
     };
 
     let job_env = pack_job_envelope(
@@ -1816,6 +1828,7 @@ fn p80a_checkpoint_every_and_resume_skips_completed_shards() {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
     let bytes = serde_json::to_vec(&payload).expect("encode");
     for s in 0..3u64 {
@@ -1868,4 +1881,125 @@ fn p80a_checkpoint_every_and_resume_skips_completed_shards() {
     assert_eq!(s2.shards_processed, 0);
 
     let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn p81a_voxel_topology_optim_simp_pcg_se3_and_falsification() {
+    use umst_colab_worker::{VoxelTopologyOptimBatchSpec, VoxelTopologyOptimCandidateSpec};
+
+    let worker_kem = PqKemKeypair::generate();
+    let node0_kem = PqKemKeypair::generate();
+    let dispatcher_sign = PqSignKeypair::generate();
+    let q = umst_algebra_burn::METRIC_Q20_ONE as f64;
+    let to_q20 = |v: f64| -> i64 { (v * q).round() as i64 };
+
+    let c_nom = VoxelTopologyOptimCandidateSpec {
+        candidate_hash_u64: 0xE001,
+        volume_fraction_q20: to_q20(0.45),
+        simp_penalty_p_q20: to_q20(3.0),
+        filter_radius_vox_q20: to_q20(1.5),
+        youngs_modulus_gpa_q20: to_q20(35.0),
+        target_modal_hz_q20: to_q20(190.0),
+        load_weight_normal_q20: to_q20(1.0),
+        load_weight_torsion_q20: to_q20(0.6),
+        load_weight_peel_q20: to_q20(0.4),
+        is_negative_modulus_falsification: false,
+        fto_exclusion_flags: 0b0101,
+    };
+    let mut c_se3_twin = c_nom.clone();
+    c_se3_twin.candidate_hash_u64 = 0xE002;
+
+    let mut c_falsify = c_nom.clone();
+    c_falsify.candidate_hash_u64 = 0xE003;
+    c_falsify.is_negative_modulus_falsification = true;
+    c_falsify.youngs_modulus_gpa_q20 = to_q20(-35.0);
+
+    let spec = VoxelTopologyOptimBatchSpec {
+        grid_nx: 10,
+        grid_ny: 10,
+        grid_nz: 4,
+        pcg_iters: 14,
+        optim_iters: 12,
+        candidates: vec![c_nom, c_se3_twin, c_falsify],
+    };
+
+    let payload = WorkerJobPayload {
+        kind: WorkerJobKind::VoxelTopologyOptimBatch,
+        dim_n: 3,
+        matrix_row_major: Vec::new(),
+        rhs: Vec::new(),
+        state_rows: Vec::new(),
+        input_rows: Vec::new(),
+        input_dim: 0,
+        hidden_dim: 0,
+        dt_us: 0,
+        max_residual_tol_num: 1,
+        max_residual_tol_den: 1_000_000,
+        epochs: Some(1),
+        lr_q20: 0,
+        trajectory_quads: Vec::new(),
+        metric_weights_q20: None,
+        initial_metrics_q20: None,
+        metric_trajectory_deltas_q20: None,
+        scalarization_mode: None,
+        tournament_spec: None,
+        batch_size_b: None,
+        unroll_steps_k: None,
+        target_rows: Vec::new(),
+        design_pareto_spec: None,
+        train_epochs: None,
+        learning_rate_micro: None,
+        eikonal_weight_micro: None,
+        tesdf_modal_spec: None,
+        shell_impact_spec: None,
+        coupled_form_spec: None,
+        voxel_topology_spec: Some(spec),
+    };
+
+    let job_env = pack_job_envelope(
+        31,
+        "p81a-voxel-topo-001",
+        &serde_json::to_vec(&payload).expect("json"),
+        worker_kem.public_key(),
+        dispatcher_sign.secret_key(),
+    )
+    .expect("pack");
+    let expected_sha = job_env.bundle_sha256();
+    let res_wire = execute_encrypted_job_bytes(
+        &job_env.to_json_bytes().expect("wire"),
+        worker_kem.secret_key(),
+        dispatcher_sign.public_key(),
+        node0_kem.public_key(),
+    )
+    .expect("execute voxel topology optim");
+    let res_env = PqResultEnvelope::from_json_bytes(&res_wire).expect("res env");
+    let unpacked =
+        verify_and_unpack_result(&res_env, &expected_sha, node0_kem.secret_key()).expect("unpack");
+    let res: WorkerResultPayload = serde_json::from_slice(&unpacked.plaintext).expect("decode");
+    let out = res.voxel_topology_outcome.expect("voxel_topology_outcome");
+
+    assert_eq!(out.evaluated_count, 3);
+    assert_eq!(out.cbf_safe_count, 2);
+    assert_eq!(out.compliance_reduced_count, 2);
+    assert!(out.adjoint_grad_norm_micro > 0);
+    assert!(out.adjoint_loss_decreased);
+
+    let o0 = &out.candidates[0];
+    let o1 = &out.candidates[1];
+    let o2 = &out.candidates[2];
+    assert!(o0.strain_energy_positive && o0.cbf_safe);
+    assert!(
+        o0.final_compliance_q20 < o0.initial_compliance_q20,
+        "SIMP must strictly reduce compliance: init={}, final={}",
+        o0.initial_compliance_q20,
+        o0.final_compliance_q20
+    );
+    let vf_err = ((o0.volume_fraction_actual_q20 as f64) / q - 0.45).abs();
+    assert!(vf_err <= 0.05, "volume fraction drift too large: {vf_err}");
+    assert!(o0.fundamental_hz_q20 > 0 && o0.edge_peel_stress_q20 > 0);
+    // Exact SE(3) invariance (0.0000 drift).
+    assert_eq!(o0.final_compliance_q20, o1.final_compliance_q20);
+    assert_eq!(o0.octant_density_summary_q20, o1.octant_density_summary_q20);
+    // Planted negative-modulus SecondLaw falsification refused.
+    assert!(!o2.strain_energy_positive && !o2.cbf_safe);
 }

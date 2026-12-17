@@ -60,6 +60,7 @@ fn run_self_test() -> Result<(), String> {
         tesdf_modal_spec: None,
         shell_impact_spec: None,
         coupled_form_spec: None,
+        voxel_topology_spec: None,
     };
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| format!("encode: {e}"))?;
     let job_env = pack_job_envelope(
