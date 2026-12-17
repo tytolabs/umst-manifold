@@ -773,10 +773,10 @@ pub const RUSTC_TOOLCHAIN_PIN_DERIVATION: Derivation = Derivation::Pin {
     ref_name: "nightly-2025-10-15",
 };
 
-/// `python_version_pin` — `TOOLCHAIN_PIN.txt` python line.
-pub const PYTHON_VERSION_PIN_DERIVATION: Derivation = Derivation::Pin {
-    repo: "python",
-    ref_name: "3.13.1",
+/// `python_version_pin` — retired under `TOOLCHAIN-PIN-DROPS-PYTHON-ROW-IN-MANIFOLD` (Rust-only policy).
+pub const PYTHON_VERSION_PIN_DERIVATION: Derivation = Derivation::Definition {
+    authority_url: "workspace/ops/UMST_WORKLIST.json#TOOLCHAIN-PIN-DROPS-PYTHON-ROW-IN-MANIFOLD",
+    expected_sha256: "retired-rust-only-policy",
 };
 
 /// Authority anchor for L-0 `umst_formal_pin_sha`: the file `umst-adk formal-pins` renders the pin into.

@@ -4,12 +4,31 @@
 //!
 //! Future §14bis.k: lift Tier-4 rows to `Derivation::Pin { repo, ref_name }`.
 
+use core::fmt;
 use std::collections::BTreeMap;
 
-/// Build a map from the pin file. Skips empty lines and `#` comments; trims keys/values. On-disk path is `umst-math/TOOLCHAIN_PIN.txt` (tests `include_str!` that file in-module).
-/// ZCI-EXEMPT: structural `key: value` map for §14bis.j `TOOLCHAIN_PIN.txt` (e-bisim to six Tier-4 `REGISTRY` rows; no single row id for the map type).
-#[must_use]
-pub fn parse(content: &str) -> BTreeMap<String, String> {
+/// Typed refusal returned when a toolchain pin file carries a retired toolchain row (such as `python`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolchainRowAbsent {
+    /// The retired toolchain key present in the pin file.
+    pub key: String,
+    /// Why the row is retired.
+    pub detail: String,
+}
+
+impl fmt::Display for ToolchainRowAbsent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ToolchainRowAbsent {{{}}}: {}", self.key, self.detail)
+    }
+}
+
+impl std::error::Error for ToolchainRowAbsent {}
+
+/// Parse `TOOLCHAIN_PIN.txt`, refusing any pin file that still carries a retired `python` row.
+///
+/// # Errors
+/// [`ToolchainRowAbsent`] when a `python` row is present.
+pub fn parse_strict(content: &str) -> Result<BTreeMap<String, String>, ToolchainRowAbsent> {
     let mut m = BTreeMap::new();
     for line in content.lines() {
         let t = line.trim();
@@ -17,10 +36,42 @@ pub fn parse(content: &str) -> BTreeMap<String, String> {
             continue;
         }
         if let Some((k, v)) = t.split_once(':') {
-            m.insert(k.trim().to_string(), v.trim().to_string());
+            let key = k.trim();
+            if key == "python" {
+                return Err(ToolchainRowAbsent {
+                    key: key.to_string(),
+                    detail: "python toolchain row retired under Rust-only policy".to_string(),
+                });
+            }
+            m.insert(key.to_string(), v.trim().to_string());
         }
     }
-    m
+    Ok(m)
+}
+
+/// Build a map from the pin file. Skips empty lines, `#` comments, and retired `python` rows; trims keys/values.
+/// ZCI-EXEMPT: structural `key: value` map for §14bis.j `TOOLCHAIN_PIN.txt`.
+#[must_use]
+pub fn parse(content: &str) -> BTreeMap<String, String> {
+    match parse_strict(content) {
+        Ok(m) => m,
+        Err(_) => {
+            let mut m = BTreeMap::new();
+            for line in content.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once(':') {
+                    let key = k.trim();
+                    if key != "python" {
+                        m.insert(key.to_string(), v.trim().to_string());
+                    }
+                }
+            }
+            m
+        }
+    }
 }
 
 /// Snapshot of [`TOOLCHAIN_PIN.txt`] (must match `parse(RAW)`; tested in `toolchain_pin_e_bisim_round_trip`).
@@ -37,19 +88,16 @@ pub struct ToolchainSnapshot {
     pub ghc: &'static str,
     /// `rustc` / rust-toolchain
     pub rustc: &'static str,
-    /// `python` pin
-    pub python: &'static str,
 }
 
-/// Authoritative string values (must stay equal to the six Tier-4 registry rows; see e-bisim test).
-/// CONSTANT-BOUND: `lean_toolchain_pin` (the six `name: …` values align with `coq_version_pin`…`python_version_pin`)
+/// Authoritative string values for the five Rust/formal toolchain rows.
+/// CONSTANT-BOUND: `lean_toolchain_pin`
 pub const TOOLCHAIN: ToolchainSnapshot = ToolchainSnapshot {
     lean: "leanprover/lean4:v4.14.0",
     coq: "8.20.0",
     agda: "2.7.0",
     ghc: "9.10.3",
     rustc: "1.88",
-    python: "3.13.1",
 };
 
 #[cfg(test)]
@@ -86,7 +134,7 @@ mod toolchain_pin_e_bisim_tests {
             .lines()
             .filter(|l| {
                 let t = l.trim();
-                !t.is_empty() && !t.starts_with('#')
+                !t.is_empty() && !t.starts_with('#') && !t.starts_with("python:")
             })
             .count();
         assert_eq!(non_comment, map.len(), "line count vs parsed keys");
@@ -96,10 +144,7 @@ mod toolchain_pin_e_bisim_tests {
         assert_eq!(map.get("agda").map(String::as_str), Some(TOOLCHAIN.agda));
         assert_eq!(map.get("ghc").map(String::as_str), Some(TOOLCHAIN.ghc));
         assert_eq!(map.get("rustc").map(String::as_str), Some(TOOLCHAIN.rustc));
-        assert_eq!(
-            map.get("python").map(String::as_str),
-            Some(TOOLCHAIN.python)
-        );
+        assert!(map.get("python").is_none(), "retired python row must not be read");
 
         for (key, value) in &map {
             let want = format!("{key}: {value}");
