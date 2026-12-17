@@ -193,6 +193,10 @@ required-features = ["topology-density-evolution"]
 name = "mitc_slender_column_cli"
 path = "src/bin/mitc_slender_column_cli.rs"
 
+[[bin]]
+name = "rk4_step_cli"
+path = "src/bin/rk4_step_cli.rs"
+
 [[test]]
 name = "fracture_gamma_convergence"
 path = "tests/verification/fracture_gamma_convergence.rs"

@@ -29,6 +29,7 @@ pub mod marking_policy;
 pub mod msdf_cover;
 pub mod package_energy_meter;
 pub mod receding;
+pub mod rk4_step;
 pub mod scalar_residual_unfold;
 pub mod stochastic_outcome;
 pub mod surrogate_certified;
