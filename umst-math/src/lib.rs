@@ -113,6 +113,8 @@ pub mod solve_variational_sweep;
 pub mod solve_vector_residual;
 /// n_unknowns is escalation evidence for unfold, not a stop.
 pub mod problem_size_escalation;
+/// Burn-free 64-lane carrier semantic-lane schema (`SEMANTIC-LANE-SCHEMA-ONCE-WITHOUT-BURN`).
+pub mod carrier_lane_schema;
 /// CG stall window: median gap between strict residual improvements.
 pub mod cg_stall_window;
 /// CG stall window from the Lanczos spectrum of the coefficient trace.
@@ -133,6 +135,11 @@ pub mod theorem_blurbs;
 pub mod theorem_registry;
 pub mod vne;
 
+/// Action SDF root re-exports (`UMST-MATH-ROOT-REEXPORTS-ACTION-SDF`).
+pub use manifold::action_sdf::{
+    action_geometry_quotient_key, action_quotient_id, action_sdf_canonicalize,
+    compose_chair_action, Action, ActionSdf, ActionShapeId, ComposeOp,
+};
 /// L1a: linear operator witnesses and matvec trait.
 pub use linear_operator::{
     semidefinite_from_nullspace, semidefinite_nullspace, semidefinite_operator,

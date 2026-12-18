@@ -8,6 +8,7 @@ pub mod error;
 pub mod hash;
 pub mod kem;
 pub mod pq_arith;
+pub mod seal;
 pub mod sig;
 pub mod suite;
 
