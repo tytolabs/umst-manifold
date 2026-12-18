@@ -7,6 +7,10 @@
 
 use std::process::ExitCode;
 
+use umst_manifold::ai::forecast::conformal::{
+    AdaptiveConformalState, AdaptiveStepOutcome, ConformalInterval, ConformalRefusal,
+    SplitConformalCalibrator,
+};
 use umst_manifold::solve::rk4_step::{
     rk4_integrate, rk4_step, Rk4Integration, Rk4Refusal, Rk4State,
 };
@@ -60,7 +64,47 @@ fn parse_args() -> Result<(f64, f64, f64, usize), String> {
     }
 }
 
+fn run_conformal_smoke(args: &[String]) -> Result<String, String> {
+    if args.len() != 4 {
+        return Err("usage: rk4_step_cli --conformal-smoke <alpha> <gamma> <forecast> <realized>".to_owned());
+    }
+    let alpha: f64 = args[0]
+        .parse()
+        .map_err(|e| format!("invalid alpha: {e}"))?;
+    let gamma: f64 = args[1]
+        .parse()
+        .map_err(|e| format!("invalid gamma: {e}"))?;
+    let forecast: f64 = args[2]
+        .parse()
+        .map_err(|e| format!("invalid forecast: {e}"))?;
+    let realized: f64 = args[3]
+        .parse()
+        .map_err(|e| format!("invalid realized: {e}"))?;
+    let cal: Vec<f64> = (1_u8..=10).map(f64::from).collect();
+    let split = SplitConformalCalibrator::try_new(&cal, alpha)
+        .map_err(|e: ConformalRefusal| e.to_string())?;
+    let iv: ConformalInterval = split.predict(forecast).map_err(|e| e.to_string())?;
+    let mut aci = AdaptiveConformalState::try_new(alpha, gamma, &cal).map_err(|e| e.to_string())?;
+    let step: AdaptiveStepOutcome = aci
+        .predict_and_update(forecast, realized)
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "conformal=ok cal={} alpha={:.3} q={:.3} w={:.3} hit={} aci_alpha={:.3} cov={:?}",
+        split.calibration_len(),
+        split.alpha(),
+        split.quantile(),
+        iv.width(),
+        iv.contains(realized),
+        aci.current_alpha(),
+        aci.empirical_coverage().map(|c| (c, step.covered))
+    ))
+}
+
 fn run() -> Result<String, String> {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("--conformal-smoke") {
+        return run_conformal_smoke(&raw_args[1..]);
+    }
     let (y0, rate, dt, steps) = parse_args()?;
     let t0 = f64::from(0u8);
     let first_step =
