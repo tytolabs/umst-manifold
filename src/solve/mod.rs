@@ -9,6 +9,7 @@ pub mod adaptive_atlas_burn_blocks;
 pub mod adaptive_guaranteed_estimator_equilibrated;
 pub mod adaptive_seam_passivity_certificate;
 pub mod atlas;
+pub mod calibration;
 pub mod calibration_cert;
 pub mod calibration_fit;
 pub mod cap_migration;
@@ -46,11 +47,17 @@ pub use adaptive_seam_passivity_certificate::{
     SeamPassivityRefusal,
 };
 pub use atlas::{Atlas, AtlasRefusal, FaceLaw, MaterialState, Move, Section};
+pub use calibration::{
+    calibration_solve, CalibrationEquilibratedInput, CalibrationFitReceipt, CalibrationSolveConfig,
+    CalibrationSolveOutcome, CalibrationSolveRefuse, NextExperimentPool,
+};
 pub use calibration_cert::{
     barc_cert_to_json, emit_barc_cert_from_fit, CalibrationBarcCert, CalibrationCertMetadata,
     CalibrationCertRefusal, CalibrationResidualSummary,
 };
-pub use calibration_fit::{calibrate, CalibrationModel, CalibrationRefuse};
+pub use calibration_fit::{
+    calibrate, CalibrationFit, CalibrationModel, CalibrationRefuse, IdentifiabilityQuotient,
+};
 pub use distributed::{merge_consensus_unfold, DistributedParticipant, DistributedRefusal, MergedCertificate};
 pub use entropy_flux_step::{
     check_entropy_flux_step, chorin_split_energy_balance, ChorinSplitBalance, EntropyFluxRefusal,

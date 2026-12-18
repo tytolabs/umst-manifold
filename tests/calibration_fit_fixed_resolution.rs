@@ -13,7 +13,9 @@ use burn::tensor::Tensor;
 use burn_ndarray::{NdArray, NdArrayDevice};
 use ordered_float::NotNan;
 use umst_gate::core_gate::ScalarConstitutiveResponse;
-use umst_manifold::solve::{calibrate, CalibrationModel, CalibrationRefuse, ForwardSolve};
+use umst_manifold::solve::{
+    calibrate, CalibrationFit, CalibrationModel, CalibrationRefuse, ForwardSolve,
+};
 use umst_math::solve_combinator::{
     CombinatorRefuse, EnergyBudget, FixedJouleMeter, ProblemProgressWindow, ProblemTolerance,
     StrategyRung, UnfoldStop,
@@ -118,7 +120,7 @@ impl CalibrationModel<B> for Drag {
     }
 }
 
-fn fit(observed: Vec<f64>, theta0: Vec<f64>) -> Result<Vec<f64>, CalibrationRefuse> {
+fn fit_full(observed: Vec<f64>, theta0: Vec<f64>) -> Result<CalibrationFit, CalibrationRefuse> {
     calibrate::<B, _, _>(
         &Drag { observed },
         theta0,
@@ -126,17 +128,53 @@ fn fit(observed: Vec<f64>, theta0: Vec<f64>) -> Result<Vec<f64>, CalibrationRefu
         &meter(),
         &NdArrayDevice::default(),
     )
-    .map(|c| c.value().clone())
+}
+
+fn fit(observed: Vec<f64>, theta0: Vec<f64>) -> Result<Vec<f64>, CalibrationRefuse> {
+    fit_full(observed, theta0).map(|f| f.theta().to_vec())
 }
 
 #[test]
 fn planted_parameters_are_recovered() {
     let truth = [2.0, 0.5];
-    let theta = fit(planted(truth), vec![1.0, 1.0]).expect("fit converges");
+    let fitted = fit_full(planted(truth), vec![1.0, 1.0]).expect("fit converges");
     // Stated error: the planted velocities carry the forward residual 1e-13, which the
     // conditioning of this design lifts to well below 1e-8 in θ.
-    for (got, want) in theta.iter().zip(truth) {
-        assert!((got - want).abs() <= 1e-8, "{theta:?}");
+    for (got, want) in fitted.theta().iter().zip(truth) {
+        assert!((got - want).abs() <= 1e-8, "{:?}", fitted.theta());
+    }
+    assert_eq!(fitted.residuals.len(), FORCES.len());
+    assert_eq!(fitted.covariance.len(), 2);
+}
+
+#[test]
+fn planted_two_parameter_covariance_95_box_contains_truth() {
+    let truth = [2.0, 0.5];
+    let mut noisy = planted(truth);
+    // Small alternating perturbation so s² > 0 while keeping the fit well-conditioned.
+    let perturbations = [1.0e-4, -1.0e-4, 1.0e-4, -1.0e-4];
+    for (y, &eps) in noisy.iter_mut().zip(&perturbations) {
+        *y += eps;
+    }
+    let fitted = calibrate::<B, _, _>(
+        &Drag { observed: noisy },
+        vec![1.5, 0.8],
+        stop(1.0e-3, 1.0e-8, 3),
+        &meter(),
+        &NdArrayDevice::default(),
+    )
+    .expect("noisy fit converges");
+    let box95 = fitted.confidence_box_95();
+    assert_eq!(box95.len(), 2);
+    for (i, (&want, &[lo, hi])) in truth.iter().zip(&box95).enumerate() {
+        assert!(
+            lo < hi,
+            "parameter {i} 95% interval must have positive width: [{lo}, {hi}]"
+        );
+        assert!(
+            want >= lo && want <= hi,
+            "planted θ[{i}]={want} must lie inside 95% box [{lo}, {hi}]"
+        );
     }
 }
 

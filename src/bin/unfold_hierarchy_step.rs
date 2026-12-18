@@ -940,7 +940,197 @@ fn execute(req: &HierarchyStepRequest) -> Result<String, UnfoldHierarchyRefusal>
     ))
 }
 
+#[cfg(feature = "train")]
+fn run_calibration_solve_cli(path: &str) -> Result<String, UnfoldHierarchyRefusal> {
+    use burn::backend::Autodiff;
+    use burn::tensor::Tensor;
+    use burn_ndarray::{NdArray, NdArrayDevice};
+    use ordered_float::NotNan;
+    use umst_algebra::acquisition::{AcquisitionCandidate, FormalBound, IntervalKey};
+    use umst_algebra::eig::{GaussianPrior, LinearReading};
+    use umst_gate::core_gate::ScalarConstitutiveResponse;
+    use umst_manifold::solve::{
+        calibration_solve, CalibrationEquilibratedInput, CalibrationFitReceipt, CalibrationModel,
+        CalibrationSolveConfig, CalibrationSolveOutcome, CalibrationSolveRefuse, ForwardSolve,
+        NextExperimentPool,
+    };
+    use umst_math::constants::registry::REFERENCE_TEMPERATURE_293_15_K;
+    use umst_math::solve_combinator::{
+        CombinatorRefuse, EnergyBudget, FixedJouleMeter, ProblemProgressWindow, ProblemTolerance,
+        StrategyRung, UnfoldStop,
+    };
+
+    type CalBackend = Autodiff<NdArray<f64>>;
+    type ResFn = Box<dyn Fn(&Vec<f64>) -> Result<NotNan<f64>, CombinatorRefuse>>;
+    type StepFn = Box<dyn FnMut(&Vec<f64>, StrategyRung) -> Result<Vec<f64>, CombinatorRefuse>>;
+
+    #[derive(serde::Deserialize)]
+    struct CalibrationCliRequest {
+        forces: Vec<f64>,
+        observed: Vec<f64>,
+        theta0: Vec<f64>,
+        tolerance: f64,
+        energy_budget_joules: f64,
+        step_joules: f64,
+        ucrs_stamp: String,
+    }
+
+    struct DragCliModel {
+        forces: Vec<f64>,
+        observed: Vec<f64>,
+        inner_stop: UnfoldStop,
+    }
+
+    impl CalibrationModel<CalBackend> for DragCliModel {
+        type ResidualOf = ResFn;
+        type Step = StepFn;
+
+        fn experiments(&self) -> usize {
+            self.observed.len()
+        }
+
+        fn observed(&self, experiment: usize) -> f64 {
+            self.observed[experiment]
+        }
+
+        fn forward(&self, experiment: usize, theta: &[f64]) -> ForwardSolve<ResFn, StepFn> {
+            let f = self.forces[experiment];
+            let (a, b) = (theta[0], theta[1]);
+            let r = move |v: f64| a * v + b * v * v * v - f;
+            ForwardSolve {
+                initial: vec![f / a],
+                residual_of: Box::new(move |v: &Vec<f64>| {
+                    NotNan::new(r(v[0]).abs()).map_err(|_| CombinatorRefuse::NonFiniteQuantity)
+                }),
+                step: Box::new(move |v: &Vec<f64>, _rung: StrategyRung| {
+                    Ok(vec![v[0] - r(v[0]) / (a + (b + b + b) * v[0] * v[0])])
+                }),
+                stop: self.inner_stop,
+            }
+        }
+
+        fn residual(
+            &self,
+            experiment: usize,
+            v: Tensor<CalBackend, 1>,
+            theta: Tensor<CalBackend, 1>,
+        ) -> Tensor<CalBackend, 1> {
+            let a = theta.clone().narrow(0, 0, 1);
+            let b = theta.narrow(0, 1, 1);
+            a * v.clone() + b * v.clone() * v.clone() * v - self.forces[experiment]
+        }
+
+        fn observable(
+            &self,
+            _experiment: usize,
+            v: Tensor<CalBackend, 1>,
+        ) -> Tensor<CalBackend, 1> {
+            v
+        }
+
+        fn predicted(&self, _experiment: usize, v: &[f64]) -> f64 {
+            v[0]
+        }
+
+        fn response(&self, theta: &[f64]) -> ScalarConstitutiveResponse {
+            ScalarConstitutiveResponse {
+                dissipation: theta[0].min(theta[1]),
+                power_input: 0.0,
+            }
+        }
+    }
+
+    let raw = std::fs::read_to_string(path).map_err(UnfoldHierarchyRefusal::Io)?;
+    let req: CalibrationCliRequest =
+        serde_json::from_str(&raw).map_err(UnfoldHierarchyRefusal::Parse)?;
+    let tol = ProblemTolerance::from_problem(1.0, req.tolerance)
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let budget = EnergyBudget::from_joules_at(req.energy_budget_joules, REFERENCE_TEMPERATURE_293_15_K)
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let window = ProblemProgressWindow::from_krylov_restart(2)
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let stop = UnfoldStop::new(tol, budget, window, 1.0)
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let meter = FixedJouleMeter::from_joules(req.step_joules)
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let one = CbfExactRat::int(1);
+    let zero = CbfExactRat::int(0);
+    let prior = GaussianPrior::new(vec![vec![one, zero], vec![zero, one]])
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let half = CbfExactRat::new(1, 2)
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let reading = LinearReading::new(vec![half, one], half)
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let rate = BarrierRate::try_new(half)
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let bound = FormalBound {
+        lo: Rat::new(0, 1),
+        hi: Rat::new(10, 1),
+    };
+    let idx = IntervalKey::try_new(Rat::new(2, 1), Rat::new(5, 1))
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let wit = IntervalKey::try_new(Rat::new(1, 1), Rat::new(4, 1))
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e:?}")))?;
+    let candidates = vec![AcquisitionCandidate {
+        rank: 1,
+        id: "next-load".to_owned(),
+        index: idx,
+        witness: wit,
+    }];
+    let model = DragCliModel {
+        forces: req.forces,
+        observed: req.observed,
+        inner_stop: stop,
+    };
+    let config = CalibrationSolveConfig {
+        stop,
+        barrier_rate: rate,
+        equilibrated: CalibrationEquilibratedInput {
+            div_residual_abs: zero,
+            equilibrium_tol: half,
+            flux_discrepancy_sq: zero,
+            oscillation_sq: zero,
+        },
+        prior: &prior,
+        next_reading: &reading,
+        acquisition_pool: Some(NextExperimentPool {
+            formal_bound: &bound,
+            f_star: Rat::new(1, 1),
+            candidates: &candidates,
+        }),
+        ucrs_stamp: req.ucrs_stamp,
+    };
+    let outcome: CalibrationSolveOutcome =
+        calibration_solve(&model, req.theta0, &config, &meter, &NdArrayDevice::default())
+            .map_err(|e: CalibrationSolveRefuse| {
+                UnfoldHierarchyRefusal::Composition(format!("{e:?}"))
+            })?;
+    if outcome.fit.theta().len() != outcome.fit.confidence_box_95().len()
+        || !outcome.fit.sum_of_squares().is_finite()
+        || !outcome.fit.residual_l2().is_finite()
+    {
+        return Err(UnfoldHierarchyRefusal::Composition(
+            "non-finite calibration summary".to_owned(),
+        ));
+    }
+    let receipt: &CalibrationFitReceipt = &outcome.receipt;
+    receipt
+        .to_fit_json()
+        .map_err(|e| UnfoldHierarchyRefusal::Composition(format!("{e}")))
+}
+
+#[cfg(not(feature = "train"))]
+fn run_calibration_solve_cli(path: &str) -> Result<String, UnfoldHierarchyRefusal> {
+    Err(UnfoldHierarchyRefusal::Composition(format!(
+        "calibration-solve for {path} requires --features train (burn/autodiff)"
+    )))
+}
+
 fn run() -> Result<String, UnfoldHierarchyRefusal> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "--calibration-solve" {
+        return run_calibration_solve_cli(&args[1]);
+    }
     let path = parse_input_path()?;
     let raw = std::fs::read_to_string(&path).map_err(UnfoldHierarchyRefusal::Io)?;
     let req: HierarchyStepRequest =
