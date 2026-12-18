@@ -6,9 +6,20 @@
 
 #![forbid(unsafe_code)]
 
+use umst_math::crypto::suite::SuiteId;
+use umst_math::exact::Rational;
+use umst_math::manifold::msdf::{
+    check_two_to_one_balance, coarsen_by_mix, HangingFaceMortar, MsdfNode, MsdfRefusal,
+    RefinementCriterion,
+};
+use umst_math::manifold::multichannel::MaterialChannelId;
+use umst_math::manifold::ResolutionLevel;
 use umst_math::pq_job_bundle::{
     pack_job_envelope, pack_result_envelope, unpack_job_envelope, verify_and_unpack_result,
     PqJobEnvelope, PqKemKeypair, PqResultEnvelope, PqSignKeypair,
+};
+use umst_math::{
+    verify_chain, FrameChainRefusal, FrameChainWriter, FrameDigest, SignedFrame, VerifiedChain,
 };
 
 fn main() -> std::process::ExitCode {
@@ -93,11 +104,65 @@ fn main() -> std::process::ExitCode {
         node0_kem.secret_key(),
     ) {
         Ok(res) => {
+            let mut chain_writer = FrameChainWriter::generate(SuiteId::MlDsa65);
+            let frame: SignedFrame<Vec<u8>> = match chain_writer.append(res.plaintext.clone(), Clone::clone) {
+                Ok(f) => f,
+                Err(e @ FrameChainRefusal::SigningFailed(_)) => {
+                    eprintln!("pq_job_envelope_check: signed frame failed: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+                Err(e) => {
+                    eprintln!("pq_job_envelope_check: signed frame failed: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
+            let verified: VerifiedChain<Vec<u8>> =
+                match verify_chain(vec![frame], chain_writer.public_key(), Clone::clone) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("pq_job_envelope_check: chain verify failed: {e}");
+                        return std::process::ExitCode::FAILURE;
+                    }
+                };
+            let _head: FrameDigest = verified.head_digest;
+
+            let node = MsdfNode {
+                level: ResolutionLevel { bits: 2 },
+                distance: Rational::int(1),
+                half_extent: Rational::int(2),
+                material: MaterialChannelId(1),
+                volume_fraction: Rational::int(1),
+                residual_marked: false,
+            };
+            let crit = node
+                .needs_refinement(Rational::int(1), Rational::int(1))
+                .ok()
+                .flatten();
+            let _is_iface = crit == Some(RefinementCriterion::InterfaceBox);
+            let parent = coarsen_by_mix(&vec![node; 8]).map_err(|e: MsdfRefusal| e.to_string());
+            let bal_ok = check_two_to_one_balance(&[(
+                ResolutionLevel { bits: 1 },
+                ResolutionLevel { bits: 2 },
+            )])
+            .is_ok();
+            let mortar = HangingFaceMortar {
+                parent_flux: Rational::int(4),
+                child_fluxes: [
+                    Rational::int(1),
+                    Rational::int(1),
+                    Rational::int(1),
+                    Rational::int(1),
+                ],
+            };
+            let flux_ok = mortar.verify_conservation().is_ok();
+
             println!(
-                "PQ-JOB-ENVELOPE-OK\tjob_id={}\tucrs_seq={}\tresult_bytes={}",
+                "PQ-JOB-ENVELOPE-OK\tjob_id={}\tucrs_seq={}\tresult_bytes={}\tchain_frames={}\tmsdf_parent_ok={}\tbal={bal_ok}\tflux={flux_ok}",
                 res.job_id,
                 res.ucrs_seq,
-                res.plaintext.len()
+                res.plaintext.len(),
+                verified.frames.len(),
+                parent.is_ok(),
             );
             std::process::ExitCode::SUCCESS
         }

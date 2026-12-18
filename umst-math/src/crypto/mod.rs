@@ -10,6 +10,7 @@ pub mod kem;
 pub mod pq_arith;
 pub mod seal;
 pub mod sig;
+pub mod signed_frame;
 pub mod suite;
 
 pub use error::CryptoError;

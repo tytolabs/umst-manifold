@@ -231,4 +231,7 @@ pub use manifold::csg::{clausius_duhem_admissible, ThermoGateState};
 /// Canonical signed-distance field trait re-exported at the crate root for flow solves and design instances.
 pub use manifold::Sdf;
 /// THEOREM-BOUND: `credit_greedy_optimal` (re-export: PMIC / residual coherence capacity)
+pub use crypto::signed_frame::{
+    verify_chain, FrameChainRefusal, FrameChainWriter, FrameDigest, SignedFrame, VerifiedChain,
+};
 pub use pmic::residual_coherence_capacity;
