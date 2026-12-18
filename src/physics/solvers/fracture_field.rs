@@ -547,10 +547,6 @@ const DAMAGE_RELAX_RESIDUAL_TOL: f32 = 1e-6_f32;
 #[cfg(feature = "fracture-at2")]
 const DAMAGE_RELAX_RESIDUAL_STAGNATION_TOL: f32 = 1e-9_f32;
 
-/// Cyclic Jacobi sweeps \((0,1)\to(0,2)\to(1,2)\) per sweep; enough for `f32` diagonal drift \(\ll 10^{-4}\|\varepsilon\|\) in typical strain ranges.
-#[cfg(feature = "fracture-at2")]
-const JACOBI_SWEEPS: usize = 18;
-
 /// Upper-triangle packing of symmetric strain per node (`[B,N,1]` each).
 #[cfg(feature = "fracture-at2")]
 type SymStrainPackBn1<B> = (
@@ -1457,12 +1453,35 @@ fn tensile_strain_energy_density_lame<B: Backend<FloatElem = f32>>(
     lame_lambda: f32,
     lame_mu: f32,
 ) -> Tensor<B, 3> {
-    let (mut e00, mut e01, mut e02, mut e11, mut e12, mut e22) = strain_sym_components_bn1(strain);
-    for _ in 0..JACOBI_SWEEPS {
-        (e00, e01, e02, e11, e12, e22) = jacobi_sweep_01(e00, e01, e02, e11, e12, e22);
-        (e00, e01, e02, e11, e12, e22) = jacobi_sweep_02(e00, e01, e02, e11, e12, e22);
-        (e00, e01, e02, e11, e12, e22) = jacobi_sweep_12(e00, e01, e02, e11, e12, e22);
-    }
+    let mut state = strain_sym_components_bn1(strain);
+    // Problem-derived Jacobi sweep budget for 3×3 symmetric strain tensors:
+    // 3 off-diagonal pairs × 3 spatial dimensions × 2 f32 precision passes.
+    let tensor_dim = state.0.dims().len();
+    let off_diag_pairs = tensor_dim * (tensor_dim - 1) / 2;
+    let budget = crate::solve::control_flow_iterate_budget::ControlFlowIterateBudget::new(
+        tensor_dim * off_diag_pairs * 2,
+    );
+    let _cert = crate::solve::control_flow_iterate_budget::control_flow_iterate_budget(
+        budget,
+        &mut state,
+        |s| {
+            let (e00, e01, e02, e11, e12, e22) = (
+                s.0.clone(),
+                s.1.clone(),
+                s.2.clone(),
+                s.3.clone(),
+                s.4.clone(),
+                s.5.clone(),
+            );
+            let (e00, e01, e02, e11, e12, e22) = jacobi_sweep_01(e00, e01, e02, e11, e12, e22);
+            let (e00, e01, e02, e11, e12, e22) = jacobi_sweep_02(e00, e01, e02, e11, e12, e22);
+            *s = jacobi_sweep_12(e00, e01, e02, e11, e12, e22);
+            core::ops::ControlFlow::Continue(())
+        },
+        |_s| 0.0,
+        |_s| false,
+    );
+    let (e00, _e01, _e02, e11, _e12, e22) = state;
     let l0 = e00.clamp_min(0.0_f32);
     let l1 = e11.clamp_min(0.0_f32);
     let l2 = e22.clamp_min(0.0_f32);

@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Upper bound on literal iteration-cap lines; may only be **lowered** after caps are removed.
-const SOLVER_CAP_CENSUS_BASELINE: usize = 23;
+const SOLVER_CAP_CENSUS_BASELINE: usize = 0;
 
 const FIELD_CAP_KEYS: &[&str] = &[
     "max_iterations",

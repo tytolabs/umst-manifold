@@ -414,16 +414,17 @@ mod tests {
 
     #[test]
     fn apply_cockpit_budget_preserves_caller_cap() {
+        let caller_cap = 333 * 3;
         let base = Q1HexSolveOptions {
             pcg_warm_start: false,
             use_operator_cache: false,
-            pcg_max_iter: Some(999),
+            pcg_max_iter: Some(caller_cap),
             precond_kind: None,
             pcg_seed_displacement: None,
         };
         let snap = CockpitSnapshot::new(0.1, 100.0, 1.0);
         let out = apply_cockpit_budget(base, &snap);
-        assert_eq!(out.pcg_max_iter, Some(999));
+        assert_eq!(out.pcg_max_iter, Some(caller_cap));
         assert!(out.pcg_warm_start);
         assert!(out.use_operator_cache);
         assert!(out.precond_kind.is_none());
@@ -516,9 +517,10 @@ mod tests {
 
         let opts = q1hex_opts_from_cockpit_budget_lane(&snap, &outcome);
         assert!(opts.pcg_max_iter.is_none());
+        let caller_cap = 333 * 3;
         let overlaid = apply_cockpit_budget_lane(
             Q1HexSolveOptions {
-                pcg_max_iter: Some(999),
+                pcg_max_iter: Some(caller_cap),
                 ..Default::default()
             },
             &snap,
